@@ -1,0 +1,239 @@
+# VOXA
+
+VOXA ist eine lokale Windows-Diktier-App fuer die User-Session.
+
+Der aktuelle Stand kombiniert:
+
+- `ffmpeg` fuer die Audioaufnahme
+- `whisper.cpp` fuer die lokale Offline-Transkription
+- einen lokalen Agenten mit globalem Hotkey
+- eine lokale FastAPI-API
+- ein lokales Dashboard fuer Status, Sessions, Metriken und Diagnostik
+- SQLite fuer Persistenz von Sessions, Events und Konfigurationswerten
+
+VOXA fuehrt keine Cloud-Aufrufe ein. Aufnahme, Transkription, Zwischenablage, Einfuegen, API und Dashboard laufen lokal.
+
+## Architektur-Dokumente
+
+- [AI Harness](C:/Users/sboerzel/git/VOXA/docs/AI_HARNESS.md)
+- [Specification](C:/Users/sboerzel/git/VOXA/docs/SPECIFICATION.md)
+- [Implementation Plan](C:/Users/sboerzel/git/VOXA/docs/IMPLEMENTATION.md)
+- [TODO Backlog](C:/Users/sboerzel/git/VOXA/docs/TODO.md)
+
+## Projektstruktur
+
+- [app/main.py](C:/Users/sboerzel/git/VOXA/app/main.py): App-Entry-Point und Uvicorn-Start
+- [app/api/app.py](C:/Users/sboerzel/git/VOXA/app/api/app.py): FastAPI-App, Service-Wiring und API-Endpunkte
+- [app/core/config.py](C:/Users/sboerzel/git/VOXA/app/core/config.py): Typed Runtime-Konfiguration
+- [app/core/audio.py](C:/Users/sboerzel/git/VOXA/app/core/audio.py): Aufnahme und `ffmpeg`-Steuerung
+- [app/core/transcription.py](C:/Users/sboerzel/git/VOXA/app/core/transcription.py): Whisper-Aufruf und Textaufbereitung
+- [app/core/injection.py](C:/Users/sboerzel/git/VOXA/app/core/injection.py): Clipboard, Paste und Sound-Rueckmeldungen
+- [app/services/agent_service.py](C:/Users/sboerzel/git/VOXA/app/services/agent_service.py): Runtime-State, Recording-Flow und Persistenzverdrahtung
+- [app/services/hotkey_service.py](C:/Users/sboerzel/git/VOXA/app/services/hotkey_service.py): globaler Windows-Hotkey `Ctrl + Shift + Space`
+- [app/services/metrics_service.py](C:/Users/sboerzel/git/VOXA/app/services/metrics_service.py): Metrik-Aggregation fuer das Dashboard
+- [app/diagnostics/health.py](C:/Users/sboerzel/git/VOXA/app/diagnostics/health.py): lokale Diagnostik-Checks
+- [app/db/database.py](C:/Users/sboerzel/git/VOXA/app/db/database.py): SQLite-Bootstrap
+- [app/db/models.py](C:/Users/sboerzel/git/VOXA/app/db/models.py): Typed Persistenzmodelle
+- [app/db/repository.py](C:/Users/sboerzel/git/VOXA/app/db/repository.py): Repository-Schicht fuer Sessions, Events und Config
+- [app/ui/dashboard.py](C:/Users/sboerzel/git/VOXA/app/ui/dashboard.py): Dashboard-Seiten
+- [app/ui/static/dashboard.css](C:/Users/sboerzel/git/VOXA/app/ui/static/dashboard.css): lokales Dashboard-Styling
+- [dictate.py](C:/Users/sboerzel/git/VOXA/dictate.py): CLI- und Diagnosepfad fuer die lokale Dictation-Logik
+- [start_dictation_hotkey.cmd](C:/Users/sboerzel/git/VOXA/start_dictation_hotkey.cmd): Windows-Starter fuer den Hotkey-Pfad
+- [tests](C:/Users/sboerzel/git/VOXA/tests): Testabdeckung fuer Core, Services, API, Dashboard und Persistenz
+
+## Voraussetzungen
+
+- Windows
+- Python 3.11 oder neuer
+- `ffmpeg.exe`
+- `whisper-cli.exe`
+- ein lokales Whisper-Modell
+
+Im aktuellen Setup werden standardmaessig diese Pfade erwartet:
+
+- Whisper Binary:
+  `C:\Users\sboerzel\git\whisper.cpp\build\bin\Release\whisper-cli.exe`
+- Whisper Modell:
+  `C:\Users\sboerzel\git\whisper.cpp\models\ggml-base.bin`
+
+## Konfiguration
+
+Als Vorlage dient:
+
+- [`.env.example`](C:/Users/sboerzel/git/VOXA/.env.example)
+
+Lege daraus eine lokale `.env` an und passe die Werte an.
+
+Relevante Schluessel:
+
+- `DICTATE_AUDIO_DEVICE`
+- `DICTATE_FFMPEG`
+- `DICTATE_WHISPER_EXE`
+- `DICTATE_MODEL_FILE`
+- `DICTATE_LANGUAGE`
+- `DICTATE_WORKDIR`
+- `VOXA_HOST`
+- `VOXA_PORT`
+- `VOXA_ENABLE_HOTKEY`
+
+Prioritaet:
+
+1. echte Prozess-Umgebungsvariablen
+2. `.env` im Projektordner
+3. eingebaute Defaults
+
+## Starten
+
+Der normale Startweg fuer App, API, Dashboard und Hotkey ist:
+
+```powershell
+python -m app.main
+```
+
+Danach ist das Dashboard lokal erreichbar unter:
+
+```text
+http://127.0.0.1:8000/
+```
+
+Wenn du den Port geaendert hast, gilt entsprechend `VOXA_PORT`.
+
+In VS Code gibt es zusaetzlich den Task:
+
+- [`.vscode/tasks.json`](C:/Users/sboerzel/git/VOXA/.vscode/tasks.json): `VOXA: Start Service`
+
+## Bedienung
+
+Der globale Hotkey ist:
+
+- `Ctrl + Shift + Space`: Aufnahme starten
+- `Ctrl + Shift + Space`: Aufnahme stoppen, transkribieren und einfuegen
+
+Wichtig:
+
+- Der Hotkey wird beim App-Start aktiviert, wenn `VOXA_ENABLE_HOTKEY=1`.
+- Der Hotkey ist global und nicht auf VS Code beschraenkt.
+- Wenn ein anderes Tool denselben Hotkey belegt, kann die Registrierung fehlschlagen.
+- VOXA gibt dezente Sound-Rueckmeldungen fuer Start, Stop, laufende Transkription, Erfolg und Fehler.
+
+## Daten Und Persistenz
+
+VOXA schreibt Laufzeitdaten in eine lokale SQLite-Datenbank:
+
+- `voxa.sqlite3` im `DICTATE_WORKDIR`
+
+Aktuell werden drei Datenbereiche genutzt:
+
+- `sessions`: Diktat-Sessions mit Zeiten, Status, Sprache, Modell, Textmenge und Fehlerstatus
+- `events`: Laufzeitereignisse wie Recording-Start, Recording-Stop, Transkriptionsabschluss und Fehler
+- `config`: persistierte Konfigurations-Overrides fuer die App
+
+Persistierte Session-Daten umfassen unter anderem:
+
+- `started_at`
+- `stopped_at`
+- `transcribed_at`
+- `status`
+- `recording_duration_ms`
+- `transcription_duration_ms`
+- `end_to_end_duration_ms`
+- `input_device`
+- `language`
+- `model_name`
+- `injection_mode`
+- `text`
+- `char_count`
+- `word_count`
+- `error_message`
+
+Diese Daten werden im Dashboard und in der API fuer folgende Ansichten genutzt:
+
+- Overview
+- Sessions
+- Metrics
+- Diagnostics
+- Settings
+
+Bereits vorhandene Altlaeufe aus frueheren Skript-Staenden werden nicht nachtraeglich importiert. Sichtbar sind nur Sessions und Events, die ueber den aktuellen App-Stand erzeugt wurden.
+
+## API
+
+Aktuell verfuegbare lokale Endpunkte:
+
+- `GET /api/health`
+- `GET /api/status`
+- `GET /api/config`
+- `PUT /api/config`
+- `GET /api/sessions`
+- `GET /api/sessions/{id}`
+- `GET /api/metrics/summary`
+- `POST /api/recording/start`
+- `POST /api/recording/stop`
+- `POST /api/recording/cancel`
+
+## Dashboard
+
+Das lokale Dashboard ist servergerendert und Teil derselben App.
+
+Aktuelle Bereiche:
+
+- Overview mit Status und Zusammenfassung
+- Sessions mit gespeicherten Diktatlaeufen
+- Metrics mit aggregierten Kennzahlen
+- Diagnostics mit lokalen Gesundheitschecks
+- Settings fuer sichtbare Konfigurationswerte
+
+## Diagnose Und CLI
+
+Fuer Diagnose und Einzeltests bleibt `dictate.py` nutzbar:
+
+```powershell
+python .\dictate.py list-devices
+python .\dictate.py hotkey
+python .\dictate.py reset
+python .\dictate.py transcribe --skip-clipboard
+```
+
+Der produktive Pfad fuer die App ist trotzdem `python -m app.main`.
+
+## Tests
+
+Die Python-Tests laufen mit:
+
+```powershell
+python -m pytest tests
+```
+
+Zusatzpruefung:
+
+```powershell
+python -m compileall app tests dictate.py
+```
+
+Abgedeckt sind unter anderem:
+
+- Config- und Audio-Core
+- Transkriptions- und Injection-Logik
+- Agent-Runtime und Hotkey-Service
+- SQLite-Repositories
+- API-Endpunkte
+- Dashboard-Smoke-Tests
+- Metriken und Diagnostik
+
+## Status
+
+Der aktuelle Stand ist eine lokale Windows-App mit gemeinsam verdrahteter Runtime fuer:
+
+- globalen Hotkey in der User-Session
+- lokale Audioaufnahme
+- Offline-Transkription ueber `whisper.cpp`
+- lokales Einfuegen ueber Clipboard und Paste
+- lokale API
+- lokales Dashboard
+- Persistenz fuer Sessions, Events und Config
+
+Noch offen sind vor allem:
+
+- Live-Event-Stream
+- vollstaendige Runtime-Event-Abdeckung im Dashboard
+- Packaging und Autostart

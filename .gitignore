@@ -1,0 +1,20 @@
+# Python cache and test output
+__pycache__/
+.pytest_cache/
+*.py[cod]
+
+# Local environment
+.env
+.venv/
+venv/
+
+# Generated runtime files
+ffmpeg.pid
+recording.raw
+recording.wav
+transcript.txt
+voxa.sqlite3
+
+# OS and editor noise
+.DS_Store
+Thumbs.db
