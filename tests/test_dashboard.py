@@ -32,3 +32,12 @@ def test_dashboard_pages_render(tmp_path, monkeypatch):
         assert response.status_code == 200
         assert needle in response.text
 
+    overview = client.get("/")
+    assert '/static/favicon.ico' in overview.text
+    assert '/static/voxa-icon-32.png' in overview.text
+
+    favicon = client.get("/static/favicon.ico")
+    assert favicon.status_code == 200
+
+    icon_192 = client.get("/static/voxa-icon-192.png")
+    assert icon_192.status_code == 200

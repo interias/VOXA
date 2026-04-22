@@ -58,11 +58,9 @@ a {
   width: 48px;
   height: 48px;
   border-radius: 14px;
-  display: grid;
-  place-items: center;
-  font-weight: 800;
-  background: linear-gradient(135deg, var(--accent), var(--accent-2));
-  color: #081018;
+  display: block;
+  object-fit: cover;
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.25);
 }
 
 .brand-name {
@@ -300,4 +298,3 @@ input {
     flex-direction: column;
   }
 }
-

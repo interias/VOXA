@@ -52,13 +52,18 @@ def _render_page(app: FastAPI, title: str, body: str) -> str:
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>VOXA - {escape(title)}</title>
+  <link rel="icon" href="/static/favicon.ico" sizes="any">
+  <link rel="icon" type="image/png" sizes="32x32" href="/static/voxa-icon-32.png">
+  <link rel="icon" type="image/png" sizes="192x192" href="/static/voxa-icon-192.png">
+  <link rel="icon" type="image/png" sizes="512x512" href="/static/voxa-icon-512.png">
+  <meta name="theme-color" content="#10284d">
   <link rel="stylesheet" href="/static/dashboard.css">
 </head>
 <body>
   <div class="shell">
     <aside class="sidebar">
       <div class="brand">
-        <div class="brand-mark">V</div>
+        <img class="brand-mark" src="/static/voxa-icon-32.png" alt="VOXA Icon">
         <div>
           <div class="brand-name">VOXA</div>
           <div class="brand-subtitle">Local dictation agent</div>
