@@ -357,6 +357,12 @@ input {
   min-height: 96px;
 }
 
+.detail-output {
+  min-height: 320px;
+  max-height: 70vh;
+  overflow: auto;
+}
+
 .error-text {
   margin-top: 12px;
   padding: 12px 14px;
@@ -370,6 +376,19 @@ input {
 .job-error-cell {
   max-width: 240px;
   word-break: break-word;
+}
+
+.transcription-detail-grid {
+  grid-template-columns: 1.2fr 0.9fr;
+}
+
+.transcription-meta-grid {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.preview a,
+.panel a {
+  color: var(--accent);
 }
 
 @media (max-width: 1080px) {
@@ -386,6 +405,11 @@ input {
   .hero-grid,
   .panel-grid,
   .metrics-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .transcription-detail-grid,
+  .transcription-meta-grid {
     grid-template-columns: 1fr;
   }
 

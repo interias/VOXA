@@ -38,6 +38,23 @@ def register_dashboard_routes(app: FastAPI) -> None:
             _render_page(app, "Transkription", _build_transcriptions_body(app))
         )
 
+    @app.get("/transcriptions/{job_id}", response_class=HTMLResponse)
+    def transcription_detail(job_id: str) -> HTMLResponse:
+        job = app.state.transcription_job_repository.get(job_id)
+        if job is None:
+            return HTMLResponse(
+                _render_page(app, "Transkription", _build_not_found_body(job_id)),
+                status_code=404,
+            )
+        chunks = app.state.transcription_job_chunk_repository.list_for_job(job_id)
+        return HTMLResponse(
+            _render_page(
+                app,
+                f"Transkription {job_id[:8]}",
+                _build_transcription_detail_body(app, job, chunks),
+            )
+        )
+
     @app.get("/metrics", response_class=HTMLResponse)
     def metrics() -> HTMLResponse:
         return HTMLResponse(_render_page(app, "Metrics", _build_metrics_body(app)))
@@ -466,6 +483,76 @@ def _build_transcriptions_body(app: FastAPI) -> str:
     """
 
 
+def _build_transcription_detail_body(app: FastAPI, job: Any, chunks: list[Any]) -> str:
+    transcript = job.transcript_text or "\n".join(
+        chunk.transcript_text or "" for chunk in chunks if chunk.transcript_text
+    ).strip()
+    chunk_rows = "".join(_chunk_row(chunk) for chunk in chunks) or '<tr><td colspan="6" class="empty">Keine Chunk-Daten vorhanden.</td></tr>'
+    return f"""
+    <section class="panel">
+      <div class="panel-header">
+        <div>
+          <h3>{escape(job.source_filename or job.id)}</h3>
+          <div class="panel-meta">
+            <a href="/transcriptions">Zurück zur Übersicht</a>
+          </div>
+        </div>
+        <span class="badge {'good' if job.status == 'completed' else 'warn' if job.status in ('failed', 'cancelled') else ''}">{escape(job.status)}</span>
+      </div>
+      <div class="settings-grid transcription-meta-grid">
+        {_kv("Job-ID", job.id)}
+        {_kv("Quelle", job.source_path)}
+        {_kv("Audio-Spur", str(job.audio_stream_index if job.audio_stream_index is not None else 0))}
+        {_kv("Sprache", job.language or "-")}
+        {_kv("Gesamtdauer", _ms(job.total_duration_ms))}
+        {_kv("Fortschritt", f"{(job.progress_percent or 0):.2f}%")}
+      </div>
+    </section>
+    <section class="panel-grid transcription-detail-grid">
+      <article class="panel">
+        <div class="panel-header">
+          <h3>Volltext</h3>
+          <span class="panel-meta">{len(transcript)} Zeichen</span>
+        </div>
+        <pre class="job-output detail-output">{escape(transcript or "Noch kein Text gespeichert.")}</pre>
+      </article>
+      <article class="panel">
+        <div class="panel-header">
+          <h3>Chunk-Übersicht</h3>
+          <span class="panel-meta">{len(chunks)} Chunks</span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>Start</th>
+                <th>Dauer</th>
+                <th>Status</th>
+                <th>Text</th>
+                <th>Fehler</th>
+              </tr>
+            </thead>
+            <tbody>
+              {chunk_rows}
+            </tbody>
+          </table>
+        </div>
+      </article>
+    </section>
+    """
+
+
+def _build_not_found_body(job_id: str) -> str:
+    return f"""
+    <section class="panel">
+      <h3>Transkription nicht gefunden</h3>
+      <p class="empty">Der Job <strong>{escape(job_id)}</strong> ist nicht mehr in SQLite vorhanden.</p>
+      <p><a href="/transcriptions">Zurück zur Übersicht</a></p>
+    </section>
+    """
+
+
 def _stat_card(label: str, value: str) -> str:
     return f'<div class="stat-card"><span>{escape(label)}</span><strong>{escape(value)}</strong></div>'
 
@@ -498,7 +585,7 @@ def _job_preview(job: Any) -> str:
     text = job.transcript_text or ""
     return f"""
     <div class="preview">
-      <div><strong>{escape(job.id)}</strong></div>
+      <div><strong><a href="/transcriptions/{escape(job.id)}">{escape(job.id)}</a></strong></div>
       <div class="muted">{escape(job.status)}</div>
       <div class="inline-progress">
         <progress value="{job.progress_percent or 0}" max="100"></progress>
@@ -513,11 +600,12 @@ def _job_row(job: Any) -> str:
     progress = job.progress_percent or 0
     text = escape((job.transcript_text or "")[:60])
     error = escape(job.error_message or "")
-    action = "" if job.status in ("completed", "failed", "cancelled") else f'<button type="button" class="secondary-button" data-job-id="{escape(job.id)}">Cancel</button>'
+    open_link = f'<a class="secondary-button" href="/transcriptions/{escape(job.id)}">Öffnen</a>'
+    action = open_link if job.status in ("completed", "failed", "cancelled") else f'{open_link} <button type="button" class="secondary-button" data-job-id="{escape(job.id)}">Cancel</button>'
     return f"""
     <tr data-job-row="{escape(job.id)}">
       <td><span class="badge {'good' if job.status == 'completed' else 'warn' if job.status in ('failed', 'cancelled') else ''}">{escape(job.status)}</span></td>
-      <td>{escape(job.source_filename or job.source_path)}</td>
+      <td><a href="/transcriptions/{escape(job.id)}">{escape(job.source_filename or job.source_path)}</a></td>
       <td>
         <div class="inline-progress">
           <progress value="{progress}" max="100"></progress>
@@ -528,6 +616,19 @@ def _job_row(job: Any) -> str:
       <td>{text}</td>
       <td>{error}</td>
       <td>{action}</td>
+    </tr>
+    """
+
+
+def _chunk_row(chunk: Any) -> str:
+    return f"""
+    <tr>
+      <td>{escape(str(chunk.chunk_index))}</td>
+      <td>{escape(_seconds(chunk.start_seconds))}</td>
+      <td>{escape(_seconds(chunk.duration_seconds))}</td>
+      <td><span class="badge {'good' if chunk.status == 'completed' else 'warn' if chunk.status == 'failed' else ''}">{escape(chunk.status)}</span></td>
+      <td>{escape((chunk.transcript_text or '')[:90])}</td>
+      <td>{escape(chunk.error_message or '')}</td>
     </tr>
     """
 
@@ -550,3 +651,9 @@ def _session_row(session: Any) -> str:
 
 def _ms(value: int | None) -> str:
     return "-" if value is None else f"{value} ms"
+
+
+def _seconds(value: float | None) -> str:
+    if value is None:
+        return "-"
+    return f"{value:.2f} s"

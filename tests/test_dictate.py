@@ -8,6 +8,7 @@ import app.core.audio as audio_core
 import app.core.config as config_core
 import app.core.injection as injection_core
 import app.core.transcription as transcription_core
+import app.main as app_main
 
 
 def test_load_dotenv_parses_simple_key_values(tmp_path):
@@ -118,6 +119,34 @@ def test_clean_whisper_output():
         "[00:00:01.000 --> 00:00:02.000] Welt",
     ]
     assert transcription_core.clean_whisper_output(lines) == "Hallo Welt"
+
+
+def test_main_uses_voxa_port_from_settings(monkeypatch):
+    captured = {}
+
+    monkeypatch.setattr(
+        app_main,
+        "_runtime_settings",
+        lambda: {
+            "VOXA_HOST": "127.0.0.1",
+            "VOXA_PORT": "9000",
+            "VOXA_ENABLE_HOTKEY": "0",
+        },
+    )
+    monkeypatch.setattr(app_main, "build_app", lambda: object())
+    monkeypatch.setattr(
+        app_main.uvicorn,
+        "run",
+        lambda app, host, port, reload: captured.update(
+            {"app": app, "host": host, "port": port, "reload": reload}
+        ),
+    )
+
+    app_main.main()
+
+    assert captured["host"] == "127.0.0.1"
+    assert captured["port"] == 9000
+    assert captured["reload"] is False
 
 
 def test_list_audio_devices_parses_ffmpeg_output(monkeypatch, tmp_path):

@@ -97,6 +97,7 @@ def create_app(
     app.state.session_repository = session_repository
     app.state.event_repository = event_repository
     app.state.config_repository = config_repository
+    app.state.transcription_job_repository = transcription_job_repository
     app.state.transcription_job_chunk_repository = transcription_job_chunk_repository
     app.state.config_service = config_service
     app.state.metrics_service = metrics_service
