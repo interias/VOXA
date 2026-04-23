@@ -21,6 +21,7 @@ from .audio import (
     stop_recording_process,
     wait_for_recording,
 )
+from .media import extract_audio_chunk, parse_ffmpeg_duration, probe_media_duration
 from .injection import (
     INPUT,
     INPUT_KEYBOARD,

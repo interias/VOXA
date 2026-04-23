@@ -23,6 +23,7 @@ def test_dashboard_pages_render(tmp_path, monkeypatch):
 
     for path, needle in [
         ("/", "VOXA"),
+        ("/transcriptions", "MP4 transkribieren"),
         ("/sessions", "Sessions"),
         ("/metrics", "Metrics"),
         ("/diagnostics", "Diagnostik"),

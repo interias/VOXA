@@ -1,10 +1,16 @@
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
+import json
 from dataclasses import asdict
+import shutil
+import tempfile
 from pathlib import Path
+from queue import Empty
 from collections.abc import Callable
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
 from app.core import DictationConfig, build_config, list_audio_devices
@@ -12,11 +18,12 @@ from app.db import (
     ConfigRepository,
     EventRepository,
     SessionRepository,
+    TranscriptionJobRepository,
     initialize_database,
     open_database,
 )
 from app.diagnostics import DiagnosticsService
-from app.services import AgentService
+from app.services import AgentService, TranscriptionJobService
 from app.services.config_service import ConfigService
 from app.services.metrics_service import MetricsService
 from app.ui import register_dashboard_routes
@@ -45,6 +52,7 @@ def create_app(
     session_repository = SessionRepository(connection)
     event_repository = EventRepository(connection)
     config_repository = ConfigRepository(connection)
+    transcription_job_repository = TranscriptionJobRepository(connection)
     config_service = ConfigService(config_repository)
     metrics_service = MetricsService(session_repository)
     diagnostics_service = DiagnosticsService(
@@ -57,6 +65,10 @@ def create_app(
         session_repository=session_repository,
         event_repository=event_repository,
     )
+    transcription_job_service = TranscriptionJobService(
+        config,
+        repository=transcription_job_repository,
+    )
 
     hotkey_service = None
     if enable_hotkey:
@@ -64,7 +76,20 @@ def create_app(
 
         hotkey_service = HotkeyService(config, agent_service=agent_service)
 
-    app = FastAPI(title="VOXA", version="0.1.0")
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        if hotkey_service is not None:
+            hotkey_service.start()
+        try:
+            yield
+        finally:
+            if hotkey_service is not None:
+                hotkey_service.stop()
+                hotkey_service.join(timeout=5.0)
+            transcription_job_service.shutdown()
+            connection.close()
+
+    app = FastAPI(title="VOXA", version="0.1.0", lifespan=lifespan)
     app.state.connection = connection
     app.state.session_repository = session_repository
     app.state.event_repository = event_repository
@@ -73,6 +98,7 @@ def create_app(
     app.state.metrics_service = metrics_service
     app.state.diagnostics_service = diagnostics_service
     app.state.agent_service = agent_service
+    app.state.transcription_job_service = transcription_job_service
     app.state.hotkey_service = hotkey_service
 
     @app.get("/api/health")
@@ -124,16 +150,82 @@ def create_app(
     def cancel_recording() -> dict[str, object]:
         return {"status": asdict(agent_service.stop())}
 
-    @app.on_event("startup")
-    def startup() -> None:
-        if app.state.hotkey_service is not None:
-            app.state.hotkey_service.start()
+    @app.get("/api/transcriptions")
+    def list_transcriptions(limit: int = 50, offset: int = 0) -> list[dict[str, object]]:
+        return [asdict(record) for record in transcription_job_repository.list(limit=limit, offset=offset)]
 
-    @app.on_event("shutdown")
-    def shutdown() -> None:
-        if app.state.hotkey_service is not None:
-            app.state.hotkey_service.stop()
-            app.state.hotkey_service.join(timeout=5.0)
+    @app.get("/api/transcriptions/events")
+    def transcription_events() -> StreamingResponse:
+        subscriber = transcription_job_service.subscribe()
+
+        def event_stream():
+            try:
+                while True:
+                    try:
+                        message = subscriber.get(timeout=15.0)
+                    except Empty:
+                        yield ": keepalive\n\n"
+                        continue
+
+                    if message is None:
+                        break
+
+                    payload = json.dumps(asdict(message.job), ensure_ascii=False)
+                    yield f"event: {message.event}\n"
+                    yield f"data: {payload}\n\n"
+            finally:
+                transcription_job_service.unsubscribe(subscriber)
+
+        return StreamingResponse(
+            event_stream(),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "Connection": "keep-alive",
+                "X-Accel-Buffering": "no",
+            },
+        )
+
+    @app.get("/api/transcriptions/{job_id}")
+    def get_transcription(job_id: str) -> dict[str, object]:
+        record = transcription_job_repository.get(job_id)
+        if record is None:
+            raise HTTPException(status_code=404, detail="Transcription job not found")
+        return asdict(record)
+
+    @app.post("/api/transcriptions")
+    async def create_transcription(
+        file: UploadFile = File(...),
+        audio_stream: int = Form(default=0),
+        language: str | None = Form(default=None),
+    ) -> dict[str, object]:
+        if not file.filename:
+            raise HTTPException(status_code=400, detail="Missing filename")
+
+        suffix = Path(file.filename).suffix or ".mp4"
+        with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as staging_file:
+            shutil.copyfileobj(file.file, staging_file)
+            staged_path = Path(staging_file.name)
+
+        try:
+            job = transcription_job_service.submit_media_file(
+                staged_path,
+                source_filename=file.filename,
+                audio_stream_index=audio_stream,
+                language=language,
+            )
+        finally:
+            staged_path.unlink(missing_ok=True)
+            await file.close()
+
+        return asdict(job)
+
+    @app.post("/api/transcriptions/{job_id}/cancel")
+    def cancel_transcription(job_id: str) -> dict[str, object]:
+        record = transcription_job_service.cancel(job_id)
+        if record is None:
+            raise HTTPException(status_code=404, detail="Transcription job not found")
+        return asdict(record)
 
     register_dashboard_routes(app)
 

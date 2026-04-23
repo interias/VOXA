@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import subprocess
 from collections.abc import Callable
+from pathlib import Path
 
 from .audio import wait_for_recording
 from .config import DictationConfig, ensure_environment, require_file
@@ -34,11 +35,16 @@ def transcribe_recording(
     *,
     update_clipboard: bool = True,
     clipboard_setter: Callable[[str], None] | None = None,
+    audio_path: Path | None = None,
+    transcript_output_path: Path | None = None,
 ) -> str:
     ensure_environment(config)
     require_file(config.whisper_exe, "Whisper CLI")
     require_file(config.model_file, "Whisper-Modell")
-    wait_for_recording(config)
+    source_path = audio_path or config.recording_file
+    output_path = transcript_output_path or config.transcript_file
+    if audio_path is None:
+        wait_for_recording(config)
 
     try:
         result = subprocess.run(
@@ -50,7 +56,7 @@ def transcribe_recording(
                 config.language,
                 "-nt",
                 "-f",
-                str(config.recording_file),
+                str(source_path),
             ],
             text=True,
             capture_output=True,
@@ -69,10 +75,9 @@ def transcribe_recording(
         raise RuntimeError(f"Whisper fehlgeschlagen: {combined_output.strip()}")
 
     text = clean_whisper_output(combined_output.splitlines())
-    config.transcript_file.write_text(text, encoding="utf-8")
+    output_path.write_text(text, encoding="utf-8")
 
     if update_clipboard and clipboard_setter is not None:
         clipboard_setter(text)
 
     return text
-

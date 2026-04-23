@@ -45,6 +45,28 @@ SCHEMA_STATEMENTS = (
         updated_at TEXT NOT NULL
     )
     """,
+    """
+    CREATE TABLE IF NOT EXISTS transcription_jobs (
+        id TEXT PRIMARY KEY,
+        source_filename TEXT,
+        source_path TEXT NOT NULL,
+        audio_stream_index INTEGER,
+        language TEXT,
+        status TEXT NOT NULL,
+        total_duration_ms INTEGER,
+        processed_duration_ms INTEGER,
+        progress_percent REAL,
+        current_chunk_index INTEGER,
+        total_chunks INTEGER,
+        transcript_text TEXT,
+        transcript_path TEXT,
+        error_message TEXT,
+        created_at TEXT NOT NULL,
+        started_at TEXT,
+        updated_at TEXT NOT NULL,
+        finished_at TEXT
+    )
+    """,
 )
 
 

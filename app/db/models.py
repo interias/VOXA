@@ -34,3 +34,24 @@ class EventRecord:
     created_at: str
     payload_json: str
 
+
+@dataclass(frozen=True, slots=True)
+class TranscriptionJobRecord:
+    id: str
+    source_filename: str | None
+    source_path: str
+    audio_stream_index: int | None
+    language: str | None
+    status: str
+    total_duration_ms: int | None
+    processed_duration_ms: int | None
+    progress_percent: float | None
+    current_chunk_index: int | None
+    total_chunks: int | None
+    transcript_text: str | None
+    transcript_path: str | None
+    error_message: str | None
+    created_at: str
+    started_at: str | None
+    updated_at: str
+    finished_at: str | None

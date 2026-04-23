@@ -9,6 +9,8 @@ Der aktuelle Stand kombiniert:
 - einen lokalen Agenten mit globalem Hotkey
 - eine lokale FastAPI-API
 - ein lokales Dashboard fuer Status, Sessions, Metriken und Diagnostik
+- ein lokales Dashboard fuer Status, Sessions, Metriken, Diagnostik und MP4-Transkriptionen
+- Live-Updates im Dashboard per Server-Sent Events fuer Jobfortschritt
 - SQLite fuer Persistenz von Sessions, Events und Konfigurationswerten
 
 VOXA fuehrt keine Cloud-Aufrufe ein. Aufnahme, Transkription, Zwischenablage, Einfuegen, API und Dashboard laufen lokal.
@@ -26,9 +28,11 @@ VOXA fuehrt keine Cloud-Aufrufe ein. Aufnahme, Transkription, Zwischenablage, Ei
 - [app/api/app.py](C:/Users/sboerzel/git/VOXA/app/api/app.py): FastAPI-App, Service-Wiring und API-Endpunkte
 - [app/core/config.py](C:/Users/sboerzel/git/VOXA/app/core/config.py): Typed Runtime-Konfiguration
 - [app/core/audio.py](C:/Users/sboerzel/git/VOXA/app/core/audio.py): Aufnahme und `ffmpeg`-Steuerung
+- [app/core/media.py](C:/Users/sboerzel/git/VOXA/app/core/media.py): Medienlaenge, Audio-Chunks und MP4-Extraktion
 - [app/core/transcription.py](C:/Users/sboerzel/git/VOXA/app/core/transcription.py): Whisper-Aufruf und Textaufbereitung
 - [app/core/injection.py](C:/Users/sboerzel/git/VOXA/app/core/injection.py): Clipboard, Paste und Sound-Rueckmeldungen
 - [app/services/agent_service.py](C:/Users/sboerzel/git/VOXA/app/services/agent_service.py): Runtime-State, Recording-Flow und Persistenzverdrahtung
+- [app/services/transcription_job_service.py](C:/Users/sboerzel/git/VOXA/app/services/transcription_job_service.py): Hintergrund-Jobs fuer MP4-Transkriptionen mit Fortschritt
 - [app/services/hotkey_service.py](C:/Users/sboerzel/git/VOXA/app/services/hotkey_service.py): globaler Windows-Hotkey `Ctrl + Shift + Space`
 - [app/services/metrics_service.py](C:/Users/sboerzel/git/VOXA/app/services/metrics_service.py): Metrik-Aggregation fuer das Dashboard
 - [app/diagnostics/health.py](C:/Users/sboerzel/git/VOXA/app/diagnostics/health.py): lokale Diagnostik-Checks
@@ -127,6 +131,7 @@ Aktuell werden drei Datenbereiche genutzt:
 - `sessions`: Diktat-Sessions mit Zeiten, Status, Sprache, Modell, Textmenge und Fehlerstatus
 - `events`: Laufzeitereignisse wie Recording-Start, Recording-Stop, Transkriptionsabschluss und Fehler
 - `config`: persistierte Konfigurations-Overrides fuer die App
+- `transcription_jobs`: MP4-/Video-Importe mit Status, Fortschritt, Zeitstempeln und Zwischentext
 
 Persistierte Session-Daten umfassen unter anderem:
 
@@ -149,6 +154,7 @@ Persistierte Session-Daten umfassen unter anderem:
 Diese Daten werden im Dashboard und in der API fuer folgende Ansichten genutzt:
 
 - Overview
+- Transkription
 - Sessions
 - Metrics
 - Diagnostics
@@ -170,6 +176,10 @@ Aktuell verfuegbare lokale Endpunkte:
 - `POST /api/recording/start`
 - `POST /api/recording/stop`
 - `POST /api/recording/cancel`
+- `GET /api/transcriptions`
+- `GET /api/transcriptions/{id}`
+- `POST /api/transcriptions`
+- `POST /api/transcriptions/{id}/cancel`
 
 ## Dashboard
 
@@ -178,6 +188,7 @@ Das lokale Dashboard ist servergerendert und Teil derselben App.
 Aktuelle Bereiche:
 
 - Overview mit Status und Zusammenfassung
+- Transkription mit Upload, Fortschrittsbalken, Jobliste und Audio-Spur-Auswahl
 - Sessions mit gespeicherten Diktatlaeufen
 - Metrics mit aggregierten Kennzahlen
 - Diagnostics mit lokalen Gesundheitschecks
@@ -234,6 +245,4 @@ Der aktuelle Stand ist eine lokale Windows-App mit gemeinsam verdrahteter Runtim
 
 Noch offen sind vor allem:
 
-- Live-Event-Stream
-- vollstaendige Runtime-Event-Abdeckung im Dashboard
 - Packaging und Autostart

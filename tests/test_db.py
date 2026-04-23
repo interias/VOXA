@@ -18,7 +18,12 @@ def test_initialize_database_creates_expected_tables(tmp_path):
         "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name"
     ).fetchall()
 
-    assert [row["name"] for row in rows] == ["config", "events", "sessions"]
+    assert [row["name"] for row in rows] == [
+        "config",
+        "events",
+        "sessions",
+        "transcription_jobs",
+    ]
 
 
 def test_session_repository_round_trips_record(tmp_path):
@@ -107,4 +112,3 @@ def test_config_repository_round_trips_value(tmp_path):
     repository.set("language", "en", "2026-04-22T10:16:00Z")
 
     assert repository.get("language") == "en"
-

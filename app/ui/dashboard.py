@@ -12,6 +12,7 @@ from fastapi.staticfiles import StaticFiles
 
 NAV_ITEMS = (
     ("Overview", "/"),
+    ("Transkription", "/transcriptions"),
     ("Sessions", "/sessions"),
     ("Metrics", "/metrics"),
     ("Diagnostics", "/diagnostics"),
@@ -30,6 +31,12 @@ def register_dashboard_routes(app: FastAPI) -> None:
     @app.get("/sessions", response_class=HTMLResponse)
     def sessions() -> HTMLResponse:
         return HTMLResponse(_render_page(app, "Sessions", _build_sessions_body(app)))
+
+    @app.get("/transcriptions", response_class=HTMLResponse)
+    def transcriptions() -> HTMLResponse:
+        return HTMLResponse(
+            _render_page(app, "Transkription", _build_transcriptions_body(app))
+        )
 
     @app.get("/metrics", response_class=HTMLResponse)
     def metrics() -> HTMLResponse:
@@ -105,6 +112,8 @@ def _build_overview_body(app: FastAPI) -> str:
     health = app.state.diagnostics_service.run()
     sessions = app.state.session_repository.list(limit=3)
     last_session = sessions[0] if sessions else None
+    jobs = app.state.transcription_job_service.list_jobs(limit=1)
+    last_job = jobs[0] if jobs else None
 
     return f"""
     <section class="hero">
@@ -142,6 +151,10 @@ def _build_overview_body(app: FastAPI) -> str:
         {_kv("Fallback-Rate", f"{metrics.fallback_injection_rate:.2%}")}
         {_kv("Ø Aufnahme", _ms(metrics.average_recording_duration_ms))}
         {_kv("Ø Transkription", _ms(metrics.average_transcription_duration_ms))}
+      </article>
+      <article class="panel">
+        <h3>Letzter Import</h3>
+        { _job_preview(last_job) if last_job else '<div class="empty">Noch keine MP4-Transkription vorhanden.</div>' }
       </article>
     </section>
     """
@@ -226,6 +239,233 @@ def _build_settings_body(app: FastAPI) -> str:
     """
 
 
+def _build_transcriptions_body(app: FastAPI) -> str:
+    jobs = app.state.transcription_job_service.list_jobs(limit=20)
+    rows = "".join(_job_row(job) for job in jobs) or '<tr><td colspan="7" class="empty">Noch keine Import-Jobs vorhanden.</td></tr>'
+    return f"""
+    <section class="panel-grid">
+      <article class="panel upload-panel">
+        <div class="panel-header">
+          <h3>MP4 transkribieren</h3>
+          <span class="panel-meta">Lange Dateien laufen im Hintergrund</span>
+        </div>
+        <form id="transcription-form" class="upload-form">
+          <label>
+            MP4-Datei
+            <input id="media-file" name="file" type="file" accept=".mp4,.m4v,.mov,.mkv,video/mp4,video/*" required>
+          </label>
+          <label>
+            Audio-Spur
+            <input id="audio-stream" name="audio_stream" type="number" min="0" step="1" value="0">
+          </label>
+          <label>
+            Sprache
+            <input id="language" name="language" type="text" value="{escape(app.state.config_service.get().language or 'de')}">
+          </label>
+          <button type="submit" class="primary-button">Transkription starten</button>
+        </form>
+        <div class="job-progress" id="job-progress" hidden>
+          <div class="progress-head">
+            <strong id="job-title">Warte auf Job</strong>
+            <span id="job-state" class="panel-meta">-</span>
+          </div>
+          <progress id="job-bar" value="0" max="100"></progress>
+          <div class="job-meta">
+            <span id="job-percent">0%</span>
+            <span id="job-detail">Noch kein Job aktiv</span>
+          </div>
+          <div class="job-actions">
+            <button type="button" id="cancel-job" class="secondary-button" disabled>Job abbrechen</button>
+          </div>
+          <pre id="job-output" class="job-output"></pre>
+        </div>
+        <div id="job-error" class="error-text" hidden></div>
+      </article>
+      <article class="panel">
+        <div class="panel-header">
+          <h3>Letzte Jobs</h3>
+          <span class="panel-meta">{len(jobs)} Einträge</span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Status</th>
+                <th>Datei</th>
+                <th>Fortschritt</th>
+                <th>Dauer</th>
+                <th>Text</th>
+                <th>Fehler</th>
+                <th>Aktion</th>
+              </tr>
+            </thead>
+            <tbody id="job-list">
+              {rows}
+            </tbody>
+          </table>
+        </div>
+      </article>
+    </section>
+    <script>
+    (function() {{
+      const form = document.getElementById('transcription-form');
+      const fileInput = document.getElementById('media-file');
+      const audioStreamInput = document.getElementById('audio-stream');
+      const languageInput = document.getElementById('language');
+      const progressWrap = document.getElementById('job-progress');
+      const progressBar = document.getElementById('job-bar');
+      const title = document.getElementById('job-title');
+      const state = document.getElementById('job-state');
+      const percent = document.getElementById('job-percent');
+      const detail = document.getElementById('job-detail');
+      const output = document.getElementById('job-output');
+      const errorBox = document.getElementById('job-error');
+      const cancelButton = document.getElementById('cancel-job');
+      const jobList = document.getElementById('job-list');
+      let currentJobId = null;
+      let eventSource = null;
+
+      const activeStates = new Set(['queued', 'running']);
+      const terminalStates = new Set(['completed', 'failed', 'cancelled']);
+
+      function escapeText(value) {{
+        return String(value ?? '').replace(/[&<>"]/g, (match) => ({{'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}}[match]));
+      }}
+
+      function formatDuration(ms) {{
+        if (ms == null) return '-';
+        const totalSeconds = Math.max(0, Math.floor(ms / 1000));
+        const hours = Math.floor(totalSeconds / 3600);
+        const minutes = Math.floor((totalSeconds % 3600) / 60);
+        const seconds = totalSeconds % 60;
+        return `${{hours}}h ${{String(minutes).padStart(2, '0')}}m ${{String(seconds).padStart(2, '0')}}s`;
+      }}
+
+      function renderJob(job) {{
+        const progress = job.progress_percent ?? 0;
+        const titleText = job.source_filename || job.source_path || job.id;
+        const text = (job.transcript_text || '').slice(0, 80);
+        const error = job.error_message || '';
+        const action = terminalStates.has(job.status)
+          ? ''
+          : `<button type="button" data-job-id="${{escapeText(job.id)}}" class="secondary-button cancel-inline">Cancel</button>`;
+        return `
+          <tr data-job-row="${{escapeText(job.id)}}">
+            <td><span class="badge ${{job.status === 'completed' ? 'good' : job.status === 'failed' || job.status === 'cancelled' ? 'warn' : ''}}">${{escapeText(job.status)}}</span></td>
+            <td>${{escapeText(titleText)}}</td>
+            <td>
+              <div class="inline-progress">
+                <progress value="${{progress}}" max="100"></progress>
+                <span>${{progress.toFixed ? progress.toFixed(2) : progress}}%</span>
+              </div>
+            </td>
+            <td>${{formatDuration(job.total_duration_ms)}}</td>
+            <td class="job-snippet">${{escapeText(text)}}</td>
+            <td class="job-error-cell">${{escapeText(error)}}</td>
+            <td>${{action}}</td>
+          </tr>
+        `;
+      }}
+
+      function renderJobs(jobs) {{
+        jobList.innerHTML = jobs.map(renderJob).join('') || '<tr><td colspan="7" class="empty">Noch keine Import-Jobs vorhanden.</td></tr>';
+        jobList.querySelectorAll('.cancel-inline').forEach((button) => {{
+          button.addEventListener('click', async () => {{
+            const jobId = button.getAttribute('data-job-id');
+            if (!jobId) return;
+            await fetch(`/api/transcriptions/${{encodeURIComponent(jobId)}}/cancel`, {{ method: 'POST' }});
+          }});
+        }});
+      }}
+
+      function updateCurrentJob(job) {{
+        progressWrap.hidden = false;
+        currentJobId = job.id;
+        title.textContent = job.source_filename || job.id;
+        state.textContent = job.status;
+        progressBar.value = job.progress_percent ?? 0;
+        percent.textContent = `${{(job.progress_percent ?? 0).toFixed(2)}}%`;
+        detail.textContent = `${{job.current_chunk_index ?? 0}} / ${{job.total_chunks ?? 0}} Chunks, ${{formatDuration(job.processed_duration_ms)}} verarbeitet`;
+        output.textContent = job.transcript_text || '';
+        cancelButton.disabled = terminalStates.has(job.status);
+        cancelButton.dataset.jobId = job.id;
+      }}
+
+      async function refreshJobs() {{
+        const response = await fetch('/api/transcriptions?limit=20');
+        if (!response.ok) return;
+        const jobs = await response.json();
+        renderJobs(jobs);
+        const activeJob = jobs.find((job) => activeStates.has(job.status));
+        if (activeJob && (!currentJobId || currentJobId === activeJob.id || !terminalStates.has(activeJob.status))) {{
+          updateCurrentJob(activeJob);
+        }}
+      }}
+
+      function handleEvent(job) {{
+        if (!job || !job.id) return;
+        updateCurrentJob(job);
+        refreshJobs();
+      }}
+
+      function connectStream() {{
+        if (eventSource) {{
+          return;
+        }}
+        eventSource = new EventSource('/api/transcriptions/events');
+        const handlers = ['job.queued', 'job.started', 'job.probed', 'job.progress', 'job.completed', 'job.failed', 'job.cancelled'];
+        handlers.forEach((eventName) => {{
+          eventSource.addEventListener(eventName, (event) => {{
+            try {{
+              handleEvent(JSON.parse(event.data));
+            }} catch (error) {{
+              console.error(error);
+            }}
+          }});
+        }});
+        eventSource.onerror = () => {{
+          // Browser handles reconnects automatically.
+        }};
+      }}
+
+      form.addEventListener('submit', async (event) => {{
+        event.preventDefault();
+        errorBox.hidden = true;
+        const file = fileInput.files[0];
+        if (!file) return;
+        const formData = new FormData();
+        formData.append('file', file);
+        formData.append('audio_stream', audioStreamInput.value || '0');
+        formData.append('language', languageInput.value || 'de');
+        const response = await fetch('/api/transcriptions', {{
+          method: 'POST',
+          body: formData,
+        }});
+        if (!response.ok) {{
+          const payload = await response.json().catch(() => ({{ detail: 'Upload fehlgeschlagen' }}));
+          errorBox.hidden = false;
+          errorBox.textContent = payload.detail || 'Upload fehlgeschlagen';
+          return;
+        }}
+        const job = await response.json();
+        updateCurrentJob(job);
+        connectStream();
+        await refreshJobs();
+      }});
+
+      cancelButton.addEventListener('click', async () => {{
+        if (!cancelButton.dataset.jobId) return;
+        await fetch(`/api/transcriptions/${{encodeURIComponent(cancelButton.dataset.jobId)}}/cancel`, {{ method: 'POST' }});
+        await refreshJobs();
+      }});
+
+      refreshJobs();
+      connectStream();
+    }})();
+    </script>
+    """
+
+
 def _stat_card(label: str, value: str) -> str:
     return f'<div class="stat-card"><span>{escape(label)}</span><strong>{escape(value)}</strong></div>'
 
@@ -251,6 +491,44 @@ def _session_preview(session: Any) -> str:
       <div class="muted">{escape(session.status)}</div>
       <p>{escape(text[:160] or "Kein Text")}</p>
     </div>
+    """
+
+
+def _job_preview(job: Any) -> str:
+    text = job.transcript_text or ""
+    return f"""
+    <div class="preview">
+      <div><strong>{escape(job.id)}</strong></div>
+      <div class="muted">{escape(job.status)}</div>
+      <div class="inline-progress">
+        <progress value="{job.progress_percent or 0}" max="100"></progress>
+        <span>{escape(f'{(job.progress_percent or 0):.2f}%')}</span>
+      </div>
+      <p>{escape(text[:160] or "Noch kein Text")}</p>
+    </div>
+    """
+
+
+def _job_row(job: Any) -> str:
+    progress = job.progress_percent or 0
+    text = escape((job.transcript_text or "")[:60])
+    error = escape(job.error_message or "")
+    action = "" if job.status in ("completed", "failed", "cancelled") else f'<button type="button" class="secondary-button" data-job-id="{escape(job.id)}">Cancel</button>'
+    return f"""
+    <tr data-job-row="{escape(job.id)}">
+      <td><span class="badge {'good' if job.status == 'completed' else 'warn' if job.status in ('failed', 'cancelled') else ''}">{escape(job.status)}</span></td>
+      <td>{escape(job.source_filename or job.source_path)}</td>
+      <td>
+        <div class="inline-progress">
+          <progress value="{progress}" max="100"></progress>
+          <span>{progress:.2f}%</span>
+        </div>
+      </td>
+      <td>{escape(_ms(job.total_duration_ms))}</td>
+      <td>{text}</td>
+      <td>{error}</td>
+      <td>{action}</td>
+    </tr>
     """
 
 

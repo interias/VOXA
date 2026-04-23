@@ -4,8 +4,9 @@ from fastapi.testclient import TestClient
 
 from app.api import create_app
 from app.db.database import initialize_database, open_database
-from app.db.models import SessionRecord
+from app.db.models import SessionRecord, TranscriptionJobRecord
 from app.db.repository import SessionRepository
+from app.services import TranscriptionJobStatus
 
 
 def test_api_exposes_health_status_and_sessions(tmp_path, monkeypatch):
@@ -152,3 +153,124 @@ def test_api_recording_flow_persists_session_and_events(tmp_path, monkeypatch):
         "transcription.completed",
         "recording.completed",
     ]
+
+
+def test_api_transcription_upload_creates_job_and_lists_it(tmp_path, monkeypatch):
+    work_dir = tmp_path / "work"
+    work_dir.mkdir()
+    (work_dir / "whisper-cli.exe").write_text("stub", encoding="utf-8")
+    (work_dir / "ggml-base.bin").write_text("stub", encoding="utf-8")
+    (work_dir / "ffmpeg.exe").write_text("stub", encoding="utf-8")
+
+    monkeypatch.setenv("DICTATE_WORKDIR", str(work_dir))
+    monkeypatch.setenv("DICTATE_AUDIO_DEVICE", "Mic")
+    monkeypatch.setenv("DICTATE_WHISPER_EXE", str(work_dir / "whisper-cli.exe"))
+    monkeypatch.setenv("DICTATE_MODEL_FILE", str(work_dir / "ggml-base.bin"))
+    monkeypatch.setenv("DICTATE_FFMPEG", str(work_dir / "ffmpeg.exe"))
+
+    app = create_app(database_path=tmp_path / "voxa.sqlite3", device_probe=lambda _config: ["Mic"])
+
+    staged_sources = []
+
+    def fake_submit(source_path, *, source_filename=None, audio_stream_index=0, language=None):
+        staged_sources.append((source_path, source_filename, audio_stream_index, language))
+        return TranscriptionJobStatus(
+            id="job-123",
+            source_filename=source_filename,
+            source_path=str(source_path),
+            audio_stream_index=0,
+            language=language,
+            status="queued",
+            total_duration_ms=None,
+            processed_duration_ms=0,
+            progress_percent=0.0,
+            current_chunk_index=None,
+            total_chunks=None,
+            transcript_text=None,
+            transcript_path=None,
+            error_message=None,
+            created_at="2026-04-23T00:00:00Z",
+            started_at=None,
+            updated_at="2026-04-23T00:00:00Z",
+            finished_at=None,
+        )
+
+    app.state.transcription_job_service.submit_media_file = fake_submit
+    client = TestClient(app)
+
+    response = client.post(
+        "/api/transcriptions",
+        files={"file": ("video.mp4", b"video-data", "video/mp4")},
+        data={"language": "en"},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["id"] == "job-123"
+    assert staged_sources[0][1] == "video.mp4"
+    assert staged_sources[0][2] == 0
+    assert staged_sources[0][3] == "en"
+
+    app.state.transcription_job_service._repository.upsert(
+        TranscriptionJobRecord(
+            id="job-123",
+            source_filename="video.mp4",
+            source_path="C:/tmp/video.mp4",
+            audio_stream_index=0,
+            language="en",
+            status="queued",
+            total_duration_ms=None,
+            processed_duration_ms=0,
+            progress_percent=0.0,
+            current_chunk_index=None,
+            total_chunks=None,
+            transcript_text=None,
+            transcript_path=None,
+            error_message=None,
+            created_at="2026-04-23T00:00:00Z",
+            started_at=None,
+            updated_at="2026-04-23T00:00:00Z",
+            finished_at=None,
+        )
+    )
+
+    jobs = client.get("/api/transcriptions")
+    job = client.get("/api/transcriptions/job-123")
+    cancelled = client.post("/api/transcriptions/job-123/cancel")
+
+    assert jobs.status_code == 200
+    assert job.status_code == 200
+    assert cancelled.status_code == 200
+    assert jobs.json()[0]["id"] == "job-123"
+    assert job.json()["source_filename"] == "video.mp4"
+
+
+def test_api_transcription_event_stream_emits_updates(tmp_path, monkeypatch):
+    work_dir = tmp_path / "work"
+    work_dir.mkdir()
+    (work_dir / "whisper-cli.exe").write_text("stub", encoding="utf-8")
+    (work_dir / "ggml-base.bin").write_text("stub", encoding="utf-8")
+    (work_dir / "ffmpeg.exe").write_text("stub", encoding="utf-8")
+
+    monkeypatch.setenv("DICTATE_WORKDIR", str(work_dir))
+    monkeypatch.setenv("DICTATE_AUDIO_DEVICE", "Mic")
+    monkeypatch.setenv("DICTATE_WHISPER_EXE", str(work_dir / "whisper-cli.exe"))
+    monkeypatch.setenv("DICTATE_MODEL_FILE", str(work_dir / "ggml-base.bin"))
+    monkeypatch.setenv("DICTATE_FFMPEG", str(work_dir / "ffmpeg.exe"))
+
+    app = create_app(database_path=tmp_path / "voxa.sqlite3", device_probe=lambda _config: ["Mic"])
+
+    from queue import Queue
+
+    def fake_subscribe():
+        queue = Queue()
+        queue.put(None)
+        return queue
+
+    app.state.transcription_job_service.subscribe = fake_subscribe
+    app.state.transcription_job_service.unsubscribe = lambda _queue: None
+    client = TestClient(app)
+
+    response = client.get("/api/transcriptions/events")
+
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/event-stream")
