@@ -29,26 +29,30 @@
 
 ## P1 Local API
 
-- [ ] Add FastAPI application bootstrap
-- [ ] Add `GET /api/health`
-- [ ] Add `GET /api/status`
-- [ ] Add `GET /api/config`
-- [ ] Add `PUT /api/config`
-- [ ] Add `GET /api/sessions`
-- [ ] Add `GET /api/sessions/{id}`
-- [ ] Add `GET /api/metrics/summary`
-- [ ] Add recording control endpoints
-- [ ] Add live status/event stream
+- [x] Add FastAPI application bootstrap
+- [x] Add `GET /api/health`
+- [x] Add `GET /api/status`
+- [x] Add `GET /api/config`
+- [x] Add `PUT /api/config`
+- [x] Add `GET /api/sessions`
+- [x] Add `GET /api/sessions/{id}`
+- [x] Add `GET /api/metrics/summary`
+- [x] Add recording control endpoints
+- [x] Add live status/event stream
+- [x] Add MP4 transcription endpoints
+- [x] Add Server-Sent Events for transcription progress
 
 ## P1 Dashboard
 
-- [ ] Add dashboard shell layout
-- [ ] Add Overview page
-- [ ] Add Sessions page
-- [ ] Add Metrics page
-- [ ] Add Diagnostics page
-- [ ] Add Settings page
-- [ ] Add transcript preview and recent error widgets
+- [x] Add dashboard shell layout
+- [x] Add Overview page
+- [x] Add Sessions page
+- [x] Add Metrics page
+- [x] Add Diagnostics page
+- [x] Add Settings page
+- [x] Add transcript preview and recent error widgets
+- [x] Add transcription upload and progress UI
+- [x] Add transcription job list and abort action
 
 ## P1 Reliability
 
@@ -61,10 +65,11 @@
 ## P1 Testing
 
 - [ ] Split tests into `unit`, `integration`, and `e2e`
-- [ ] Add database-backed integration tests
-- [ ] Add API route tests
-- [ ] Add service-level lifecycle tests
-- [ ] Add smoke test for dashboard rendering
+- [x] Add database-backed integration tests
+- [x] Add API route tests
+- [x] Add service-level lifecycle tests
+- [x] Add smoke test for dashboard rendering
+- [x] Add transcription job service tests
 
 ## P2 Runtime Experience
 
@@ -83,6 +88,15 @@
 - [ ] Track injection success and fallback rates
 - [ ] Track most common error classes
 
+## P2 Media Import
+
+- [x] Add MP4 upload transcription workflow
+- [x] Add chunked long-form processing
+- [x] Add audio stream selection in the dashboard
+- [x] Add live progress updates in the dashboard
+- [ ] Add upload size validation and clearer user-facing error messages
+- [ ] Add resumable import jobs for interrupted long files
+
 ## P3 Packaging
 
 - [ ] Add Windows-friendly startup wrapper for background mode
@@ -94,10 +108,7 @@
 
 Execute in this order:
 
-1. app package layout
-2. config/core extraction
-3. persistence
-4. agent lifecycle
-5. local API
-6. dashboard overview and sessions
-7. diagnostics and metrics hardening
+1. robustness for media imports
+2. packaging and autostart
+3. cleanup of runtime warnings and lifecycle polish
+4. diagnostics and metrics hardening

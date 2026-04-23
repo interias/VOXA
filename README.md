@@ -8,7 +8,6 @@ Der aktuelle Stand kombiniert:
 - `whisper.cpp` fuer die lokale Offline-Transkription
 - einen lokalen Agenten mit globalem Hotkey
 - eine lokale FastAPI-API
-- ein lokales Dashboard fuer Status, Sessions, Metriken und Diagnostik
 - ein lokales Dashboard fuer Status, Sessions, Metriken, Diagnostik und MP4-Transkriptionen
 - Live-Updates im Dashboard per Server-Sent Events fuer Jobfortschritt
 - SQLite fuer Persistenz von Sessions, Events und Konfigurationswerten
@@ -180,6 +179,28 @@ Aktuell verfuegbare lokale Endpunkte:
 - `GET /api/transcriptions/{id}`
 - `POST /api/transcriptions`
 - `POST /api/transcriptions/{id}/cancel`
+- `GET /api/transcriptions/events`
+
+## MP4-Transkription
+
+VOXA kann im Dashboard auch Video- und Containerdateien transkribieren.
+
+Der Ablauf ist:
+
+1. Datei im Tab `Transkription` hochladen
+2. optional eine Audio-Spur waehlen
+3. Job im Hintergrund starten
+4. Audio per `ffmpeg` in Chunks extrahieren
+5. Chunks nacheinander mit `whisper.cpp` transkribieren
+6. Fortschritt, Zwischenresultate und Abschluss im UI anzeigen
+
+Wichtige Details:
+
+- Das Feature ist fuer lange Dateien ausgelegt, auch mehrere Stunden.
+- Der Fortschritt basiert auf der bereits verarbeiteten Mediendauer.
+- Der finale Text wird als Job-Datensatz und als `transcript.txt` im Job-Ordner gespeichert.
+- Der Dashboard-Stream nutzt Server-Sent Events, damit der Fortschritt ohne manuelles Neuladen aktualisiert wird.
+- Die Audiospur ist standardmaessig `0` und kann im UI ueberschrieben werden.
 
 ## Dashboard
 
@@ -193,6 +214,8 @@ Aktuelle Bereiche:
 - Metrics mit aggregierten Kennzahlen
 - Diagnostics mit lokalen Gesundheitschecks
 - Settings fuer sichtbare Konfigurationswerte
+
+Der Transkriptionsbereich bietet Datei-Upload, Audio-Spur-Auswahl, Fortschrittsbalken, Jobliste und Abbruchoption.
 
 ## Diagnose Und CLI
 

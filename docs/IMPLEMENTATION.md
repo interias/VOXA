@@ -117,6 +117,11 @@ Deliverables:
 - `/api/sessions`
 - `/api/config`
 - `/api/metrics/summary`
+- `GET /api/transcriptions`
+- `GET /api/transcriptions/{id}`
+- `POST /api/transcriptions`
+- `POST /api/transcriptions/{id}/cancel`
+- `GET /api/transcriptions/events`
 
 ### Phase 5: Dashboard
 
@@ -125,10 +130,23 @@ Build the first operational UI.
 Deliverables:
 
 - Overview page
+- Transkription page for MP4 upload and job progress
 - Sessions page
 - Metrics page
 - Diagnostics page
 - Settings page
+
+### Phase 5b: Long-Form Media Transcription
+
+Add background processing for long MP4 files.
+
+Deliverables:
+
+- media duration probing
+- audio stream selection
+- chunked audio extraction
+- background job persistence
+- live SSE progress updates
 
 ### Phase 6: Reliability Hardening
 
@@ -176,6 +194,14 @@ Responsibilities:
 - output normalization
 - latency measurement
 
+### `app/core/media.py`
+
+Responsibilities:
+
+- media duration probing
+- chunk extraction from MP4 and similar containers
+- audio normalization for long-form jobs
+
 ### `app/core/injection.py`
 
 Responsibilities:
@@ -217,6 +243,15 @@ Responsibilities:
 - device validation
 - runtime readiness checks
 
+### `app/services/transcription_job_service.py`
+
+Responsibilities:
+
+- create transcription jobs from uploaded media
+- persist queue and progress state
+- process chunks in the background
+- publish live job events to the dashboard
+
 ## Data Model Sketch
 
 ### `sessions`
@@ -254,6 +289,27 @@ Responsibilities:
 - `key`
 - `value`
 - `updated_at`
+
+### `transcription_jobs`
+
+- `id`
+- `source_filename`
+- `source_path`
+- `audio_stream_index`
+- `language`
+- `status`
+- `total_duration_ms`
+- `processed_duration_ms`
+- `progress_percent`
+- `current_chunk_index`
+- `total_chunks`
+- `transcript_text`
+- `transcript_path`
+- `error_message`
+- `created_at`
+- `started_at`
+- `updated_at`
+- `finished_at`
 
 ## Testing Plan
 
@@ -297,3 +353,14 @@ The most valuable first app slice is:
 4. add Overview + Sessions dashboard
 
 This yields a usable app foundation without overcommitting to frontend complexity too early.
+
+## Current Direction
+
+The current implementation has already extended the first app slice with:
+
+- MP4 import transcription in the dashboard
+- chunked background processing for long-form media
+- live SSE progress updates
+- persisted transcription job state
+
+The next work should focus on robustness, packaging, and lifecycle cleanup rather than changing the feature direction.

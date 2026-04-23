@@ -57,6 +57,8 @@ The app version must preserve the existing local-first behavior while becoming o
 - As a user, I want to see recent dictation sessions and their outcomes.
 - As a user, I want to understand how long recording and transcription took.
 - As a user, I want to know which microphone, model, and injection strategy were used.
+- As a user, I want to upload a local MP4 or video file and transcribe its audio track in the webapp.
+- As a user, I want to see progress while a long transcription job is running.
 
 ### Configuration
 
@@ -95,6 +97,17 @@ The system shall:
 - support a configurable transcription language
 - persist the normalized transcript
 
+### FR-4b Media Import Transcription
+
+The system shall:
+
+- accept local MP4 and other common container formats in the webapp
+- allow selecting the audio stream index to transcribe
+- extract audio into normalized chunks before transcription
+- process long files in the background without blocking the dashboard
+- persist job status, partial progress, and the final transcript
+- expose live progress updates to the dashboard
+
 ### FR-5 Text Injection
 
 The system shall support multiple injection strategies:
@@ -112,6 +125,7 @@ The system shall provide a local dashboard with:
 - recent sessions
 - metrics summary
 - diagnostics summary
+- transcription upload and job progress
 
 ### FR-7 Session Persistence
 
@@ -220,10 +234,15 @@ Initial endpoints:
 - `POST /api/recording/start`
 - `POST /api/recording/stop`
 - `POST /api/recording/cancel`
+- `GET /api/transcriptions`
+- `GET /api/transcriptions/{id}`
+- `POST /api/transcriptions`
+- `POST /api/transcriptions/{id}/cancel`
+- `GET /api/transcriptions/events`
 
-Optional live updates:
+Current live updates:
 
-- `GET /api/events/stream`
+- `GET /api/transcriptions/events`
 
 ## Data Requirements
 
@@ -234,6 +253,7 @@ Required entities:
 - `sessions`
 - `events`
 - `config`
+- `transcription_jobs`
 
 Optional later:
 
@@ -250,3 +270,4 @@ V1 is complete when:
 4. diagnostics are visible without reading logs manually
 5. configuration is editable outside the source code
 6. the existing offline transcription workflow remains intact
+7. long-form MP4 uploads can be transcribed in the webapp with visible progress
