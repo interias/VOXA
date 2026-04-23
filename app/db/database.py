@@ -67,6 +67,23 @@ SCHEMA_STATEMENTS = (
         finished_at TEXT
     )
     """,
+    """
+    CREATE TABLE IF NOT EXISTS transcription_job_chunks (
+        id TEXT PRIMARY KEY,
+        job_id TEXT NOT NULL,
+        chunk_index INTEGER NOT NULL,
+        start_seconds REAL NOT NULL,
+        duration_seconds REAL NOT NULL,
+        audio_path TEXT,
+        transcript_text TEXT,
+        status TEXT NOT NULL,
+        error_message TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        FOREIGN KEY(job_id) REFERENCES transcription_jobs(id) ON DELETE CASCADE,
+        UNIQUE(job_id, chunk_index)
+    )
+    """,
 )
 
 

@@ -4,7 +4,12 @@ from dataclasses import asdict
 import sqlite3
 from threading import RLock
 
-from .models import EventRecord, SessionRecord, TranscriptionJobRecord
+from .models import (
+    EventRecord,
+    SessionRecord,
+    TranscriptionJobChunkRecord,
+    TranscriptionJobRecord,
+)
 
 
 class SessionRepository:
@@ -185,3 +190,45 @@ class TranscriptionJobRepository:
                 (limit, offset),
             ).fetchall()
         return [TranscriptionJobRecord(**dict(row)) for row in rows]
+
+
+class TranscriptionJobChunkRepository:
+    def __init__(self, connection: sqlite3.Connection) -> None:
+        self._connection = connection
+        self._lock = RLock()
+
+    def upsert(self, record: TranscriptionJobChunkRecord) -> None:
+        with self._lock:
+            self._connection.execute(
+                """
+                INSERT INTO transcription_job_chunks (
+                    id, job_id, chunk_index, start_seconds, duration_seconds,
+                    audio_path, transcript_text, status, error_message,
+                    created_at, updated_at
+                ) VALUES (
+                    :id, :job_id, :chunk_index, :start_seconds, :duration_seconds,
+                    :audio_path, :transcript_text, :status, :error_message,
+                    :created_at, :updated_at
+                )
+                ON CONFLICT(job_id, chunk_index) DO UPDATE SET
+                    audio_path=excluded.audio_path,
+                    transcript_text=excluded.transcript_text,
+                    status=excluded.status,
+                    error_message=excluded.error_message,
+                    updated_at=excluded.updated_at
+                """,
+                asdict(record),
+            )
+            self._connection.commit()
+
+    def list_for_job(self, job_id: str) -> list[TranscriptionJobChunkRecord]:
+        with self._lock:
+            rows = self._connection.execute(
+                """
+                SELECT * FROM transcription_job_chunks
+                WHERE job_id = ?
+                ORDER BY chunk_index ASC
+                """,
+                (job_id,),
+            ).fetchall()
+        return [TranscriptionJobChunkRecord(**dict(row)) for row in rows]

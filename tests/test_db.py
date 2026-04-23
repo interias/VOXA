@@ -22,6 +22,7 @@ def test_initialize_database_creates_expected_tables(tmp_path):
         "config",
         "events",
         "sessions",
+        "transcription_job_chunks",
         "transcription_jobs",
     ]
 

@@ -11,7 +11,12 @@ from uuid import uuid4
 
 from app.core import DictationConfig, transcribe_recording
 from app.core.media import extract_audio_chunk, probe_media_duration
-from app.db import TranscriptionJobRecord, TranscriptionJobRepository
+from app.db import (
+    TranscriptionJobChunkRecord,
+    TranscriptionJobChunkRepository,
+    TranscriptionJobRecord,
+    TranscriptionJobRepository,
+)
 
 
 DEFAULT_CHUNK_SECONDS = 300.0
@@ -51,6 +56,7 @@ class TranscriptionJobService:
         config: DictationConfig,
         *,
         repository: TranscriptionJobRepository,
+        chunk_repository: TranscriptionJobChunkRepository | None = None,
         chunk_seconds: float = DEFAULT_CHUNK_SECONDS,
         media_duration_probe=probe_media_duration,
         chunk_extractor=extract_audio_chunk,
@@ -59,6 +65,7 @@ class TranscriptionJobService:
     ) -> None:
         self.config = config
         self._repository = repository
+        self._chunk_repository = chunk_repository
         self._chunk_seconds = float(chunk_seconds)
         self._probe_duration = media_duration_probe
         self._extract_chunk = chunk_extractor
@@ -84,6 +91,11 @@ class TranscriptionJobService:
 
     def _persist(self, record: TranscriptionJobRecord) -> None:
         self._repository.upsert(record)
+
+    def _persist_chunk(self, record: TranscriptionJobChunkRecord) -> None:
+        if self._chunk_repository is None:
+            return
+        self._chunk_repository.upsert(record)
 
     def _broadcast(self, event: str, record: TranscriptionJobRecord) -> None:
         message = TranscriptionJobEvent(event=event, job=self._status(record))
@@ -276,7 +288,21 @@ class TranscriptionJobService:
                     continue
 
                 chunk_audio_path = job_dir / f"chunk-{chunk_index + 1:04d}.wav"
-                chunk_text_path = job_dir / f"chunk-{chunk_index + 1:04d}.txt"
+                chunk_started_at = self._now()
+                chunk_record = TranscriptionJobChunkRecord(
+                    id=uuid4().hex,
+                    job_id=job_id,
+                    chunk_index=chunk_index + 1,
+                    start_seconds=chunk_start,
+                    duration_seconds=chunk_duration,
+                    audio_path=str(chunk_audio_path),
+                    transcript_text=None,
+                    status="running",
+                    error_message=None,
+                    created_at=chunk_started_at,
+                    updated_at=chunk_started_at,
+                )
+                self._persist_chunk(chunk_record)
                 self._extract_chunk(
                     str(self.config.ffmpeg_exe),
                     source_path,
@@ -290,10 +316,20 @@ class TranscriptionJobService:
                     update_clipboard=False,
                     clipboard_setter=None,
                     audio_path=chunk_audio_path,
-                    transcript_output_path=chunk_text_path,
+                    transcript_output_path=None,
                 ).strip()
                 if chunk_text:
                     transcript_parts.append(chunk_text)
+
+                chunk_record = TranscriptionJobChunkRecord(
+                    **{
+                        **asdict(chunk_record),
+                        "transcript_text": chunk_text or None,
+                        "status": "completed",
+                        "updated_at": self._now(),
+                    }
+                )
+                self._persist_chunk(chunk_record)
 
                 processed_seconds = min(total_duration, chunk_start + chunk_duration)
                 progress_percent = 100.0 if total_duration <= 0 else min(100.0, (processed_seconds / total_duration) * 100.0)
@@ -312,6 +348,7 @@ class TranscriptionJobService:
                         "updated_at": self._now(),
                     }
                 )
+                transcript_path.parent.mkdir(parents=True, exist_ok=True)
                 transcript_path.write_text(current.transcript_text or "", encoding="utf-8")
                 self._persist(current)
                 self._broadcast("job.progress", current)
@@ -333,6 +370,7 @@ class TranscriptionJobService:
                     "finished_at": self._now(),
                 }
             )
+            transcript_path.parent.mkdir(parents=True, exist_ok=True)
             transcript_path.write_text(final_text, encoding="utf-8")
             self._persist(finished)
             self._broadcast("job.completed", finished)
@@ -349,6 +387,7 @@ class TranscriptionJobService:
                     "finished_at": self._now(),
                 }
             )
+            transcript_path.parent.mkdir(parents=True, exist_ok=True)
             if failed.transcript_text:
                 transcript_path.write_text(failed.transcript_text, encoding="utf-8")
             self._persist(failed)

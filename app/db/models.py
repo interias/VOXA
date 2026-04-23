@@ -55,3 +55,18 @@ class TranscriptionJobRecord:
     started_at: str | None
     updated_at: str
     finished_at: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class TranscriptionJobChunkRecord:
+    id: str
+    job_id: str
+    chunk_index: int
+    start_seconds: float
+    duration_seconds: float
+    audio_path: str | None
+    transcript_text: str | None
+    status: str
+    error_message: str | None
+    created_at: str
+    updated_at: str

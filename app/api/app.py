@@ -18,6 +18,7 @@ from app.db import (
     ConfigRepository,
     EventRepository,
     SessionRepository,
+    TranscriptionJobChunkRepository,
     TranscriptionJobRepository,
     initialize_database,
     open_database,
@@ -52,6 +53,7 @@ def create_app(
     session_repository = SessionRepository(connection)
     event_repository = EventRepository(connection)
     config_repository = ConfigRepository(connection)
+    transcription_job_chunk_repository = TranscriptionJobChunkRepository(connection)
     transcription_job_repository = TranscriptionJobRepository(connection)
     config_service = ConfigService(config_repository)
     metrics_service = MetricsService(session_repository)
@@ -68,6 +70,7 @@ def create_app(
     transcription_job_service = TranscriptionJobService(
         config,
         repository=transcription_job_repository,
+        chunk_repository=transcription_job_chunk_repository,
     )
 
     hotkey_service = None
@@ -94,6 +97,7 @@ def create_app(
     app.state.session_repository = session_repository
     app.state.event_repository = event_repository
     app.state.config_repository = config_repository
+    app.state.transcription_job_chunk_repository = transcription_job_chunk_repository
     app.state.config_service = config_service
     app.state.metrics_service = metrics_service
     app.state.diagnostics_service = diagnostics_service

@@ -2,7 +2,12 @@ from __future__ import annotations
 
 from pathlib import Path
 from app.core.config import DictationConfig
-from app.db import TranscriptionJobRepository, initialize_database, open_database
+from app.db import (
+    TranscriptionJobChunkRepository,
+    TranscriptionJobRepository,
+    initialize_database,
+    open_database,
+)
 from app.services import TranscriptionJobService
 
 
@@ -31,6 +36,7 @@ def test_transcription_job_service_processes_chunks_and_updates_progress(tmp_pat
     connection = open_database(tmp_path / "jobs.sqlite3")
     initialize_database(connection)
     repository = TranscriptionJobRepository(connection)
+    chunk_repository = TranscriptionJobChunkRepository(connection)
 
     chunks: list[str] = []
 
@@ -66,6 +72,7 @@ def test_transcription_job_service_processes_chunks_and_updates_progress(tmp_pat
     service = TranscriptionJobService(
         config,
         repository=repository,
+        chunk_repository=chunk_repository,
         chunk_seconds=5.0,
         media_duration_probe=fake_probe,
         chunk_extractor=fake_extract,
@@ -93,3 +100,12 @@ def test_transcription_job_service_processes_chunks_and_updates_progress(tmp_pat
     assert chunks == ["chunk-0001", "chunk-0002", "chunk-0003"]
     assert record.transcript_path is not None
     assert Path(record.transcript_path).read_text(encoding="utf-8") == record.transcript_text
+
+    chunk_records = chunk_repository.list_for_job("job-1")
+    assert [chunk.chunk_index for chunk in chunk_records] == [1, 2, 3]
+    assert [chunk.status for chunk in chunk_records] == ["completed", "completed", "completed"]
+    assert [chunk.transcript_text for chunk in chunk_records] == [
+        "chunk-0001",
+        "chunk-0002",
+        "chunk-0003",
+    ]
