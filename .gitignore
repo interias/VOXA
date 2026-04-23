@@ -18,3 +18,5 @@ voxa.sqlite3
 # OS and editor noise
 .DS_Store
 Thumbs.db
+
+/transcription_jobs

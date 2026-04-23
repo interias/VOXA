@@ -86,6 +86,9 @@ class TranscriptionJobService:
     def _job_dir(self, job_id: str) -> Path:
         return self.config.work_dir / "transcription_jobs" / job_id
 
+    def _source_dir(self, job_id: str) -> Path:
+        return self.config.work_dir / "transcription_sources" / job_id
+
     def _status(self, record: TranscriptionJobRecord) -> TranscriptionJobStatus:
         return TranscriptionJobStatus(**asdict(record))
 
@@ -161,7 +164,9 @@ class TranscriptionJobService:
         job_id = self._session_id_factory()
         job_dir = self._job_dir(job_id)
         job_dir.mkdir(parents=True, exist_ok=True)
-        source_copy = job_dir / f"source{source_path.suffix or '.mp4'}"
+        source_dir = self._source_dir(job_id)
+        source_dir.mkdir(parents=True, exist_ok=True)
+        source_copy = source_dir / f"source{source_path.suffix or '.mp4'}"
         shutil.copy2(source_path, source_copy)
         now = self._now()
         record = TranscriptionJobRecord(
