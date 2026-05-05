@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import math
 import shutil
 import threading
 from dataclasses import asdict, dataclass
@@ -9,7 +8,7 @@ from pathlib import Path
 from queue import Empty, Queue
 from uuid import uuid4
 
-from app.core import DictationConfig, transcribe_recording
+from app.core import DEFAULT_MEDIA_CHUNK_SECONDS, DictationConfig, transcribe_recording
 from app.core.media import extract_audio_chunk, probe_media_duration
 from app.db import (
     TranscriptionJobChunkRecord,
@@ -19,7 +18,9 @@ from app.db import (
 )
 
 
-DEFAULT_CHUNK_SECONDS = 300.0
+DEFAULT_CHUNK_SECONDS = DEFAULT_MEDIA_CHUNK_SECONDS
+DEFAULT_CHUNK_OVERLAP_SECONDS = 0.0
+MAX_CONTEXT_PROMPT_CHARS = 500
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,7 +58,8 @@ class TranscriptionJobService:
         *,
         repository: TranscriptionJobRepository,
         chunk_repository: TranscriptionJobChunkRepository | None = None,
-        chunk_seconds: float = DEFAULT_CHUNK_SECONDS,
+        chunk_seconds: float | None = None,
+        chunk_overlap_seconds: float | None = None,
         media_duration_probe=probe_media_duration,
         chunk_extractor=extract_audio_chunk,
         transcriber=transcribe_recording,
@@ -66,7 +68,16 @@ class TranscriptionJobService:
         self.config = config
         self._repository = repository
         self._chunk_repository = chunk_repository
-        self._chunk_seconds = float(chunk_seconds)
+        self._chunk_seconds = float(
+            chunk_seconds if chunk_seconds is not None else config.media_chunk_seconds
+        )
+        self._chunk_overlap_seconds = float(
+            chunk_overlap_seconds
+            if chunk_overlap_seconds is not None
+            else config.media_chunk_overlap_seconds
+        )
+        if self._chunk_overlap_seconds >= self._chunk_seconds:
+            self._chunk_overlap_seconds = DEFAULT_CHUNK_OVERLAP_SECONDS
         self._probe_duration = media_duration_probe
         self._extract_chunk = chunk_extractor
         self._transcribe = transcriber
@@ -267,7 +278,8 @@ class TranscriptionJobService:
         try:
             total_duration = self._probe_duration(str(self.config.ffmpeg_exe), source_path)
             total_duration_ms = max(0, int(total_duration * 1000))
-            total_chunks = max(1, int(math.ceil(total_duration / self._chunk_seconds)))
+            chunk_starts = self._chunk_starts(total_duration)
+            total_chunks = len(chunk_starts)
             base = asdict(running)
             self._persist(
                 TranscriptionJobRecord(
@@ -282,12 +294,11 @@ class TranscriptionJobService:
             total_record = self._repository.get(job_id) or running
             self._broadcast("job.probed", total_record)
 
-            for chunk_index in range(total_chunks):
+            for chunk_index, chunk_start in enumerate(chunk_starts):
                 if cancel_event.is_set():
                     self._finish_cancelled(job_id, job_dir, transcript_path, transcript_parts)
                     return
 
-                chunk_start = chunk_index * self._chunk_seconds
                 chunk_duration = min(self._chunk_seconds, max(0.0, total_duration - chunk_start))
                 if chunk_duration <= 0:
                     continue
@@ -316,12 +327,9 @@ class TranscriptionJobService:
                     output_path=chunk_audio_path,
                     audio_stream_index=record.audio_stream_index or 0,
                 )
-                chunk_text = self._transcribe(
-                    self.config,
-                    update_clipboard=False,
-                    clipboard_setter=None,
-                    audio_path=chunk_audio_path,
-                    transcript_output_path=None,
+                chunk_text = self._transcribe_chunk(
+                    chunk_audio_path,
+                    initial_prompt=self._context_prompt(transcript_parts),
                 ).strip()
                 if chunk_text:
                     transcript_parts.append(chunk_text)
@@ -427,6 +435,49 @@ class TranscriptionJobService:
             transcript_path.write_text(cancelled.transcript_text, encoding="utf-8")
         self._persist(cancelled)
         self._cleanup_job_dir(job_dir, preserve_transcript=True)
+
+    def _chunk_starts(self, total_duration: float) -> list[float]:
+        if total_duration <= 0:
+            return [0.0]
+        stride = max(1.0, self._chunk_seconds - self._chunk_overlap_seconds)
+        starts: list[float] = []
+        current = 0.0
+        while current < total_duration:
+            starts.append(current)
+            if current + self._chunk_seconds >= total_duration:
+                break
+            current += stride
+        return starts or [0.0]
+
+    def _context_prompt(self, transcript_parts: list[str]) -> str | None:
+        if not transcript_parts:
+            return None
+        context = " ".join(part for part in transcript_parts if part).strip()
+        if not context:
+            return None
+        return context[-MAX_CONTEXT_PROMPT_CHARS:]
+
+    def _transcribe_chunk(self, audio_path: Path, *, initial_prompt: str | None) -> str:
+        try:
+            return self._transcribe(
+                self.config,
+                update_clipboard=False,
+                clipboard_setter=None,
+                audio_path=audio_path,
+                transcript_output_path=None,
+                is_media=True,
+                initial_prompt=initial_prompt,
+            )
+        except TypeError as exc:
+            if "unexpected keyword argument" not in str(exc):
+                raise
+            return self._transcribe(
+                self.config,
+                update_clipboard=False,
+                clipboard_setter=None,
+                audio_path=audio_path,
+                transcript_output_path=None,
+            )
 
     def _cleanup_job_dir(self, job_dir: Path, *, preserve_transcript: bool) -> None:
         if not job_dir.exists():

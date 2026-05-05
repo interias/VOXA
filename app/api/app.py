@@ -13,7 +13,12 @@ from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
-from app.core import DictationConfig, build_config, list_audio_devices
+from app.core import (
+    DictationConfig,
+    build_config,
+    list_audio_devices,
+    preload_transcription_runtime,
+)
 from app.db import (
     ConfigRepository,
     EventRepository,
@@ -37,6 +42,20 @@ class ConfigUpdatePayload(BaseModel):
     whisper_exe: str | None = None
     model_file: str | None = None
     work_dir: str | None = None
+    transcription_backend: str | None = None
+    transcription_profile: str | None = None
+    whisper_threads: int | None = None
+    whisper_prompt: str | None = None
+    whisper_vad_model_file: str | None = None
+    media_vad_enabled: bool | None = None
+    media_chunk_seconds: float | None = None
+    media_chunk_overlap_seconds: float | None = None
+    faster_whisper_model: str | None = None
+    faster_whisper_device: str | None = None
+    faster_whisper_compute_type: str | None = None
+    media_batch_size: int | None = None
+    preload_transcription_model: bool | None = None
+    transcription_runtime_mode: str | None = None
 
 
 def create_app(
@@ -81,6 +100,12 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
+        if config.preload_transcription_model:
+            try:
+                preload_transcription_runtime(config)
+                _app.state.transcription_preload_error = None
+            except Exception as exc:
+                _app.state.transcription_preload_error = str(exc)
         if hotkey_service is not None:
             hotkey_service.start()
         try:
@@ -105,6 +130,7 @@ def create_app(
     app.state.agent_service = agent_service
     app.state.transcription_job_service = transcription_job_service
     app.state.hotkey_service = hotkey_service
+    app.state.transcription_preload_error = None
 
     @app.get("/api/health")
     def health() -> dict[str, object]:

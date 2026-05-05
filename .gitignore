@@ -13,6 +13,8 @@ ffmpeg.pid
 recording.raw
 recording.wav
 transcript.txt
+benchmark_*.txt
+benchmark_results*.json
 voxa.sqlite3
 
 # OS and editor noise

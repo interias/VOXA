@@ -1,4 +1,5 @@
 from pathlib import Path
+from dataclasses import replace
 import types
 
 import pytest
@@ -109,6 +110,56 @@ def test_build_config_applies_defaults_and_validation(monkeypatch, tmp_path):
     assert config.work_dir == tmp_path
     assert config.audio_device == "Studio Microphone"
     assert config.ffmpeg_exe == r"C:\tools\ffmpeg.exe"
+    assert config.transcription_backend == "whisper_cpp_cli"
+    assert config.transcription_profile == "balanced"
+    assert config.whisper_threads >= 1
+    assert "GitHub" in config.whisper_prompt
+
+
+def test_build_config_reads_transcription_options(monkeypatch, tmp_path):
+    vad_model = tmp_path / "ggml-silero.bin"
+    monkeypatch.setattr(
+        config_core,
+        "get_settings",
+        lambda: {
+            "DICTATE_WORKDIR": str(tmp_path),
+            "DICTATE_WHISPER_EXE": r"C:\whisper\whisper-cli.exe",
+            "DICTATE_MODEL_FILE": r"C:\models\ggml-base.bin",
+            "DICTATE_AUDIO_DEVICE": "Studio Microphone",
+            "DICTATE_LANGUAGE": "de",
+            "DICTATE_FFMPEG": r"C:\tools\ffmpeg.exe",
+            "DICTATE_TRANSCRIPTION_PROFILE": "quality",
+            "DICTATE_WHISPER_THREADS": "8",
+            "DICTATE_WHISPER_PROMPT": "VOXA GitHub",
+            "DICTATE_WHISPER_VAD_MODEL_FILE": str(vad_model),
+            "DICTATE_MEDIA_VAD_ENABLED": "0",
+            "DICTATE_MEDIA_CHUNK_SECONDS": "60",
+            "DICTATE_MEDIA_CHUNK_OVERLAP_SECONDS": "2",
+            "DICTATE_FASTER_WHISPER_MODEL": "distil-large-v3",
+            "DICTATE_FASTER_WHISPER_DEVICE": "cpu",
+            "DICTATE_FASTER_WHISPER_COMPUTE_TYPE": "int8",
+            "DICTATE_MEDIA_BATCH_SIZE": "12",
+            "DICTATE_PRELOAD_TRANSCRIPTION_MODEL": "1",
+            "DICTATE_TRANSCRIPTION_RUNTIME_MODE": "warm_process",
+        },
+    )
+    monkeypatch.setattr(config_core, "resolve_ffmpeg_executable", lambda value: value)
+
+    config = config_core.build_config()
+
+    assert config.transcription_profile == "quality"
+    assert config.whisper_threads == 8
+    assert config.whisper_prompt == "VOXA GitHub"
+    assert config.whisper_vad_model_file == vad_model
+    assert config.media_vad_enabled is False
+    assert config.media_chunk_seconds == 60.0
+    assert config.media_chunk_overlap_seconds == 2.0
+    assert config.faster_whisper_model == "distil-large-v3"
+    assert config.faster_whisper_device == "cpu"
+    assert config.faster_whisper_compute_type == "int8"
+    assert config.media_batch_size == 12
+    assert config.preload_transcription_model is True
+    assert config.transcription_runtime_mode == "warm_process"
 
 
 def test_clean_whisper_output():
@@ -119,6 +170,114 @@ def test_clean_whisper_output():
         "[00:00:01.000 --> 00:00:02.000] Welt",
     ]
     assert transcription_core.clean_whisper_output(lines) == "Hallo Welt"
+
+
+def test_build_whisper_cpp_command_uses_balanced_options(tmp_path):
+    config = replace(
+        make_config(tmp_path),
+        whisper_threads=10,
+        whisper_prompt="VOXA GitHub",
+    )
+    command = transcription_core.build_whisper_cpp_command(
+        config,
+        tmp_path / "recording.wav",
+    )
+
+    assert command == [
+        str(config.whisper_exe),
+        "-m",
+        str(config.model_file),
+        "-l",
+        "de",
+        "-nt",
+        "-t",
+        "10",
+        "-np",
+        "--prompt",
+        "VOXA GitHub",
+        "-f",
+        str(tmp_path / "recording.wav"),
+    ]
+
+
+def test_build_whisper_cpp_command_enables_media_vad_when_model_exists(tmp_path):
+    vad_model = tmp_path / "ggml-silero.bin"
+    vad_model.write_text("stub", encoding="utf-8")
+    config = replace(
+        make_config(tmp_path),
+        whisper_vad_model_file=vad_model,
+        media_vad_enabled=True,
+    )
+
+    command = transcription_core.build_whisper_cpp_command(
+        config,
+        tmp_path / "chunk.wav",
+        is_media=True,
+        initial_prompt="Open Source Repositories",
+    )
+
+    assert "--vad" in command
+    assert command[command.index("-vm") + 1] == str(vad_model)
+    assert command[command.index("--prompt") + 1].endswith("Open Source Repositories")
+
+
+def test_faster_whisper_backend_uses_batched_pipeline_and_cached_model(tmp_path):
+    loads = []
+    pipeline_calls = []
+
+    class FakeSegment:
+        def __init__(self, text: str) -> None:
+            self.text = text
+
+    class FakeModel:
+        def __init__(self, model_reference: str, device: str, compute_type: str) -> None:
+            loads.append((model_reference, device, compute_type))
+
+        def transcribe(self, *_args, **_kwargs):
+            return [FakeSegment("direct text")], object()
+
+    class FakePipeline:
+        def __init__(self, *, model) -> None:
+            self.model = model
+
+        def transcribe(self, *_args, **kwargs):
+            pipeline_calls.append(kwargs)
+            return [FakeSegment("batched text")], object()
+
+    config = replace(
+        make_config(tmp_path),
+        faster_whisper_model="local-ct2-model",
+        faster_whisper_device="cpu",
+        faster_whisper_compute_type="int8",
+        media_batch_size=4,
+    )
+    audio_path = tmp_path / "chunk.wav"
+    audio_path.write_bytes(b"not-a-real-wav")
+    output_path = tmp_path / "out.txt"
+    backend = transcription_core.FasterWhisperBackend(
+        model_factory=FakeModel,
+        batched_pipeline_factory=FakePipeline,
+    )
+
+    first = backend.transcribe(
+        config,
+        source_path=audio_path,
+        output_path=output_path,
+        is_media=True,
+    )
+    second = backend.transcribe(
+        config,
+        source_path=audio_path,
+        output_path=output_path,
+        is_media=True,
+    )
+
+    assert first == "batched text"
+    assert second == "batched text"
+    assert loads == [("local-ct2-model", "cpu", "int8")]
+    assert [call["batch_size"] for call in pipeline_calls] == [4, 4]
+    assert pipeline_calls[0]["vad_filter"] is True
+    assert transcription_core.get_last_transcription_stats().model_warm is True
 
 
 def test_main_uses_voxa_port_from_settings(monkeypatch):

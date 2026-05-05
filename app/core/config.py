@@ -6,6 +6,29 @@ from dataclasses import dataclass
 from pathlib import Path
 
 
+DEFAULT_WHISPER_PROMPT = (
+    "VOXA Transcription Open Source Repositories GitHub Qualität Geschwindigkeit "
+    "whisper.cpp faster-whisper FastAPI VS Code"
+)
+VALID_TRANSCRIPTION_BACKENDS = {"whisper_cpp_cli", "faster_whisper"}
+VALID_TRANSCRIPTION_PROFILES = {"fast", "balanced", "quality"}
+VALID_TRANSCRIPTION_RUNTIME_MODES = {"cli", "warm_process", "server"}
+VALID_FASTER_WHISPER_DEVICES = {"auto", "cuda", "cpu"}
+VALID_FASTER_WHISPER_COMPUTE_TYPES = {
+    "auto",
+    "default",
+    "float32",
+    "float16",
+    "int8",
+    "int8_float16",
+    "int8_float32",
+}
+DEFAULT_FASTER_WHISPER_MODEL = "distil-large-v3"
+DEFAULT_MEDIA_BATCH_SIZE = 8
+DEFAULT_MEDIA_CHUNK_SECONDS = 45.0
+DEFAULT_MEDIA_CHUNK_OVERLAP_SECONDS = 1.0
+
+
 @dataclass(frozen=True, slots=True)
 class DictationConfig:
     work_dir: Path
@@ -18,6 +41,20 @@ class DictationConfig:
     audio_device: str
     language: str
     ffmpeg_exe: str
+    transcription_backend: str = "whisper_cpp_cli"
+    transcription_profile: str = "balanced"
+    whisper_threads: int = 4
+    whisper_prompt: str = DEFAULT_WHISPER_PROMPT
+    whisper_vad_model_file: Path | None = None
+    media_vad_enabled: bool = True
+    media_chunk_seconds: float = DEFAULT_MEDIA_CHUNK_SECONDS
+    media_chunk_overlap_seconds: float = 0.0
+    faster_whisper_model: str = DEFAULT_FASTER_WHISPER_MODEL
+    faster_whisper_device: str = "auto"
+    faster_whisper_compute_type: str = "auto"
+    media_batch_size: int = DEFAULT_MEDIA_BATCH_SIZE
+    preload_transcription_model: bool = False
+    transcription_runtime_mode: str = "cli"
 
     def validate(self) -> None:
         if not str(self.work_dir).strip():
@@ -32,6 +69,34 @@ class DictationConfig:
             raise ValueError("Whisper-Modell darf nicht leer sein.")
         if not str(self.ffmpeg_exe).strip():
             raise ValueError("ffmpeg darf nicht leer sein.")
+        if self.transcription_backend not in VALID_TRANSCRIPTION_BACKENDS:
+            raise ValueError(
+                "Transcription-Backend muss whisper_cpp_cli oder faster_whisper sein."
+            )
+        if self.transcription_profile not in VALID_TRANSCRIPTION_PROFILES:
+            raise ValueError(
+                "Transcription-Profil muss fast, balanced oder quality sein."
+            )
+        if self.whisper_threads < 1:
+            raise ValueError("Whisper-Threads muss mindestens 1 sein.")
+        if self.media_chunk_seconds <= 0:
+            raise ValueError("Media-Chunk-Laenge muss groesser als 0 sein.")
+        if self.media_chunk_overlap_seconds < 0:
+            raise ValueError("Media-Chunk-Overlap darf nicht negativ sein.")
+        if self.media_chunk_overlap_seconds >= self.media_chunk_seconds:
+            raise ValueError("Media-Chunk-Overlap muss kleiner als die Chunk-Laenge sein.")
+        if not self.faster_whisper_model.strip():
+            raise ValueError("Faster-Whisper-Modell darf nicht leer sein.")
+        if self.faster_whisper_device not in VALID_FASTER_WHISPER_DEVICES:
+            raise ValueError("Faster-Whisper-Device muss auto, cuda oder cpu sein.")
+        if self.faster_whisper_compute_type not in VALID_FASTER_WHISPER_COMPUTE_TYPES:
+            raise ValueError("Faster-Whisper-Compute-Type ist nicht unterstuetzt.")
+        if self.media_batch_size < 1:
+            raise ValueError("Media-Batch-Size muss mindestens 1 sein.")
+        if self.transcription_runtime_mode not in VALID_TRANSCRIPTION_RUNTIME_MODES:
+            raise ValueError(
+                "Transcription-Runtime-Mode muss cli, warm_process oder server sein."
+            )
 
 
 def get_default_work_dir() -> Path:
@@ -135,9 +200,52 @@ def resolve_ffmpeg_executable(configured_value: str | None) -> str:
     return "ffmpeg"
 
 
+def default_whisper_threads() -> int:
+    return max(1, min(10, os.cpu_count() or 4))
+
+
+def parse_bool(value: str | None, *, default: bool) -> bool:
+    if value is None:
+        return default
+    normalized = value.strip().lower()
+    if normalized in {"1", "true", "yes", "on", "y"}:
+        return True
+    if normalized in {"0", "false", "no", "off", "n"}:
+        return False
+    return default
+
+
+def parse_int(value: str | None, *, default: int) -> int:
+    if value is None:
+        return default
+    try:
+        return int(value)
+    except ValueError:
+        return default
+
+
+def parse_float(value: str | None, *, default: float) -> float:
+    if value is None:
+        return default
+    try:
+        return float(value)
+    except ValueError:
+        return default
+
+
+def optional_path(value: str | None) -> Path | None:
+    if value is None or not value.strip():
+        return None
+    return Path(value)
+
+
 def build_config(audio_device: str | None = None) -> DictationConfig:
     settings = get_settings()
     work_dir = Path(settings.get("DICTATE_WORKDIR", str(get_default_work_dir())))
+    whisper_threads = parse_int(
+        settings.get("DICTATE_WHISPER_THREADS"),
+        default=default_whisper_threads(),
+    )
     config = DictationConfig(
         work_dir=work_dir,
         raw_recording_file=work_dir / "recording.raw",
@@ -161,6 +269,49 @@ def build_config(audio_device: str | None = None) -> DictationConfig:
         or "Mikrofon (4- HD Pro Webcam C920)",
         language=settings.get("DICTATE_LANGUAGE", "de"),
         ffmpeg_exe=resolve_ffmpeg_executable(settings.get("DICTATE_FFMPEG")),
+        transcription_backend=settings.get(
+            "DICTATE_TRANSCRIPTION_BACKEND", "whisper_cpp_cli"
+        ),
+        transcription_profile=settings.get("DICTATE_TRANSCRIPTION_PROFILE", "balanced"),
+        whisper_threads=max(1, whisper_threads),
+        whisper_prompt=settings.get("DICTATE_WHISPER_PROMPT", DEFAULT_WHISPER_PROMPT),
+        whisper_vad_model_file=optional_path(settings.get("DICTATE_WHISPER_VAD_MODEL_FILE")),
+        media_vad_enabled=parse_bool(
+            settings.get("DICTATE_MEDIA_VAD_ENABLED"),
+            default=True,
+        ),
+        media_chunk_seconds=parse_float(
+            settings.get("DICTATE_MEDIA_CHUNK_SECONDS"),
+            default=DEFAULT_MEDIA_CHUNK_SECONDS,
+        ),
+        media_chunk_overlap_seconds=parse_float(
+            settings.get("DICTATE_MEDIA_CHUNK_OVERLAP_SECONDS"),
+            default=DEFAULT_MEDIA_CHUNK_OVERLAP_SECONDS,
+        ),
+        faster_whisper_model=settings.get(
+            "DICTATE_FASTER_WHISPER_MODEL",
+            DEFAULT_FASTER_WHISPER_MODEL,
+        ),
+        faster_whisper_device=settings.get("DICTATE_FASTER_WHISPER_DEVICE", "auto"),
+        faster_whisper_compute_type=settings.get(
+            "DICTATE_FASTER_WHISPER_COMPUTE_TYPE",
+            "auto",
+        ),
+        media_batch_size=max(
+            1,
+            parse_int(
+                settings.get("DICTATE_MEDIA_BATCH_SIZE"),
+                default=DEFAULT_MEDIA_BATCH_SIZE,
+            ),
+        ),
+        preload_transcription_model=parse_bool(
+            settings.get("DICTATE_PRELOAD_TRANSCRIPTION_MODEL"),
+            default=False,
+        ),
+        transcription_runtime_mode=settings.get(
+            "DICTATE_TRANSCRIPTION_RUNTIME_MODE",
+            "cli",
+        ),
     )
     config.validate()
     return config
@@ -173,4 +324,3 @@ def ensure_environment(config: DictationConfig) -> None:
 def require_file(path: Path, label: str) -> None:
     if not path.exists():
         raise RuntimeError(f"{label} wurde nicht gefunden: {path}")
-

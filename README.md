@@ -74,6 +74,20 @@ Relevante Schluessel:
 - `DICTATE_WHISPER_EXE`
 - `DICTATE_MODEL_FILE`
 - `DICTATE_LANGUAGE`
+- `DICTATE_TRANSCRIPTION_BACKEND` (`whisper_cpp_cli`, optional `faster_whisper`)
+- `DICTATE_TRANSCRIPTION_PROFILE` (`balanced`, `fast`, `quality`)
+- `DICTATE_WHISPER_THREADS`
+- `DICTATE_WHISPER_PROMPT`
+- `DICTATE_WHISPER_VAD_MODEL_FILE`
+- `DICTATE_MEDIA_VAD_ENABLED`
+- `DICTATE_MEDIA_CHUNK_SECONDS`
+- `DICTATE_MEDIA_CHUNK_OVERLAP_SECONDS`
+- `DICTATE_FASTER_WHISPER_MODEL`
+- `DICTATE_FASTER_WHISPER_DEVICE` (`auto`, `cuda`, `cpu`)
+- `DICTATE_FASTER_WHISPER_COMPUTE_TYPE` (`auto`, `int8`, `int8_float16`, ...)
+- `DICTATE_MEDIA_BATCH_SIZE`
+- `DICTATE_PRELOAD_TRANSCRIPTION_MODEL`
+- `DICTATE_TRANSCRIPTION_RUNTIME_MODE` (`cli`, `warm_process`, `server`)
 - `DICTATE_WORKDIR`
 - `VOXA_HOST`
 - `VOXA_PORT`
@@ -191,12 +205,16 @@ Der Ablauf ist:
 2. optional eine Audio-Spur waehlen
 3. Job im Hintergrund starten
 4. Audio per `ffmpeg` in Chunks extrahieren
-5. Chunks nacheinander mit `whisper.cpp` transkribieren
+5. Chunks nacheinander mit Kontext-Prompt und optionalem VAD transkribieren
 6. Fortschritt, Zwischenresultate und Abschluss im UI anzeigen
 
 Wichtige Details:
 
 - Das Feature ist fuer lange Dateien ausgelegt, auch mehrere Stunden.
+- Standardmaessig werden Medien in kuerzere Chunks verarbeitet, damit Zwischenresultate schneller sichtbar sind.
+- Wenn `DICTATE_WHISPER_VAD_MODEL_FILE` auf ein vorhandenes Silero-VAD-Modell zeigt und `DICTATE_MEDIA_VAD_ENABLED=1` gesetzt ist, nutzt `whisper.cpp` VAD fuer Medienjobs.
+- Wenn `faster-whisper` lokal installiert ist und als Backend gewaehlt wird, nutzt VOXA fuer Medienjobs ein warm gecachtes CTranslate2-Modell und die batched Pipeline.
+- `DICTATE_FASTER_WHISPER_MODEL` ist bewusst getrennt von `DICTATE_MODEL_FILE`, weil CTranslate2-Modelle keine `ggml-*.bin`-Dateien sind.
 - Der Fortschritt basiert auf der bereits verarbeiteten Mediendauer.
 - Der finale Text wird als Job-Datensatz und als `transcript.txt` im Job-Ordner gespeichert.
 - Der Dashboard-Stream nutzt Server-Sent Events, damit der Fortschritt ohne manuelles Neuladen aktualisiert wird.
@@ -226,7 +244,10 @@ python .\dictate.py list-devices
 python .\dictate.py hotkey
 python .\dictate.py reset
 python .\dictate.py transcribe --skip-clipboard
+python .\scripts\benchmark_transcription.py --audio .\recording.wav --repeat 3
 ```
+
+Das Benchmark-Script kann optional ein JSON-Manifest mit mehreren Faellen lesen und schreibt p50/p95-Latenzen, Real-Time-Factor, Backend, Modell, Device, Compute-Type, Batch-Size und Key-Term-Hits aus.
 
 Der produktive Pfad fuer die App ist trotzdem `python -m app.main`.
 
@@ -241,7 +262,7 @@ python -m pytest tests
 Zusatzpruefung:
 
 ```powershell
-python -m compileall app tests dictate.py
+python -m compileall app tests dictate.py scripts
 ```
 
 Abgedeckt sind unter anderem:

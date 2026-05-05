@@ -15,7 +15,45 @@ class ConfigView:
     ffmpeg_exe: str
     whisper_exe: str
     model_file: str
+    transcription_backend: str
+    transcription_profile: str
+    whisper_threads: int
+    whisper_prompt: str
+    whisper_vad_model_file: str | None
+    media_vad_enabled: bool
+    media_chunk_seconds: float
+    media_chunk_overlap_seconds: float
+    faster_whisper_model: str
+    faster_whisper_device: str
+    faster_whisper_compute_type: str
+    media_batch_size: int
+    preload_transcription_model: bool
+    transcription_runtime_mode: str
     overrides: dict[str, str]
+
+
+CONFIG_KEYS = {
+    "audio_device",
+    "language",
+    "ffmpeg_exe",
+    "whisper_exe",
+    "model_file",
+    "work_dir",
+    "transcription_backend",
+    "transcription_profile",
+    "whisper_threads",
+    "whisper_prompt",
+    "whisper_vad_model_file",
+    "media_vad_enabled",
+    "media_chunk_seconds",
+    "media_chunk_overlap_seconds",
+    "faster_whisper_model",
+    "faster_whisper_device",
+    "faster_whisper_compute_type",
+    "media_batch_size",
+    "preload_transcription_model",
+    "transcription_runtime_mode",
+}
 
 
 class ConfigService:
@@ -31,7 +69,7 @@ class ConfigService:
         filtered = {
             key: str(value)
             for key, value in values.items()
-            if value is not None and key in {"audio_device", "language", "ffmpeg_exe", "whisper_exe", "model_file", "work_dir"}
+            if value is not None and key in CONFIG_KEYS
         }
         from datetime import datetime, timezone
 
@@ -48,6 +86,26 @@ class ConfigService:
             "ffmpeg_exe": config.ffmpeg_exe,
             "whisper_exe": str(config.whisper_exe),
             "model_file": str(config.model_file),
+            "transcription_backend": config.transcription_backend,
+            "transcription_profile": config.transcription_profile,
+            "whisper_threads": str(config.whisper_threads),
+            "whisper_prompt": config.whisper_prompt,
+            "whisper_vad_model_file": (
+                str(config.whisper_vad_model_file)
+                if config.whisper_vad_model_file is not None
+                else ""
+            ),
+            "media_vad_enabled": "1" if config.media_vad_enabled else "0",
+            "media_chunk_seconds": str(config.media_chunk_seconds),
+            "media_chunk_overlap_seconds": str(config.media_chunk_overlap_seconds),
+            "faster_whisper_model": config.faster_whisper_model,
+            "faster_whisper_device": config.faster_whisper_device,
+            "faster_whisper_compute_type": config.faster_whisper_compute_type,
+            "media_batch_size": str(config.media_batch_size),
+            "preload_transcription_model": (
+                "1" if config.preload_transcription_model else "0"
+            ),
+            "transcription_runtime_mode": config.transcription_runtime_mode,
         }
         for key, value in overrides.items():
             if key in merged:
@@ -59,5 +117,54 @@ class ConfigService:
             ffmpeg_exe=merged["ffmpeg_exe"],
             whisper_exe=merged["whisper_exe"],
             model_file=merged["model_file"],
+            transcription_backend=merged["transcription_backend"],
+            transcription_profile=merged["transcription_profile"],
+            whisper_threads=_to_int(merged["whisper_threads"], config.whisper_threads),
+            whisper_prompt=merged["whisper_prompt"],
+            whisper_vad_model_file=merged["whisper_vad_model_file"] or None,
+            media_vad_enabled=_to_bool(
+                merged["media_vad_enabled"], config.media_vad_enabled
+            ),
+            media_chunk_seconds=_to_float(
+                merged["media_chunk_seconds"], config.media_chunk_seconds
+            ),
+            media_chunk_overlap_seconds=_to_float(
+                merged["media_chunk_overlap_seconds"],
+                config.media_chunk_overlap_seconds,
+            ),
+            faster_whisper_model=merged["faster_whisper_model"],
+            faster_whisper_device=merged["faster_whisper_device"],
+            faster_whisper_compute_type=merged["faster_whisper_compute_type"],
+            media_batch_size=_to_int(
+                merged["media_batch_size"], config.media_batch_size
+            ),
+            preload_transcription_model=_to_bool(
+                merged["preload_transcription_model"],
+                config.preload_transcription_model,
+            ),
+            transcription_runtime_mode=merged["transcription_runtime_mode"],
             overrides=overrides,
         )
+
+
+def _to_bool(value: str, default: bool) -> bool:
+    normalized = value.strip().lower()
+    if normalized in {"1", "true", "yes", "on", "y"}:
+        return True
+    if normalized in {"0", "false", "no", "off", "n"}:
+        return False
+    return default
+
+
+def _to_int(value: str, default: int) -> int:
+    try:
+        return int(value)
+    except ValueError:
+        return default
+
+
+def _to_float(value: str, default: float) -> float:
+    try:
+        return float(value)
+    except ValueError:
+        return default

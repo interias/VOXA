@@ -34,6 +34,14 @@ def test_diagnostics_service_reports_healthy_checks(tmp_path):
 
     assert snapshot.healthy is True
     assert all(check.healthy for check in snapshot.checks)
+    assert {check.name for check in snapshot.checks} >= {
+        "transcription_backend",
+        "faster_whisper",
+        "vad_model",
+        "whisper_gpu",
+        "cuda_ctranslate2",
+        "last_realtime_factor",
+    }
 
 
 def test_diagnostics_service_flags_missing_device(tmp_path):

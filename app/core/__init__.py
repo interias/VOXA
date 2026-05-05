@@ -1,6 +1,12 @@
 from .config import (
+    DEFAULT_MEDIA_CHUNK_OVERLAP_SECONDS,
+    DEFAULT_MEDIA_CHUNK_SECONDS,
+    DEFAULT_FASTER_WHISPER_MODEL,
+    DEFAULT_MEDIA_BATCH_SIZE,
+    DEFAULT_WHISPER_PROMPT,
     DictationConfig,
     build_config,
+    default_whisper_threads,
     ensure_environment,
     get_default_work_dir,
     get_settings,
@@ -49,4 +55,21 @@ from .injection import (
     set_clipboard_text,
     type_text_unicode,
 )
-from .transcription import clean_whisper_output, transcribe_recording
+from .transcription import (
+    FasterWhisperBackend,
+    TranscriptionBackend,
+    TranscriptionStats,
+    WhisperCppCliBackend,
+    build_whisper_cpp_command,
+    clean_whisper_output,
+    create_transcription_backend,
+    effective_media_vad_enabled,
+    faster_whisper_available,
+    faster_whisper_model_is_warm,
+    get_last_transcription_stats,
+    infer_audio_duration_seconds,
+    preload_transcription_runtime,
+    resolve_faster_whisper_compute_type,
+    resolve_faster_whisper_device,
+    transcribe_recording,
+)

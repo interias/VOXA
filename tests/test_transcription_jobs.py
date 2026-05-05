@@ -39,6 +39,7 @@ def test_transcription_job_service_processes_chunks_and_updates_progress(tmp_pat
     chunk_repository = TranscriptionJobChunkRepository(connection)
 
     chunks: list[str] = []
+    transcriber_calls: list[tuple[bool, str | None]] = []
 
     def fake_probe(_ffmpeg_exe: str, _media_path: Path) -> float:
         return 12.0
@@ -61,8 +62,11 @@ def test_transcription_job_service_processes_chunks_and_updates_progress(tmp_pat
         clipboard_setter=None,
         audio_path: Path | None = None,
         transcript_output_path: Path | None = None,
+        is_media: bool = False,
+        initial_prompt: str | None = None,
     ) -> str:
         assert audio_path is not None
+        transcriber_calls.append((is_media, initial_prompt))
         text = audio_path.stem
         chunks.append(text)
         if transcript_output_path is not None:
@@ -98,6 +102,11 @@ def test_transcription_job_service_processes_chunks_and_updates_progress(tmp_pat
     assert record.total_chunks == 3
     assert record.transcript_text == "chunk-0001\nchunk-0002\nchunk-0003"
     assert chunks == ["chunk-0001", "chunk-0002", "chunk-0003"]
+    assert transcriber_calls == [
+        (True, None),
+        (True, "chunk-0001"),
+        (True, "chunk-0001 chunk-0002"),
+    ]
     assert record.transcript_path is not None
     assert Path(record.transcript_path).read_text(encoding="utf-8") == record.transcript_text
 

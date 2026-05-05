@@ -87,13 +87,39 @@ def test_api_put_config_persists_override(tmp_path, monkeypatch):
     app = create_app(database_path=tmp_path / "voxa.sqlite3", device_probe=lambda _config: ["Mic"])
     client = TestClient(app)
 
-    response = client.put("/api/config", json={"language": "en"})
+    response = client.put(
+        "/api/config",
+        json={
+            "language": "en",
+            "transcription_profile": "quality",
+            "whisper_threads": 8,
+            "whisper_prompt": "VOXA GitHub",
+            "media_vad_enabled": False,
+            "whisper_vad_model_file": "C:/models/ggml-silero.bin",
+            "faster_whisper_model": "distil-large-v3",
+            "faster_whisper_device": "cpu",
+            "faster_whisper_compute_type": "int8",
+            "media_batch_size": 6,
+            "preload_transcription_model": True,
+            "transcription_runtime_mode": "warm_process",
+        },
+    )
 
     assert response.status_code == 200
     assert response.json()["overrides"]["language"] == "en"
+    assert response.json()["transcription_profile"] == "quality"
+    assert response.json()["whisper_threads"] == 8
+    assert response.json()["whisper_prompt"] == "VOXA GitHub"
+    assert response.json()["media_vad_enabled"] is False
+    assert response.json()["faster_whisper_model"] == "distil-large-v3"
+    assert response.json()["media_batch_size"] == 6
+    assert response.json()["preload_transcription_model"] is True
+    assert response.json()["transcription_runtime_mode"] == "warm_process"
 
     config_response = client.get("/api/config")
     assert config_response.json()["language"] == "en"
+    assert config_response.json()["whisper_vad_model_file"] == "C:/models/ggml-silero.bin"
+    assert config_response.json()["faster_whisper_compute_type"] == "int8"
 
 
 def test_api_recording_flow_persists_session_and_events(tmp_path, monkeypatch):
