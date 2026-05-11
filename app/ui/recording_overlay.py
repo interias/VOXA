@@ -11,8 +11,26 @@ WINDOW_WIDTH = 76
 WINDOW_HEIGHT = 76
 WINDOW_TOP_OFFSET = 36
 WINDOW_BOTTOM_OFFSET = 84
-WINDOW_BG = "#070b12"
-ICON_BG = "#111827"
+TRANSPARENT_COLOR = "#ff00ff"
+PIXEL_SIZE = 4
+SPRITE_OFFSET = 8
+SPRITE = [
+    "...............",
+    ".....SSSSS.....",
+    "...SSBBBBBSS...",
+    "..SBBCCCCCBBs..",
+    ".SBBCCCCCCCBBs.",
+    ".SBCCCCMCCCCBs.",
+    "SBBCCMMRMMCCBBs",
+    "SBBCCMRRRRMCCBs",
+    "SBBCCMMRMMCCBBs",
+    ".SBCCCCMCCCCBs.",
+    ".SBBCCCCCCCBBs.",
+    "..SBBCCCCCBBs..",
+    "...SSBBBBBss...",
+    ".....sssss.....",
+    "...............",
+]
 
 
 class RecordingOverlayWindow:
@@ -23,7 +41,7 @@ class RecordingOverlayWindow:
             root,
             width=WINDOW_WIDTH,
             height=WINDOW_HEIGHT,
-            bg=WINDOW_BG,
+            bg=TRANSPARENT_COLOR,
             highlightthickness=0,
             bd=0,
         )
@@ -33,15 +51,18 @@ class RecordingOverlayWindow:
     def _draw(self) -> None:
         elapsed = time.monotonic() - self._started_at
         pulse = (math.sin(elapsed * 1.7) + 1.0) / 2.0
-        glow = _blend("#1f2937", "#ef4444", pulse * 0.55)
-        dot = _blend("#ef4444", "#fecaca", pulse * 0.65)
+        colors = {
+            "S": _blend("#164e63", "#ef4444", pulse * 0.25),
+            "s": "#111827",
+            "B": "#172033",
+            "C": _blend("#22d3ee", "#a78bfa", pulse * 0.2),
+            "M": "#c084fc",
+            "R": _blend("#ef4444", "#fecaca", pulse * 0.55),
+        }
 
         canvas = self._canvas
         canvas.delete("all")
-        canvas.create_oval(7, 7, 69, 69, fill=WINDOW_BG, outline=glow, width=3)
-        canvas.create_oval(14, 14, 62, 62, fill=ICON_BG, outline="#334155", width=1)
-        canvas.create_oval(27, 27, 49, 49, fill=dot, outline="")
-        canvas.create_oval(34, 34, 42, 42, fill="#fff1f2", outline="")
+        _draw_sprite(canvas, colors)
 
         self._root.lift()
         self._root.after(80, self._draw)
@@ -56,6 +77,25 @@ def _blend(start: str, end: str, amount: float) -> str:
         for index in range(3)
     ]
     return "#{:02x}{:02x}{:02x}".format(*channels)
+
+
+def _draw_sprite(canvas, colors: dict[str, str]) -> None:
+    for row_index, row in enumerate(SPRITE):
+        for column_index, key in enumerate(row):
+            if key == ".":
+                continue
+            x1 = SPRITE_OFFSET + column_index * PIXEL_SIZE
+            y1 = SPRITE_OFFSET + row_index * PIXEL_SIZE
+            x2 = x1 + PIXEL_SIZE
+            y2 = y1 + PIXEL_SIZE
+            canvas.create_rectangle(
+                x1,
+                y1,
+                x2,
+                y2,
+                fill=colors[key],
+                outline=colors[key],
+            )
 
 
 def _hex_to_rgb(value: str) -> tuple[int, int, int]:
@@ -102,8 +142,12 @@ def main() -> int:
     root = tk.Tk()
     root.withdraw()
     root.overrideredirect(True)
-    root.configure(bg=WINDOW_BG)
+    root.configure(bg=TRANSPARENT_COLOR)
     root.attributes("-topmost", True)
+    try:
+        root.wm_attributes("-transparentcolor", TRANSPARENT_COLOR)
+    except tk.TclError:
+        pass
 
     _position_window(root)
     RecordingOverlayWindow(root, tk)
