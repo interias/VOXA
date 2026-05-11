@@ -498,6 +498,25 @@ def test_hotkey_service_falls_back_to_direct_typing(monkeypatch, tmp_path):
     ]
 
 
+def test_play_sound_uses_soft_in_memory_wav(monkeypatch):
+    calls = []
+    fake_winsound = types.SimpleNamespace(
+        SND_MEMORY=0x0004,
+        PlaySound=lambda data, flags: calls.append((data, flags)),
+    )
+
+    monkeypatch.setattr(injection_core, "winsound", fake_winsound)
+
+    injection_core.play_sound("start")
+    injection_core.play_sound("unknown")
+
+    assert len(calls) == 1
+    data, flags = calls[0]
+    assert flags == fake_winsound.SND_MEMORY
+    assert data.startswith(b"RIFF")
+    assert data[8:12] == b"WAVE"
+
+
 def test_release_hotkey_modifiers_sends_keyup_for_pressed_keys(monkeypatch):
     sent = {}
 

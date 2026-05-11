@@ -1,8 +1,12 @@
 from __future__ import annotations
 
 import ctypes
+from functools import lru_cache
+import io
+import math
 import subprocess
 import time
+import wave
 
 try:
     import winsound
@@ -24,6 +28,18 @@ VK_MENU = 0x12
 VK_SHIFT = 0x10
 VK_SPACE = 0x20
 VK_V = 0x56
+SOUND_SAMPLE_RATE = 22050
+SOUND_AMPLITUDE = 0.08
+SOUND_GAP_MS = 24
+ToneCue = tuple[tuple[float, int], ...]
+
+SOUND_CUES: dict[str, ToneCue] = {
+    "start": ((523.25, 55), (659.25, 75)),
+    "stop": ((659.25, 50), (523.25, 80)),
+    "transcribing": ((783.99, 55),),
+    "done": ((523.25, 45), (659.25, 55), (880.0, 85)),
+    "error": ((392.0, 70), (329.63, 105)),
+}
 
 
 class POINT(ctypes.Structure):
@@ -81,18 +97,58 @@ def set_clipboard_text(text: str) -> None:
 def play_sound(event: str) -> None:
     if winsound is None:
         return
-    # Softer, shorter cues so the app feels less abrupt in daily use.
-    sequences = {
-        "start": [(587, 45), (698, 55)],
-        "stop": [(698, 40), (587, 55)],
-        "transcribing": [(740, 24), (831, 28)],
-        "done": [(659, 40), (784, 45), (988, 60)],
-        "error": [(494, 55), (415, 75)],
-    }
-    sequence = sequences.get(event, [])
-    for frequency, duration in sequence:
-        winsound.Beep(frequency, duration)
-        time.sleep(0.02)
+    cue = _sound_wave(event)
+    if not cue:
+        return
+
+    try:
+        winsound.PlaySound(cue, winsound.SND_MEMORY)
+    except RuntimeError:
+        return
+
+
+@lru_cache(maxsize=None)
+def _sound_wave(event: str) -> bytes:
+    cue = SOUND_CUES.get(event)
+    if cue is None:
+        return b""
+
+    samples: list[int] = []
+    gap_samples = int(SOUND_SAMPLE_RATE * SOUND_GAP_MS / 1000)
+    for index, (frequency, duration_ms) in enumerate(cue):
+        if index:
+            samples.extend([0] * gap_samples)
+        samples.extend(_tone_samples(frequency, duration_ms))
+
+    frames = bytearray()
+    for sample in samples:
+        frames.extend(sample.to_bytes(2, "little", signed=True))
+
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as wav_file:
+        wav_file.setnchannels(1)
+        wav_file.setsampwidth(2)
+        wav_file.setframerate(SOUND_SAMPLE_RATE)
+        wav_file.writeframes(bytes(frames))
+    return buffer.getvalue()
+
+
+def _tone_samples(frequency: float, duration_ms: int) -> list[int]:
+    sample_count = max(1, int(SOUND_SAMPLE_RATE * duration_ms / 1000))
+    fade_samples = min(int(SOUND_SAMPLE_RATE * 0.012), sample_count // 2)
+    peak = int(32767 * SOUND_AMPLITUDE)
+
+    samples: list[int] = []
+    for sample_index in range(sample_count):
+        envelope = 1.0
+        if fade_samples:
+            if sample_index < fade_samples:
+                envelope = sample_index / fade_samples
+            elif sample_index >= sample_count - fade_samples:
+                envelope = (sample_count - sample_index - 1) / fade_samples
+        phase = 2.0 * math.pi * frequency * sample_index / SOUND_SAMPLE_RATE
+        samples.append(int(peak * envelope * math.sin(phase)))
+    return samples
 
 
 def _keyboard_input(vk: int, *, key_up: bool = False) -> INPUT:

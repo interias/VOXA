@@ -15,6 +15,7 @@ from pydantic import BaseModel
 
 from app.core import (
     DictationConfig,
+    RecordingOverlayController,
     build_config,
     list_audio_devices,
     preload_transcription_runtime,
@@ -88,6 +89,7 @@ def create_app(
         session_repository=session_repository,
         event_repository=event_repository,
         transcript_refine=refine_service if refine_service.enabled else None,
+        recording_overlay=RecordingOverlayController(),
     )
     transcription_job_service = TranscriptionJobService(
         config,
