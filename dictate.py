@@ -10,6 +10,7 @@ from dataclasses import dataclass
 
 from app.core import (
     DictationConfig,
+    RecordingOverlayController,
     build_config,
     finalize_recording,
     get_foreground_window_handle,
@@ -88,6 +89,7 @@ class DictationHotkeyService:
         typer=None,
         sound_player=None,
         target_window_getter=None,
+        recording_overlay=None,
     ) -> None:
         refine_service = TranscriptRefineService()
         self._agent = AgentService(
@@ -103,6 +105,7 @@ class DictationHotkeyService:
             target_window_getter=target_window_getter or get_foreground_window_handle,
             time_sleep=time.sleep,
             transcript_refine=refine_service if refine_service.enabled else None,
+            recording_overlay=recording_overlay,
         )
 
     def handle_toggle(self) -> str:
@@ -132,7 +135,9 @@ def run_hotkey_loop(
         )
 
     service = DictationHotkeyService(
-        config, paste_after_transcription=paste_after_transcription
+        config,
+        paste_after_transcription=paste_after_transcription,
+        recording_overlay=RecordingOverlayController(),
     )
     print("Dictation-Hotkey aktiv: Ctrl+Shift+Space. Beenden mit Ctrl+C.")
     sys.stdout.flush()

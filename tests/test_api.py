@@ -18,6 +18,7 @@ def test_api_exposes_health_status_and_sessions(tmp_path, monkeypatch):
     monkeypatch.setenv("DICTATE_AUDIO_DEVICE", "Mic")
     monkeypatch.setenv("DICTATE_FFMPEG", str(config_dir / "ffmpeg.exe"))
     monkeypatch.setenv("VOXA_REFINE_ENABLED", "0")
+    monkeypatch.setenv("VOXA_RECORDING_OVERLAY", "0")
 
     db_path = tmp_path / "voxa.sqlite3"
     connection = open_database(db_path)
@@ -124,6 +125,7 @@ def test_api_recording_flow_persists_session_and_events(tmp_path, monkeypatch):
     monkeypatch.setenv("DICTATE_AUDIO_DEVICE", "Mic")
     monkeypatch.setenv("DICTATE_FFMPEG", str(config_dir / "ffmpeg.exe"))
     monkeypatch.setenv("VOXA_REFINE_ENABLED", "0")
+    monkeypatch.setenv("VOXA_RECORDING_OVERLAY", "0")
 
     db_path = tmp_path / "voxa.sqlite3"
     app = create_app(database_path=db_path, device_probe=lambda _config: ["Mic"], enable_hotkey=False)

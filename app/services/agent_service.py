@@ -10,6 +10,7 @@ from uuid import uuid4
 
 from app.core import (
     DictationConfig,
+    RecordingOverlay,
     get_foreground_window_handle,
     paste_clipboard,
     set_clipboard_text,
@@ -36,6 +37,7 @@ class AgentStatus:
 
 
 EventSink = Callable[[str, str, dict[str, object]], None]
+TRANSCRIPTION_PROGRESS_SOUND_INTERVAL_SECONDS = 2.5
 
 
 class AgentService:
@@ -58,6 +60,7 @@ class AgentService:
         event_repository: EventRepository | None = None,
         event_sink: EventSink | None = None,
         transcript_refine: TranscriptRefineService | None = None,
+        recording_overlay: RecordingOverlay | None = None,
     ) -> None:
         self.config = config
         self.paste_after_transcription = paste_after_transcription
@@ -75,6 +78,7 @@ class AgentService:
         self._event_repository = event_repository
         self._event_sink = event_sink
         self._transcript_refine = transcript_refine
+        self._recording_overlay = recording_overlay
         self._process = None
         self._target_hwnd: int | None = None
         self._state: AgentState = "idle"
@@ -201,6 +205,30 @@ class AgentService:
                 payload,
             )
 
+    def _show_recording_overlay(self) -> None:
+        if self._recording_overlay is None:
+            return
+        try:
+            self._recording_overlay.start()
+        except Exception as exc:
+            self._emit(
+                "recording.overlay_failed",
+                severity="warning",
+                payload={"session_id": self._session_id, "error": str(exc)},
+            )
+
+    def _hide_recording_overlay(self) -> None:
+        if self._recording_overlay is None:
+            return
+        try:
+            self._recording_overlay.stop()
+        except Exception as exc:
+            self._emit(
+                "recording.overlay_stop_failed",
+                severity="warning",
+                payload={"session_id": self._session_id, "error": str(exc)},
+            )
+
     def _start_transcription_progress(self) -> None:
         self._stop_transcription_progress()
         self._sound("transcribing")
@@ -208,7 +236,9 @@ class AgentService:
 
         def runner() -> None:
             assert self._progress_stop is not None
-            while not self._progress_stop.wait(1.4):
+            while not self._progress_stop.wait(
+                TRANSCRIPTION_PROGRESS_SOUND_INTERVAL_SECONDS
+            ):
                 self._sound("transcribing")
 
         self._progress_thread = threading.Thread(
@@ -245,8 +275,13 @@ class AgentService:
     def stop(self) -> AgentStatus:
         if self._process is not None:
             self._set_state("stopping")
-            self._process_stopper(self._process, self.config)
-            self._process = None
+            try:
+                self._process_stopper(self._process, self.config)
+            finally:
+                self._process = None
+                self._hide_recording_overlay()
+        else:
+            self._hide_recording_overlay()
         self._target_hwnd = None
         self._session_id = None
         self._session_started_at = None
@@ -279,6 +314,7 @@ class AgentService:
         self._set_state("recording")
         self._persist_session()
         self._process = self._process_starter(self.config)
+        self._show_recording_overlay()
         self._sound("start")
         self._emit(
             "recording.started",
@@ -294,6 +330,7 @@ class AgentService:
             self._set_state("stopping")
             self._process_stopper(self._process, self.config)
             self._process = None
+            self._hide_recording_overlay()
             self._session_stopped_at = self._now_dt()
             self._persist_session()
             self._emit(
@@ -370,6 +407,7 @@ class AgentService:
             self._session_error = None
             return text
         except Exception as exc:
+            self._hide_recording_overlay()
             self._stop_transcription_progress()
             self._session_error = str(exc)
             self._set_state("error", error=str(exc))
@@ -390,8 +428,13 @@ class AgentService:
         self._stop_transcription_progress()
         if self._process is not None:
             self._set_state("stopping")
-            self._process_stopper(self._process, self.config)
-            self._process = None
+            try:
+                self._process_stopper(self._process, self.config)
+            finally:
+                self._process = None
+                self._hide_recording_overlay()
+        else:
+            self._hide_recording_overlay()
         self._target_hwnd = None
         self._session_id = None
         self._session_started_at = None

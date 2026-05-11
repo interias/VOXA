@@ -28,6 +28,7 @@ from .audio import (
     wait_for_recording,
 )
 from .media import extract_audio_chunk, parse_ffmpeg_duration, probe_media_duration
+from .overlay import RecordingOverlay, RecordingOverlayController
 from .injection import (
     INPUT,
     INPUT_KEYBOARD,

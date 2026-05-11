@@ -65,6 +65,43 @@ def test_agent_service_tracks_start_stop_state(tmp_path):
     ]
 
 
+def test_agent_service_shows_overlay_only_while_recording(tmp_path):
+    config = make_config(tmp_path)
+    calls = []
+
+    class FakeOverlay:
+        def start(self):
+            calls.append(("overlay", "start"))
+
+        def stop(self):
+            calls.append(("overlay", "stop"))
+
+    def fake_transcriber(_config, update_clipboard=True, clipboard_setter=None):
+        calls.append("transcribe")
+        return "Hallo"
+
+    service = AgentService(
+        config,
+        paste_after_transcription=False,
+        process_starter=lambda _config: calls.append("start") or object(),
+        process_stopper=lambda _process, _config: calls.append("stop"),
+        transcriber=fake_transcriber,
+        sound_player=lambda event: calls.append(("sound", event)),
+        target_window_getter=lambda: 777,
+        time_sleep=lambda seconds: None,
+        session_id_factory=lambda: "session-overlay",
+        recording_overlay=FakeOverlay(),
+    )
+
+    assert service.toggle() == "started"
+    assert calls == ["start", ("overlay", "start"), ("sound", "start")]
+
+    calls.clear()
+    assert service.toggle() == "Hallo"
+    assert calls[:3] == ["stop", ("overlay", "stop"), ("sound", "stop")]
+    assert "transcribe" in calls
+
+
 def test_agent_service_records_error_state_when_transcription_fails(tmp_path):
     config = make_config(tmp_path)
     events = []
