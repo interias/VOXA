@@ -42,6 +42,7 @@ VOXA fuehrt keine Cloud-Aufrufe ein. Aufnahme, Transkription, Zwischenablage, Ei
 - [app/ui/static/dashboard.css](C:/Users/sboerzel/git/VOXA/app/ui/static/dashboard.css): lokales Dashboard-Styling
 - [dictate.py](C:/Users/sboerzel/git/VOXA/dictate.py): CLI- und Diagnosepfad fuer die lokale Dictation-Logik
 - [start_dictation_hotkey.cmd](C:/Users/sboerzel/git/VOXA/start_dictation_hotkey.cmd): Windows-Starter fuer den Hotkey-Pfad
+- [scripts/install-voxa.ps1](C:/Users/sboerzel/git/VOXA/scripts/install-voxa.ps1): PowerShell-Setup fuer neues Team-Checkout (venv, pip, `.env`, ffmpeg-Check)
 - [tests](C:/Users/sboerzel/git/VOXA/tests): Testabdeckung fuer Core, Services, API, Dashboard und Persistenz
 
 ## Voraussetzungen
@@ -53,6 +54,48 @@ VOXA fuehrt keine Cloud-Aufrufe ein. Aufnahme, Transkription, Zwischenablage, Ei
 - optional CUDA Runtime/cuBLAS/cuDNN fuer GPU-Betrieb
 
 `whisper.cpp`/GGML bleibt als Legacy-Fallback verfuegbar, wird aber fuer die Standardkonfiguration nicht benoetigt.
+
+## Lokale Einrichtung (Team-Checkout)
+
+Fuer neue Klone kann die lokale Basisinstallation per PowerShell-Skript erfolgen:
+
+- [scripts/install-voxa.ps1](C:/Users/sboerzel/git/VOXA/scripts/install-voxa.ps1)
+
+Das Skript installiert **kein** Python auf dem Rechner; es setzt voraus, dass **Python 3.11+** bereits verfuegbar ist (`python` oder Windows-Launcher `py`).
+
+Aus dem Repository-Root in PowerShell:
+
+```powershell
+# Ablauf pruefen, ohne etwas zu aendern
+.\scripts\install-voxa.ps1 -DryRun
+
+# Normale Einrichtung: .venv anlegen (falls fehlend), pip-Upgrade, requirements.txt,
+# .env aus .env.example (nur wenn .env fehlt), ffmpeg auf dem PATH pruefen
+.\scripts\install-voxa.ps1
+```
+
+Das Skript legt `.venv` im Projektordner an und installiert Abhaengigkeiten aus `requirements.txt`. Standardmaessig laeuft pip **leise** (`-q`); bei Bedarf volle pip-Ausgabe mit `-VerbosePip`. Eine bestehende `.env` wird **nicht** ueberschrieben; fehlt sie, wird sie aus `.env.example` kopiert.
+
+Weitere Parameter:
+
+- **`-DryRun`**: Nur Pruefungen und geplante Schritte, keine venv-/pip-/Datei-Aenderungen (ffmpeg- und Python-Checks laufen trotzdem).
+- **`-InstallFfmpeg`**: Wenn `ffmpeg` nicht auf dem PATH liegt, versucht das Skript ein stilles `winget install` fuer das Paket **Gyan.FFmpeg** (setzt `winget` voraus). Mit `-DryRun` wird nur der geplante Befehl angezeigt.
+- **`-ForceRecreateVenv`**: Vorhandene `.venv` loeschen und neu anlegen (destruktiv; wird bei `-DryRun` ignoriert).
+
+Ohne `ffmpeg` auf dem PATH: manuell installieren, `winget` nutzen (siehe oben), oder `DICTATE_FFMPEG` in der `.env` auf eine konkrete `ffmpeg.exe` setzen.
+
+Nach erfolgreichem Lauf empfiehlt sich die Nutzung der virtuellen Umgebung:
+
+```powershell
+.\.venv\Scripts\Activate.ps1
+python -m app.main
+```
+
+Oder ohne Aktivierung:
+
+```powershell
+.\.venv\Scripts\python.exe -m app.main
+```
 
 ## Konfiguration
 
