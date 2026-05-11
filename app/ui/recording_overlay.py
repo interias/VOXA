@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import ctypes
 import math
 import os
 import sys
@@ -8,186 +7,166 @@ import threading
 import time
 
 
-WINDOW_WIDTH = 360
+WINDOW_WIDTH = 368
 WINDOW_HEIGHT = 96
 WINDOW_TOP_OFFSET = 34
 WINDOW_BOTTOM_OFFSET = 76
-WINDOW_BG = "#050914"
-PANEL_BG = "#0b1220"
-
-GWL_EXSTYLE = -20
-WS_EX_LAYERED = 0x00080000
-WS_EX_NOACTIVATE = 0x08000000
-WS_EX_TOOLWINDOW = 0x00000080
+WINDOW_BG = "#0b1220"
+PANEL_BG = "#111827"
+PANEL_BORDER = "#2563eb"
 
 
 class RecordingOverlayWindow:
     def __init__(self, root, tk) -> None:
         self._root = root
+        self._tk = tk
         self._started_at = time.monotonic()
-        self._canvas = tk.Canvas(
+
+        self._frame = tk.Frame(
             root,
             width=WINDOW_WIDTH,
             height=WINDOW_HEIGHT,
-            bg=WINDOW_BG,
+            bg=PANEL_BG,
+            highlightbackground=PANEL_BORDER,
+            highlightcolor=PANEL_BORDER,
+            highlightthickness=1,
+            bd=0,
+        )
+        self._frame.pack(fill="both", expand=True)
+        self._frame.pack_propagate(False)
+
+        self._icon = tk.Canvas(
+            self._frame,
+            width=78,
+            height=78,
+            bg=PANEL_BG,
             highlightthickness=0,
             bd=0,
         )
-        self._canvas.pack(fill="both", expand=True)
+        self._icon.place(x=14, y=9)
+
+        self._title = tk.Label(
+            self._frame,
+            text="VOXA",
+            bg=PANEL_BG,
+            fg="#f8fafc",
+            font=("Segoe UI Semibold", 18),
+        )
+        self._title.place(x=104, y=22)
+
+        self._rec_dot = tk.Canvas(
+            self._frame,
+            width=14,
+            height=14,
+            bg=PANEL_BG,
+            highlightthickness=0,
+            bd=0,
+        )
+        self._rec_dot.place(x=105, y=58)
+
+        self._status = tk.Label(
+            self._frame,
+            text="AUFNAHME",
+            bg=PANEL_BG,
+            fg="#cbd5e1",
+            font=("Segoe UI Semibold", 10),
+        )
+        self._status.place(x=124, y=54)
+
+        self._waveform = tk.Canvas(
+            self._frame,
+            width=114,
+            height=56,
+            bg=PANEL_BG,
+            highlightthickness=0,
+            bd=0,
+        )
+        self._waveform.place(x=228, y=20)
+
         self._draw()
 
     def _draw(self) -> None:
         elapsed = time.monotonic() - self._started_at
-        canvas = self._canvas
+        self._draw_icon(elapsed)
+        self._draw_rec_dot(elapsed)
+        self._draw_waveform(elapsed)
+        self._root.lift()
+        self._root.after(33, self._draw)
+
+    def _draw_icon(self, elapsed: float) -> None:
+        canvas = self._icon
         canvas.delete("all")
-
-        _rounded_rect(canvas, 4, 6, WINDOW_WIDTH - 4, WINDOW_HEIGHT - 6, 26, fill=PANEL_BG)
-        _rounded_rect(
-            canvas,
-            5,
-            7,
-            WINDOW_WIDTH - 5,
-            WINDOW_HEIGHT - 7,
-            25,
-            fill="",
-            outline="#1d4ed8",
-            width=1,
-        )
-        canvas.create_line(24, 11, WINDOW_WIDTH - 24, 11, fill="#155e75", width=1)
-
-        mic_x = 52
-        mic_y = 48
         pulse = (math.sin(elapsed * 4.4) + 1.0) / 2.0
-        ring_radius = 25 + pulse * 8
+        ring_radius = 28 + pulse * 8
         ring_color = _blend("#0891b2", "#ef4444", pulse)
+        center_x = 39
+        center_y = 39
+
         canvas.create_oval(
-            mic_x - ring_radius,
-            mic_y - ring_radius,
-            mic_x + ring_radius,
-            mic_y + ring_radius,
+            center_x - ring_radius,
+            center_y - ring_radius,
+            center_x + ring_radius,
+            center_y + ring_radius,
             outline=ring_color,
             width=2,
         )
-        canvas.create_oval(
-            mic_x - 23,
-            mic_y - 23,
-            mic_x + 23,
-            mic_y + 23,
-            fill="#111827",
-            outline="#334155",
-            width=2,
+        canvas.create_oval(15, 15, 63, 63, fill="#0f172a", outline="#334155", width=2)
+
+        _rounded_rect(
+            canvas,
+            center_x - 9,
+            center_y - 19,
+            center_x + 9,
+            center_y + 9,
+            9,
+            fill="#e5f7fb",
+            outline="#67e8f9",
+            width=1,
         )
-
-        _draw_microphone(canvas, mic_x, mic_y)
-        _draw_labels(canvas, elapsed)
-        _draw_waveform(canvas, elapsed)
-
-        self._root.after(33, self._draw)
-
-
-def _draw_microphone(canvas, center_x: int, center_y: int) -> None:
-    _rounded_rect(
-        canvas,
-        center_x - 9,
-        center_y - 18,
-        center_x + 9,
-        center_y + 10,
-        9,
-        fill="#e5f7fb",
-        outline="#67e8f9",
-        width=1,
-    )
-    canvas.create_line(
-        center_x - 3,
-        center_y - 8,
-        center_x + 3,
-        center_y - 8,
-        fill="#0f172a",
-        width=2,
-        capstyle="round",
-    )
-    canvas.create_line(
-        center_x - 3,
-        center_y,
-        center_x + 3,
-        center_y,
-        fill="#0f172a",
-        width=2,
-        capstyle="round",
-    )
-    canvas.create_arc(
-        center_x - 21,
-        center_y - 5,
-        center_x + 21,
-        center_y + 27,
-        start=200,
-        extent=140,
-        style="arc",
-        outline="#38bdf8",
-        width=3,
-    )
-    canvas.create_line(
-        center_x,
-        center_y + 21,
-        center_x,
-        center_y + 30,
-        fill="#38bdf8",
-        width=3,
-        capstyle="round",
-    )
-    canvas.create_line(
-        center_x - 12,
-        center_y + 30,
-        center_x + 12,
-        center_y + 30,
-        fill="#38bdf8",
-        width=3,
-        capstyle="round",
-    )
-
-
-def _draw_waveform(canvas, elapsed: float) -> None:
-    baseline = 51
-    left = 224
-    bar_count = 11
-    spacing = 9
-    for index in range(bar_count):
-        wave = math.sin(elapsed * 8.0 + index * 0.72)
-        follow = math.sin(elapsed * 3.5 + index * 1.17)
-        height = 6 + abs(wave * 16) + abs(follow * 4)
-        x = left + index * spacing
-        color = "#67e8f9" if index % 2 else "#22c55e"
-        canvas.create_line(
-            x,
-            baseline - height,
-            x,
-            baseline + height,
-            fill=color,
-            width=5,
-            capstyle="round",
+        canvas.create_line(35, 31, 43, 31, fill="#0f172a", width=2, capstyle="round")
+        canvas.create_line(35, 39, 43, 39, fill="#0f172a", width=2, capstyle="round")
+        canvas.create_arc(
+            18,
+            33,
+            60,
+            65,
+            start=200,
+            extent=140,
+            style="arc",
+            outline="#38bdf8",
+            width=3,
         )
+        canvas.create_line(39, 60, 39, 70, fill="#38bdf8", width=3, capstyle="round")
+        canvas.create_line(27, 70, 51, 70, fill="#38bdf8", width=3, capstyle="round")
 
+    def _draw_rec_dot(self, elapsed: float) -> None:
+        canvas = self._rec_dot
+        canvas.delete("all")
+        opacity = (math.sin(elapsed * 5.2) + 1.0) / 2.0
+        dot_color = _blend("#ef4444", "#fecaca", opacity)
+        canvas.create_oval(2, 2, 12, 12, fill=dot_color, outline="")
 
-def _draw_labels(canvas, elapsed: float) -> None:
-    canvas.create_text(
-        92,
-        36,
-        text="VOXA",
-        fill="#f8fafc",
-        font=("Segoe UI Semibold", 18),
-        anchor="w",
-    )
-    opacity = (math.sin(elapsed * 5.2) + 1.0) / 2.0
-    dot_color = _blend("#ef4444", "#fecaca", opacity)
-    canvas.create_oval(93, 56, 103, 66, fill=dot_color, outline="")
-    canvas.create_text(
-        113,
-        61,
-        text="AUFNAHME",
-        fill="#cbd5e1",
-        font=("Segoe UI Semibold", 10),
-        anchor="w",
-    )
+    def _draw_waveform(self, elapsed: float) -> None:
+        canvas = self._waveform
+        canvas.delete("all")
+        baseline = 28
+        bar_count = 11
+        spacing = 9
+        for index in range(bar_count):
+            wave = math.sin(elapsed * 8.0 + index * 0.72)
+            follow = math.sin(elapsed * 3.5 + index * 1.17)
+            height = 6 + abs(wave * 16) + abs(follow * 4)
+            x = 10 + index * spacing
+            color = "#67e8f9" if index % 2 else "#22c55e"
+            canvas.create_line(
+                x,
+                baseline - height,
+                x,
+                baseline + height,
+                fill=color,
+                width=5,
+                capstyle="round",
+            )
 
 
 def _rounded_rect(canvas, x1, y1, x2, y2, radius, **kwargs) -> None:
@@ -250,21 +229,6 @@ def _position_window(root) -> None:
     root.geometry(f"{WINDOW_WIDTH}x{WINDOW_HEIGHT}+{x}+{y}")
 
 
-def _apply_windows_overlay_flags(root) -> None:
-    if os.name != "nt":
-        return
-
-    try:
-        root.update_idletasks()
-        hwnd = root.winfo_id()
-        user32 = ctypes.windll.user32
-        style = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
-        style |= WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW
-        user32.SetWindowLongW(hwnd, GWL_EXSTYLE, style)
-    except Exception:
-        return
-
-
 def _close_when_stdin_closes(root) -> None:
     def reader() -> None:
         try:
@@ -292,13 +256,12 @@ def main() -> int:
     root.overrideredirect(True)
     root.configure(bg=WINDOW_BG)
     root.attributes("-topmost", True)
-    root.attributes("-alpha", 0.97)
 
     _position_window(root)
     RecordingOverlayWindow(root, tk)
     _close_when_stdin_closes(root)
     root.deiconify()
-    _apply_windows_overlay_flags(root)
+    root.lift()
     root.mainloop()
     return 0
 
