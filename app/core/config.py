@@ -262,18 +262,18 @@ def build_config(audio_device: str | None = None) -> DictationConfig:
         whisper_exe=Path(
             settings.get(
                 "DICTATE_WHISPER_EXE",
-                r"C:\Users\sboerzel\git\whisper.cpp\build\bin\Release\whisper-cli.exe",
+                "whisper-cli.exe",
             )
         ),
         model_file=Path(
             settings.get(
                 "DICTATE_MODEL_FILE",
-                r"C:\Users\sboerzel\git\whisper.cpp\models\ggml-base.bin",
+                "ggml-base.bin",
             )
         ),
         audio_device=audio_device
         or settings.get("DICTATE_AUDIO_DEVICE")
-        or ("server" if server_mode else "Mikrofon (4- HD Pro Webcam C920)"),
+        or ("server" if server_mode else "default"),
         language=settings.get("DICTATE_LANGUAGE", "de"),
         ffmpeg_exe=resolve_ffmpeg_executable(settings.get("DICTATE_FFMPEG")),
         transcription_backend=settings.get(

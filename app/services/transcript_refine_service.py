@@ -30,7 +30,7 @@ def load_refine_settings() -> RefineSettings:
     settings = get_settings()
     model = (settings.get("VOXA_OLLAMA_MODEL") or "").strip()
     enabled = parse_bool(settings.get("VOXA_REFINE_ENABLED"), default=False)
-    base = (settings.get("VOXA_OLLAMA_BASE_URL") or "https://ollama.breuckmann.app").rstrip(
+    base = (settings.get("VOXA_OLLAMA_BASE_URL") or "http://127.0.0.1:11434").rstrip(
         "/"
     )
     api_key_raw = (settings.get("VOXA_OLLAMA_API_KEY") or "").strip()
