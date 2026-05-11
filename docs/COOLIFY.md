@@ -39,7 +39,7 @@ Setze mindestens:
 ```text
 VOXA_REFINE_ENABLED=1
 VOXA_OLLAMA_MODEL=<modellname-auf-dem-server>
-VOXA_OLLAMA_BASE_URL=https://ollama.breuckmann.app
+VOXA_OLLAMA_BASE_URL=<ollama-base-url>
 ```
 
 Optional: `VOXA_OLLAMA_API_KEY`, `VOXA_OLLAMA_TIMEOUT_SECONDS`, `VOXA_OLLAMA_NUM_PREDICT`, `VOXA_REFINE_SYSTEM_PROMPT`.

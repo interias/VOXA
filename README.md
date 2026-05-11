@@ -16,34 +16,35 @@ VOXA fuehrt keine Cloud-Aufrufe ein. Aufnahme, Transkription, Zwischenablage, Ei
 
 ## Architektur-Dokumente
 
-- [AI Harness](C:/Users/sboerzel/git/VOXA/docs/AI_HARNESS.md)
-- [Specification](C:/Users/sboerzel/git/VOXA/docs/SPECIFICATION.md)
-- [Implementation Plan](C:/Users/sboerzel/git/VOXA/docs/IMPLEMENTATION.md)
-- [TODO Backlog](C:/Users/sboerzel/git/VOXA/docs/TODO.md)
+- [AI Harness](docs/AI_HARNESS.md)
+- [Specification](docs/SPECIFICATION.md)
+- [Implementation Plan](docs/IMPLEMENTATION.md)
+- [TODO Backlog](docs/TODO.md)
 
 ## Projektstruktur
 
-- [app/main.py](C:/Users/sboerzel/git/VOXA/app/main.py): App-Entry-Point und Uvicorn-Start
-- [app/api/app.py](C:/Users/sboerzel/git/VOXA/app/api/app.py): FastAPI-App, Service-Wiring und API-Endpunkte
-- [app/core/config.py](C:/Users/sboerzel/git/VOXA/app/core/config.py): Typed Runtime-Konfiguration
-- [app/core/audio.py](C:/Users/sboerzel/git/VOXA/app/core/audio.py): Aufnahme und `ffmpeg`-Steuerung
-- [app/core/media.py](C:/Users/sboerzel/git/VOXA/app/core/media.py): Medienlaenge, Audio-Chunks und MP4-Extraktion
-- [app/core/transcription.py](C:/Users/sboerzel/git/VOXA/app/core/transcription.py): Whisper-Aufruf und Textaufbereitung
-- [app/core/injection.py](C:/Users/sboerzel/git/VOXA/app/core/injection.py): Clipboard, Paste und Sound-Rueckmeldungen
-- [app/services/agent_service.py](C:/Users/sboerzel/git/VOXA/app/services/agent_service.py): Runtime-State, Recording-Flow und Persistenzverdrahtung
-- [app/services/transcription_job_service.py](C:/Users/sboerzel/git/VOXA/app/services/transcription_job_service.py): Hintergrund-Jobs fuer MP4-Transkriptionen mit Fortschritt
-- [app/services/hotkey_service.py](C:/Users/sboerzel/git/VOXA/app/services/hotkey_service.py): globaler Windows-Hotkey `Ctrl + Shift + Space`
-- [app/services/metrics_service.py](C:/Users/sboerzel/git/VOXA/app/services/metrics_service.py): Metrik-Aggregation fuer das Dashboard
-- [app/diagnostics/health.py](C:/Users/sboerzel/git/VOXA/app/diagnostics/health.py): lokale Diagnostik-Checks
-- [app/db/database.py](C:/Users/sboerzel/git/VOXA/app/db/database.py): SQLite-Bootstrap
-- [app/db/models.py](C:/Users/sboerzel/git/VOXA/app/db/models.py): Typed Persistenzmodelle
-- [app/db/repository.py](C:/Users/sboerzel/git/VOXA/app/db/repository.py): Repository-Schicht fuer Sessions, Events und Config
-- [app/ui/dashboard.py](C:/Users/sboerzel/git/VOXA/app/ui/dashboard.py): Dashboard-Seiten
-- [app/ui/static/dashboard.css](C:/Users/sboerzel/git/VOXA/app/ui/static/dashboard.css): lokales Dashboard-Styling
-- [dictate.py](C:/Users/sboerzel/git/VOXA/dictate.py): CLI- und Diagnosepfad fuer die lokale Dictation-Logik
-- [start_dictation_hotkey.cmd](C:/Users/sboerzel/git/VOXA/start_dictation_hotkey.cmd): Windows-Starter fuer den Hotkey-Pfad
-- [scripts/install-voxa.ps1](C:/Users/sboerzel/git/VOXA/scripts/install-voxa.ps1): PowerShell-Setup fuer neues Team-Checkout (venv, pip, `.env`, ffmpeg-Check)
-- [tests](C:/Users/sboerzel/git/VOXA/tests): Testabdeckung fuer Core, Services, API, Dashboard und Persistenz
+- [app/main.py](app/main.py): App-Entry-Point und Uvicorn-Start
+- [app/api/app.py](app/api/app.py): FastAPI-App, Service-Wiring und API-Endpunkte
+- [app/core/config.py](app/core/config.py): Typed Runtime-Konfiguration
+- [app/core/audio.py](app/core/audio.py): Aufnahme und `ffmpeg`-Steuerung
+- [app/core/media.py](app/core/media.py): Medienlaenge, Audio-Chunks und MP4-Extraktion
+- [app/core/transcription.py](app/core/transcription.py): Whisper-Aufruf und Textaufbereitung
+- [app/core/injection.py](app/core/injection.py): Clipboard, Paste und Sound-Rueckmeldungen
+- [app/services/agent_service.py](app/services/agent_service.py): Runtime-State, Recording-Flow und Persistenzverdrahtung
+- [app/services/transcription_job_service.py](app/services/transcription_job_service.py): Hintergrund-Jobs fuer MP4-Transkriptionen mit Fortschritt
+- [app/services/hotkey_service.py](app/services/hotkey_service.py): globaler Windows-Hotkey `Ctrl + Shift + Space`
+- [app/services/metrics_service.py](app/services/metrics_service.py): Metrik-Aggregation fuer das Dashboard
+- [app/diagnostics/health.py](app/diagnostics/health.py): lokale Diagnostik-Checks
+- [app/db/database.py](app/db/database.py): SQLite-Bootstrap
+- [app/db/models.py](app/db/models.py): Typed Persistenzmodelle
+- [app/db/repository.py](app/db/repository.py): Repository-Schicht fuer Sessions, Events und Config
+- [app/ui/dashboard.py](app/ui/dashboard.py): Dashboard-Seiten
+- [app/ui/static/dashboard.css](app/ui/static/dashboard.css): lokales Dashboard-Styling
+- [dictate.py](dictate.py): CLI- und Diagnosepfad fuer die lokale Dictation-Logik
+- [start_dictation_hotkey.cmd](start_dictation_hotkey.cmd): Windows-Starter fuer den Hotkey-Pfad
+- [scripts/install-voxa.ps1](scripts/install-voxa.ps1): PowerShell-Setup fuer neues Team-Checkout (venv, pip, `.env`, ffmpeg-Check)
+- [scripts/validate-install-voxa.ps1](scripts/validate-install-voxa.ps1): lokale Syntax- und Dry-Run-Pruefung fuer das Setup
+- [tests](tests): Testabdeckung fuer Core, Services, API, Dashboard und Persistenz
 
 ## Voraussetzungen
 
@@ -59,13 +60,16 @@ VOXA fuehrt keine Cloud-Aufrufe ein. Aufnahme, Transkription, Zwischenablage, Ei
 
 Fuer neue Klone kann die lokale Basisinstallation per PowerShell-Skript erfolgen:
 
-- [scripts/install-voxa.ps1](C:/Users/sboerzel/git/VOXA/scripts/install-voxa.ps1)
+- [scripts/install-voxa.ps1](scripts/install-voxa.ps1)
 
 Das Skript installiert **kein** Python auf dem Rechner; es setzt voraus, dass **Python 3.11+** bereits verfuegbar ist (`python` oder Windows-Launcher `py`).
 
 Aus dem Repository-Root in PowerShell:
 
 ```powershell
+# Installer lokal validieren: Syntax pruefen und Dry-Run ausfuehren
+.\scripts\validate-install-voxa.ps1
+
 # Ablauf pruefen, ohne etwas zu aendern
 .\scripts\install-voxa.ps1 -DryRun
 
@@ -81,6 +85,8 @@ Weitere Parameter:
 - **`-DryRun`**: Nur Pruefungen und geplante Schritte, keine venv-/pip-/Datei-Aenderungen (ffmpeg- und Python-Checks laufen trotzdem).
 - **`-InstallFfmpeg`**: Wenn `ffmpeg` nicht auf dem PATH liegt, versucht das Skript ein stilles `winget install` fuer das Paket **Gyan.FFmpeg** (setzt `winget` voraus). Mit `-DryRun` wird nur der geplante Befehl angezeigt.
 - **`-ForceRecreateVenv`**: Vorhandene `.venv` loeschen und neu anlegen (destruktiv; wird bei `-DryRun` ignoriert).
+
+Vor dem Teilen oder Ausfuehren auf anderen Rechnern sollte `.\scripts\validate-install-voxa.ps1` laufen. Die Routine bricht bei PowerShell-Parserfehlern ab, nutzt optional `PSScriptAnalyzer` falls lokal installiert, und startet danach das Installationsskript mit `-DryRun` in einem frischen PowerShell-Prozess.
 
 Ohne `ffmpeg` auf dem PATH: manuell installieren, `winget` nutzen (siehe oben), oder `DICTATE_FFMPEG` in der `.env` auf eine konkrete `ffmpeg.exe` setzen.
 
@@ -101,7 +107,7 @@ Oder ohne Aktivierung:
 
 Als Vorlage dient:
 
-- [`.env.example`](C:/Users/sboerzel/git/VOXA/.env.example)
+- [`.env.example`](.env.example)
 
 Lege daraus eine lokale `.env` an und passe die Werte an.
 
@@ -158,7 +164,7 @@ Wenn du den Port geaendert hast, gilt entsprechend `VOXA_PORT`.
 
 In VS Code gibt es zusaetzlich den Task:
 
-- [`.vscode/tasks.json`](C:/Users/sboerzel/git/VOXA/.vscode/tasks.json): `VOXA: Start Service`
+- [`.vscode/tasks.json`](.vscode/tasks.json): `VOXA: Start Service`
 
 ## Bedienung
 

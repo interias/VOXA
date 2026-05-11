@@ -10,22 +10,22 @@
 ## P0 Architecture Foundation
 
 - [ ] Create `pyproject.toml` and define the app package layout
-- [ ] Introduce `app/` package and move runtime logic out of monolithic `dictate.py`
-- [ ] Add typed config model with validation
-- [ ] Extract audio capture service
-- [ ] Extract transcription service
-- [ ] Extract injection service
-- [ ] Extract agent/session orchestration service
-- [ ] Preserve existing CLI entrypoint behavior during refactor
+- [x] Introduce `app/` package and move runtime logic out of monolithic `dictate.py`
+- [x] Add typed config model with validation
+- [x] Extract audio capture service
+- [x] Extract transcription service
+- [x] Extract injection service
+- [x] Extract agent/session orchestration service
+- [x] Preserve existing CLI entrypoint behavior during refactor
 
 ## P0 Persistence and Diagnostics
 
-- [ ] Add SQLite database bootstrap
-- [ ] Add `sessions` schema
-- [ ] Add `events` schema
-- [ ] Persist session lifecycle data
-- [ ] Persist structured runtime events
-- [ ] Add health diagnostics service for ffmpeg/whisper/device checks
+- [x] Add SQLite database bootstrap
+- [x] Add `sessions` schema
+- [x] Add `events` schema
+- [x] Persist session lifecycle data
+- [x] Persist structured runtime events
+- [x] Add health diagnostics service for ffmpeg/whisper/device checks
 
 ## P1 Local API
 
@@ -101,7 +101,7 @@
 
 - [ ] Add Windows-friendly startup wrapper for background mode
 - [ ] Evaluate packaging path for internal distribution
-- [ ] Add one-command local bootstrap script
+- [x] Add one-command local bootstrap script
 - [ ] Document autostart setup
 
 ## Current Recommendation
