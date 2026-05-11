@@ -8,7 +8,7 @@ from pathlib import Path
 
 DEFAULT_WHISPER_PROMPT = (
     "VOXA Transcription Open Source Repositories GitHub Qualität Geschwindigkeit "
-    "whisper.cpp faster-whisper FastAPI VS Code"
+    "faster-whisper CTranslate2 FastAPI VS Code"
 )
 VALID_TRANSCRIPTION_BACKENDS = {"whisper_cpp_cli", "faster_whisper"}
 VALID_TRANSCRIPTION_PROFILES = {"fast", "balanced", "quality"}
@@ -23,7 +23,7 @@ VALID_FASTER_WHISPER_COMPUTE_TYPES = {
     "int8_float16",
     "int8_float32",
 }
-DEFAULT_FASTER_WHISPER_MODEL = "distil-large-v3"
+DEFAULT_FASTER_WHISPER_MODEL = "large-v3-turbo"
 DEFAULT_MEDIA_BATCH_SIZE = 8
 DEFAULT_MEDIA_CHUNK_SECONDS = 45.0
 DEFAULT_MEDIA_CHUNK_OVERLAP_SECONDS = 1.0
@@ -41,7 +41,8 @@ class DictationConfig:
     audio_device: str
     language: str
     ffmpeg_exe: str
-    transcription_backend: str = "whisper_cpp_cli"
+    server_mode: bool = False
+    transcription_backend: str = "faster_whisper"
     transcription_profile: str = "balanced"
     whisper_threads: int = 4
     whisper_prompt: str = DEFAULT_WHISPER_PROMPT
@@ -61,12 +62,17 @@ class DictationConfig:
             raise ValueError("Der Arbeitsordner darf nicht leer sein.")
         if not self.audio_device.strip():
             raise ValueError("Kein Audio-Geraet konfiguriert.")
+        if not self.server_mode and self.audio_device.strip() == "server":
+            raise ValueError(
+                "Reserviertes Audio-Geraet 'server' nur mit VOXA_SERVER_MODE=1 nutzen."
+            )
         if not self.language.strip():
             raise ValueError("Die Transkriptionssprache darf nicht leer sein.")
-        if not str(self.whisper_exe).strip():
-            raise ValueError("Whisper CLI darf nicht leer sein.")
-        if not str(self.model_file).strip():
-            raise ValueError("Whisper-Modell darf nicht leer sein.")
+        if self.transcription_backend == "whisper_cpp_cli":
+            if not str(self.whisper_exe).strip():
+                raise ValueError("Whisper CLI darf nicht leer sein.")
+            if not str(self.model_file).strip():
+                raise ValueError("Whisper-Modell darf nicht leer sein.")
         if not str(self.ffmpeg_exe).strip():
             raise ValueError("ffmpeg darf nicht leer sein.")
         if self.transcription_backend not in VALID_TRANSCRIPTION_BACKENDS:
@@ -241,6 +247,7 @@ def optional_path(value: str | None) -> Path | None:
 
 def build_config(audio_device: str | None = None) -> DictationConfig:
     settings = get_settings()
+    server_mode = parse_bool(settings.get("VOXA_SERVER_MODE"), default=False)
     work_dir = Path(settings.get("DICTATE_WORKDIR", str(get_default_work_dir())))
     whisper_threads = parse_int(
         settings.get("DICTATE_WHISPER_THREADS"),
@@ -266,11 +273,11 @@ def build_config(audio_device: str | None = None) -> DictationConfig:
         ),
         audio_device=audio_device
         or settings.get("DICTATE_AUDIO_DEVICE")
-        or "Mikrofon (4- HD Pro Webcam C920)",
+        or ("server" if server_mode else "Mikrofon (4- HD Pro Webcam C920)"),
         language=settings.get("DICTATE_LANGUAGE", "de"),
         ffmpeg_exe=resolve_ffmpeg_executable(settings.get("DICTATE_FFMPEG")),
         transcription_backend=settings.get(
-            "DICTATE_TRANSCRIPTION_BACKEND", "whisper_cpp_cli"
+            "DICTATE_TRANSCRIPTION_BACKEND", "faster_whisper"
         ),
         transcription_profile=settings.get("DICTATE_TRANSCRIPTION_PROFILE", "balanced"),
         whisper_threads=max(1, whisper_threads),
@@ -312,6 +319,7 @@ def build_config(audio_device: str | None = None) -> DictationConfig:
             "DICTATE_TRANSCRIPTION_RUNTIME_MODE",
             "cli",
         ),
+        server_mode=server_mode,
     )
     config.validate()
     return config

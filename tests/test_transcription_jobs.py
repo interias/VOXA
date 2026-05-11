@@ -101,6 +101,8 @@ def test_transcription_job_service_processes_chunks_and_updates_progress(tmp_pat
     assert record.current_chunk_index == 3
     assert record.total_chunks == 3
     assert record.transcript_text == "chunk-0001\nchunk-0002\nchunk-0003"
+    assert record.transcript_raw_text == record.transcript_text
+    assert record.refine_error is None
     assert chunks == ["chunk-0001", "chunk-0002", "chunk-0003"]
     assert transcriber_calls == [
         (True, None),

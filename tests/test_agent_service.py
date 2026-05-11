@@ -3,6 +3,7 @@ from __future__ import annotations
 import threading
 import time
 import types
+from dataclasses import replace
 
 import pytest
 
@@ -97,6 +98,85 @@ def test_agent_service_records_error_state_when_transcription_fails(tmp_path):
     assert "error" in events
 
 
+def test_agent_service_refines_transcript_before_clipboard_and_session(tmp_path):
+    config = make_config(tmp_path)
+    events = []
+    clipboard = []
+
+    class FakeRefine:
+        enabled = True
+
+        def refine(self, raw_transcript: str):
+            assert raw_transcript == "hallo welt"
+            return ("Hallo Welt.", None)
+
+    service = AgentService(
+        config,
+        paste_after_transcription=True,
+        process_starter=lambda _config: object(),
+        process_stopper=lambda _process, _config: None,
+        transcriber=lambda _config, update_clipboard=True, clipboard_setter=None: "hallo welt",
+        paster=lambda _hwnd: None,
+        typer=lambda *_args: None,
+        sound_player=lambda _event: None,
+        clipboard_setter=lambda text: clipboard.append(text),
+        target_window_getter=lambda: 123,
+        time_sleep=lambda seconds: None,
+        event_sink=lambda event_type, severity, payload: events.append(
+            (event_type, severity, payload)
+        ),
+        session_id_factory=lambda: "session-refine",
+        transcript_refine=FakeRefine(),
+    )
+
+    service.toggle()
+    result = service.toggle()
+
+    assert result == "Hallo Welt."
+    assert clipboard == ["Hallo Welt."]
+    assert config.transcript_file.read_text(encoding="utf-8") == "Hallo Welt."
+    assert any(event[0] == "transcription.refined" for event in events)
+
+
+def test_agent_service_falls_back_to_raw_text_when_refine_fails(tmp_path):
+    config = make_config(tmp_path)
+    events = []
+    clipboard = []
+
+    class FakeRefine:
+        enabled = True
+
+        def refine(self, raw_transcript: str):
+            assert raw_transcript == "rohtext"
+            return (None, "refine down")
+
+    service = AgentService(
+        config,
+        paste_after_transcription=True,
+        process_starter=lambda _config: object(),
+        process_stopper=lambda _process, _config: None,
+        transcriber=lambda _config, update_clipboard=True, clipboard_setter=None: "rohtext",
+        paster=lambda _hwnd: None,
+        typer=lambda *_args: None,
+        sound_player=lambda _event: None,
+        clipboard_setter=lambda text: clipboard.append(text),
+        target_window_getter=lambda: 123,
+        time_sleep=lambda seconds: None,
+        event_sink=lambda event_type, severity, payload: events.append(
+            (event_type, severity, payload)
+        ),
+        session_id_factory=lambda: "session-refine-failed",
+        transcript_refine=FakeRefine(),
+    )
+
+    service.toggle()
+    result = service.toggle()
+
+    assert result == "rohtext"
+    assert clipboard == ["rohtext"]
+    assert any(event[0] == "transcription.refine_failed" for event in events)
+
+
 def test_agent_service_persists_session_and_events(tmp_path):
     config = make_config(tmp_path)
     connection = open_database(tmp_path / "voxa.sqlite3")
@@ -127,6 +207,7 @@ def test_agent_service_persists_session_and_events(tmp_path):
     assert row["status"] == "completed"
     assert row["input_device"] == "Mic"
     assert row["language"] == "de"
+    assert row["model_name"] == "large-v3-turbo"
     assert row["text"] == "Hallo Persistenz"
     assert row["char_count"] == len("Hallo Persistenz")
     assert row["word_count"] == 2
@@ -147,6 +228,33 @@ def test_agent_service_persists_session_and_events(tmp_path):
         "transcription.completed",
         "recording.completed",
     ]
+
+
+def test_agent_service_persists_legacy_whisper_model_name(tmp_path):
+    config = replace(make_config(tmp_path), transcription_backend="whisper_cpp_cli")
+    connection = open_database(tmp_path / "voxa.sqlite3")
+    initialize_database(connection)
+    session_repo = SessionRepository(connection)
+
+    service = AgentService(
+        config,
+        paste_after_transcription=False,
+        process_starter=lambda _config: object(),
+        process_stopper=lambda _process, _config: None,
+        transcriber=lambda _config, update_clipboard=True, clipboard_setter=None: "Hallo Legacy",
+        sound_player=lambda _event: None,
+        target_window_getter=lambda: 321,
+        time_sleep=lambda seconds: None,
+        session_id_factory=lambda: "session-legacy",
+        session_repository=session_repo,
+    )
+
+    service.toggle()
+    service.toggle()
+
+    row = connection.execute("SELECT * FROM sessions WHERE id = ?", ("session-legacy",)).fetchone()
+    assert row["status"] == "completed"
+    assert row["model_name"] == "ggml-base.bin"
 
 
 def test_agent_service_emits_transcribing_progress_sound(tmp_path):

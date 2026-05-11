@@ -22,7 +22,7 @@ def main() -> None:
     settings = _runtime_settings()
     host = settings.get("VOXA_HOST", "127.0.0.1")
     port = int(settings.get("VOXA_PORT", "8000"))
-    uvicorn.run(build_app(), host=host, port=port, reload=False)
+    uvicorn.run(app, host=host, port=port, reload=False)
 
 
 if __name__ == "__main__":

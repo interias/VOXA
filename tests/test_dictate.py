@@ -110,10 +110,12 @@ def test_build_config_applies_defaults_and_validation(monkeypatch, tmp_path):
     assert config.work_dir == tmp_path
     assert config.audio_device == "Studio Microphone"
     assert config.ffmpeg_exe == r"C:\tools\ffmpeg.exe"
-    assert config.transcription_backend == "whisper_cpp_cli"
+    assert config.transcription_backend == "faster_whisper"
+    assert config.faster_whisper_model == "large-v3-turbo"
     assert config.transcription_profile == "balanced"
     assert config.whisper_threads >= 1
     assert "GitHub" in config.whisper_prompt
+    assert "CTranslate2" in config.whisper_prompt
 
 
 def test_build_config_reads_transcription_options(monkeypatch, tmp_path):
@@ -393,7 +395,7 @@ def test_reset_recording_state_clears_pid_and_files(monkeypatch, tmp_path):
 
 
 def test_transcribe_recording_writes_transcript_and_clipboard(monkeypatch, tmp_path):
-    config = make_config(tmp_path)
+    config = replace(make_config(tmp_path), transcription_backend="whisper_cpp_cli")
     config.whisper_exe.write_text("stub", encoding="utf-8")
     config.model_file.write_text("stub", encoding="utf-8")
     config.recording_file.write_text("wav-data", encoding="utf-8")
@@ -421,6 +423,7 @@ def test_transcribe_recording_writes_transcript_and_clipboard(monkeypatch, tmp_p
 def test_hotkey_service_starts_recording_when_idle(monkeypatch, tmp_path):
     config = make_config(tmp_path)
     calls = []
+    monkeypatch.setenv("VOXA_REFINE_ENABLED", "0")
 
     service = dictate.DictationHotkeyService(
         config,
@@ -435,6 +438,7 @@ def test_hotkey_service_starts_recording_when_idle(monkeypatch, tmp_path):
 def test_hotkey_service_stops_transcribes_and_pastes(monkeypatch, tmp_path):
     config = make_config(tmp_path)
     calls = []
+    monkeypatch.setenv("VOXA_REFINE_ENABLED", "0")
     monkeypatch.setattr(dictate, "get_foreground_window_handle", lambda: 777)
 
     service = dictate.DictationHotkeyService(
@@ -455,7 +459,7 @@ def test_hotkey_service_stops_transcribes_and_pastes(monkeypatch, tmp_path):
         "stop",
         ("sound", "stop"),
         ("sound", "transcribing"),
-        ("transcribe", True, True),
+        ("transcribe", False, True),
         ("paste", 777),
         ("sound", "done"),
     ]
@@ -464,6 +468,7 @@ def test_hotkey_service_stops_transcribes_and_pastes(monkeypatch, tmp_path):
 def test_hotkey_service_falls_back_to_direct_typing(monkeypatch, tmp_path):
     config = make_config(tmp_path)
     calls = []
+    monkeypatch.setenv("VOXA_REFINE_ENABLED", "0")
     monkeypatch.setattr(dictate, "get_foreground_window_handle", lambda: 888)
 
     def failing_paste(hwnd):

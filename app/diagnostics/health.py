@@ -83,6 +83,15 @@ class DiagnosticsService:
             f"Nicht gefunden: {self.config.audio_device} (keine Geräte gemeldet)",
         )
 
+    def _check_microphone(self) -> DiagnosticCheck:
+        if self.config.server_mode:
+            return DiagnosticCheck(
+                "microphone",
+                True,
+                "Server-Modus: keine lokale Mikrofon-Pflicht",
+            )
+        return self._check_device()
+
     def _check_transcription_backend(self) -> DiagnosticCheck:
         device = resolve_faster_whisper_device(self.config)
         compute_type = resolve_faster_whisper_compute_type(self.config, device=device)
@@ -216,16 +225,21 @@ class DiagnosticsService:
         )
 
     def run(self) -> DiagnosticsSnapshot:
-        checks = (
+        checks: list[DiagnosticCheck] = [
             self._check_binary("ffmpeg", self.config.ffmpeg_exe),
-            self._check_binary("whisper_cli", str(self.config.whisper_exe)),
-            self._check_binary("whisper_model", str(self.config.model_file)),
-            self._check_transcription_backend(),
-            self._check_faster_whisper(),
-            self._check_vad_model(),
-            self._check_gpu(),
-            self._check_cuda_runtime(),
-            self._check_realtime_factor(),
-            self._check_device(),
+        ]
+        if self.config.transcription_backend == "whisper_cpp_cli":
+            checks.append(self._check_binary("whisper_cli", str(self.config.whisper_exe)))
+            checks.append(self._check_binary("whisper_model", str(self.config.model_file)))
+        checks.extend(
+            (
+                self._check_transcription_backend(),
+                self._check_faster_whisper(),
+                self._check_vad_model(),
+                self._check_gpu(),
+                self._check_cuda_runtime(),
+                self._check_realtime_factor(),
+                self._check_microphone(),
+            )
         )
-        return DiagnosticsSnapshot(checks=checks)
+        return DiagnosticsSnapshot(checks=tuple(checks))

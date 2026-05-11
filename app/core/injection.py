@@ -3,7 +3,11 @@ from __future__ import annotations
 import ctypes
 import subprocess
 import time
-import winsound
+
+try:
+    import winsound
+except ImportError:
+    winsound = None  # type: ignore[misc, assignment]
 
 
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -75,6 +79,8 @@ def set_clipboard_text(text: str) -> None:
 
 
 def play_sound(event: str) -> None:
+    if winsound is None:
+        return
     # Softer, shorter cues so the app feels less abrupt in daily use.
     sequences = {
         "start": [(587, 45), (698, 55)],

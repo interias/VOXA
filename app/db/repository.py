@@ -141,12 +141,14 @@ class TranscriptionJobRepository:
                     id, source_filename, source_path, audio_stream_index, language, status,
                     total_duration_ms, processed_duration_ms, progress_percent,
                     current_chunk_index, total_chunks, transcript_text,
+                    transcript_raw_text, refine_error,
                     transcript_path, error_message, created_at, started_at,
                     updated_at, finished_at
                 ) VALUES (
                     :id, :source_filename, :source_path, :audio_stream_index, :language, :status,
                     :total_duration_ms, :processed_duration_ms, :progress_percent,
                     :current_chunk_index, :total_chunks, :transcript_text,
+                    :transcript_raw_text, :refine_error,
                     :transcript_path, :error_message, :created_at, :started_at,
                     :updated_at, :finished_at
                 )
@@ -162,6 +164,8 @@ class TranscriptionJobRepository:
                     current_chunk_index=excluded.current_chunk_index,
                     total_chunks=excluded.total_chunks,
                     transcript_text=excluded.transcript_text,
+                    transcript_raw_text=excluded.transcript_raw_text,
+                    refine_error=excluded.refine_error,
                     transcript_path=excluded.transcript_path,
                     error_message=excluded.error_message,
                     created_at=excluded.created_at,

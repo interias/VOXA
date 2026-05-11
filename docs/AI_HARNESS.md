@@ -26,7 +26,7 @@ It is intentionally implementation-facing. Product intent lives in `SPECIFICATIO
 - Windows-first
 - local-only runtime
 - no cloud dependency
-- whisper.cpp remains the transcription backend for V1
+- faster-whisper/CTranslate2 is the default transcription backend; whisper.cpp remains a legacy fallback
 - input injection must work in user session context
 - the app must remain useful even if direct paste injection is unreliable
 

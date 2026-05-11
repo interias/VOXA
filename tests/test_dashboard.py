@@ -16,14 +16,10 @@ from app.db import (
 def test_dashboard_pages_render(tmp_path, monkeypatch):
     work_dir = tmp_path / "work"
     work_dir.mkdir()
-    (work_dir / "whisper-cli.exe").write_text("stub", encoding="utf-8")
-    (work_dir / "ggml-base.bin").write_text("stub", encoding="utf-8")
     (work_dir / "ffmpeg.exe").write_text("stub", encoding="utf-8")
 
     monkeypatch.setenv("DICTATE_WORKDIR", str(work_dir))
     monkeypatch.setenv("DICTATE_AUDIO_DEVICE", "Mic")
-    monkeypatch.setenv("DICTATE_WHISPER_EXE", str(work_dir / "whisper-cli.exe"))
-    monkeypatch.setenv("DICTATE_MODEL_FILE", str(work_dir / "ggml-base.bin"))
     monkeypatch.setenv("DICTATE_FFMPEG", str(work_dir / "ffmpeg.exe"))
 
     app = create_app(database_path=tmp_path / "voxa.sqlite3", device_probe=lambda _config: ["Mic"])
@@ -44,6 +40,12 @@ def test_dashboard_pages_render(tmp_path, monkeypatch):
     overview = client.get("/")
     assert '/static/favicon.ico' in overview.text
     assert '/static/voxa-icon-32.png' in overview.text
+    assert "Backend" in overview.text
+    assert "large-v3-turbo" in overview.text
+    assert "Legacy whisper.cpp" not in overview.text
+
+    settings = client.get("/settings")
+    assert "Legacy whisper.cpp" not in settings.text
 
     favicon = client.get("/static/favicon.ico")
     assert favicon.status_code == 200
@@ -55,14 +57,10 @@ def test_dashboard_pages_render(tmp_path, monkeypatch):
 def test_dashboard_transcription_detail_page_renders_sqlite_job(tmp_path, monkeypatch):
     work_dir = tmp_path / "work"
     work_dir.mkdir()
-    (work_dir / "whisper-cli.exe").write_text("stub", encoding="utf-8")
-    (work_dir / "ggml-base.bin").write_text("stub", encoding="utf-8")
     (work_dir / "ffmpeg.exe").write_text("stub", encoding="utf-8")
 
     monkeypatch.setenv("DICTATE_WORKDIR", str(work_dir))
     monkeypatch.setenv("DICTATE_AUDIO_DEVICE", "Mic")
-    monkeypatch.setenv("DICTATE_WHISPER_EXE", str(work_dir / "whisper-cli.exe"))
-    monkeypatch.setenv("DICTATE_MODEL_FILE", str(work_dir / "ggml-base.bin"))
     monkeypatch.setenv("DICTATE_FFMPEG", str(work_dir / "ffmpeg.exe"))
 
     db_path = tmp_path / "voxa.sqlite3"
@@ -84,6 +82,8 @@ def test_dashboard_transcription_detail_page_renders_sqlite_job(tmp_path, monkey
             current_chunk_index=3,
             total_chunks=3,
             transcript_text="Hallo Welt",
+            transcript_raw_text=None,
+            refine_error=None,
             transcript_path="C:/tmp/transcript.txt",
             error_message=None,
             created_at="2026-04-23T10:00:00Z",
@@ -124,14 +124,10 @@ def test_dashboard_transcription_detail_page_renders_sqlite_job(tmp_path, monkey
 def test_dashboard_transcription_detail_page_returns_404_for_missing_job(tmp_path, monkeypatch):
     work_dir = tmp_path / "work"
     work_dir.mkdir()
-    (work_dir / "whisper-cli.exe").write_text("stub", encoding="utf-8")
-    (work_dir / "ggml-base.bin").write_text("stub", encoding="utf-8")
     (work_dir / "ffmpeg.exe").write_text("stub", encoding="utf-8")
 
     monkeypatch.setenv("DICTATE_WORKDIR", str(work_dir))
     monkeypatch.setenv("DICTATE_AUDIO_DEVICE", "Mic")
-    monkeypatch.setenv("DICTATE_WHISPER_EXE", str(work_dir / "whisper-cli.exe"))
-    monkeypatch.setenv("DICTATE_MODEL_FILE", str(work_dir / "ggml-base.bin"))
     monkeypatch.setenv("DICTATE_FFMPEG", str(work_dir / "ffmpeg.exe"))
 
     app = create_app(database_path=tmp_path / "voxa.sqlite3", device_probe=lambda _config: ["Mic"])

@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 from app.db.database import initialize_database, open_database
 from app.db.models import SessionRecord
 from app.db.repository import SessionRepository
+import app.services.metrics_service as metrics_module
 from app.services.metrics_service import MetricsService
 
 
@@ -18,10 +19,19 @@ def _timestamp(dt: datetime) -> str:
     return dt.astimezone(timezone.utc).isoformat()
 
 
-def test_metrics_summary_aggregates_sessions(tmp_path):
+def test_metrics_summary_aggregates_sessions(tmp_path, monkeypatch):
     connection = _make_connection(tmp_path)
     repository = SessionRepository(connection)
-    now = datetime.now(timezone.utc)
+    now = datetime(2026, 5, 13, 12, 0, tzinfo=timezone.utc)
+
+    class FixedDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            if tz is None:
+                return now.replace(tzinfo=None)
+            return now.astimezone(tz)
+
+    monkeypatch.setattr(metrics_module, "datetime", FixedDatetime)
     today = now.replace(hour=10, minute=0, second=0, microsecond=0)
     week = today - timedelta(days=1)
     previous_week = today - timedelta(days=8)
@@ -104,4 +114,3 @@ def test_metrics_summary_aggregates_sessions(tmp_path):
     assert summary.success_rate == 0.6667
     assert summary.fallback_injection_rate == 0.3333
     assert summary.error_count == 1
-

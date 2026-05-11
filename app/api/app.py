@@ -30,6 +30,7 @@ from app.db import (
 )
 from app.diagnostics import DiagnosticsService
 from app.services import AgentService, TranscriptionJobService
+from app.services.transcript_refine_service import TranscriptRefineService
 from app.services.config_service import ConfigService
 from app.services.metrics_service import MetricsService
 from app.ui import register_dashboard_routes
@@ -81,15 +82,18 @@ def create_app(
         device_probe=device_probe or list_audio_devices,
     )
 
+    refine_service = TranscriptRefineService()
     agent_service = AgentService(
         config,
         session_repository=session_repository,
         event_repository=event_repository,
+        transcript_refine=refine_service if refine_service.enabled else None,
     )
     transcription_job_service = TranscriptionJobService(
         config,
         repository=transcription_job_repository,
         chunk_repository=transcription_job_chunk_repository,
+        transcript_refine=refine_service if refine_service.enabled else None,
     )
 
     hotkey_service = None

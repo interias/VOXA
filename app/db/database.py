@@ -94,7 +94,21 @@ def open_database(database_path: Path | str) -> sqlite3.Connection:
     return connection
 
 
+def _migrate_transcription_jobs(connection: sqlite3.Connection) -> None:
+    rows = connection.execute("PRAGMA table_info(transcription_jobs)").fetchall()
+    columns = {str(row[1]) for row in rows}
+    if "transcript_raw_text" not in columns:
+        connection.execute(
+            "ALTER TABLE transcription_jobs ADD COLUMN transcript_raw_text TEXT"
+        )
+    if "refine_error" not in columns:
+        connection.execute(
+            "ALTER TABLE transcription_jobs ADD COLUMN refine_error TEXT"
+        )
+
+
 def initialize_database(connection: sqlite3.Connection) -> None:
     for statement in SCHEMA_STATEMENTS:
         connection.execute(statement)
+    _migrate_transcription_jobs(connection)
     connection.commit()

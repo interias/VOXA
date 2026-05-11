@@ -16,6 +16,7 @@ from app.db import (
     TranscriptionJobRecord,
     TranscriptionJobRepository,
 )
+from app.services.transcript_refine_service import TranscriptRefineService
 
 
 DEFAULT_CHUNK_SECONDS = DEFAULT_MEDIA_CHUNK_SECONDS
@@ -37,6 +38,8 @@ class TranscriptionJobStatus:
     current_chunk_index: int | None
     total_chunks: int | None
     transcript_text: str | None
+    transcript_raw_text: str | None
+    refine_error: str | None
     transcript_path: str | None
     error_message: str | None
     created_at: str
@@ -64,6 +67,7 @@ class TranscriptionJobService:
         chunk_extractor=extract_audio_chunk,
         transcriber=transcribe_recording,
         session_id_factory=None,
+        transcript_refine: TranscriptRefineService | None = None,
     ) -> None:
         self.config = config
         self._repository = repository
@@ -81,6 +85,7 @@ class TranscriptionJobService:
         self._probe_duration = media_duration_probe
         self._extract_chunk = chunk_extractor
         self._transcribe = transcriber
+        self._transcript_refine = transcript_refine
         self._session_id_factory = session_id_factory or (lambda: uuid4().hex)
         self._queue: Queue[str | None] = Queue()
         self._worker: threading.Thread | None = None
@@ -193,6 +198,8 @@ class TranscriptionJobService:
             current_chunk_index=None,
             total_chunks=None,
             transcript_text=None,
+            transcript_raw_text=None,
+            refine_error=None,
             transcript_path=None,
             error_message=None,
             created_at=now,
@@ -366,7 +373,33 @@ class TranscriptionJobService:
                 self._persist(current)
                 self._broadcast("job.progress", current)
 
-            final_text = "\n".join(part for part in transcript_parts if part).strip()
+            raw_final = "\n".join(part for part in transcript_parts if part).strip()
+            transcript_raw_text = raw_final or None
+            refine_error = None
+            display_text = raw_final
+
+            if (
+                self._transcript_refine is not None
+                and self._transcript_refine.enabled
+                and raw_final
+            ):
+                bridge = self._repository.get(job_id) or running
+                refining_hint = TranscriptionJobRecord(
+                    **{
+                        **asdict(bridge),
+                        "transcript_raw_text": transcript_raw_text,
+                        "transcript_text": raw_final or None,
+                        "updated_at": self._now(),
+                    }
+                )
+                self._persist(refining_hint)
+                self._broadcast("job.refining", refining_hint)
+                refined, err = self._transcript_refine.refine(raw_final)
+                if refined is not None:
+                    display_text = refined
+                elif err:
+                    refine_error = err
+
             finished = TranscriptionJobRecord(
                 **{
                     **asdict(self._repository.get(job_id) or running),
@@ -376,7 +409,9 @@ class TranscriptionJobService:
                     "progress_percent": 100.0,
                     "current_chunk_index": total_chunks,
                     "total_chunks": total_chunks,
-                    "transcript_text": final_text or None,
+                    "transcript_text": display_text or None,
+                    "transcript_raw_text": transcript_raw_text,
+                    "refine_error": refine_error,
                     "transcript_path": str(transcript_path),
                     "error_message": None,
                     "updated_at": self._now(),
@@ -384,17 +419,20 @@ class TranscriptionJobService:
                 }
             )
             transcript_path.parent.mkdir(parents=True, exist_ok=True)
-            transcript_path.write_text(final_text, encoding="utf-8")
+            transcript_path.write_text(display_text, encoding="utf-8")
             self._persist(finished)
             self._broadcast("job.completed", finished)
             self._cleanup_job_dir(job_dir, preserve_transcript=True)
         except Exception as exc:
+            partial = "\n".join(part for part in transcript_parts if part).strip() or None
             failed = TranscriptionJobRecord(
                 **{
                     **asdict(self._repository.get(job_id) or running),
                     "status": "failed",
                     "error_message": str(exc),
-                    "transcript_text": "\n".join(part for part in transcript_parts if part).strip() or None,
+                    "transcript_text": partial,
+                    "transcript_raw_text": partial,
+                    "refine_error": None,
                     "transcript_path": str(transcript_path),
                     "updated_at": self._now(),
                     "finished_at": self._now(),
@@ -421,11 +459,14 @@ class TranscriptionJobService:
             self._cleanup_job_dir(job_dir, preserve_transcript=True)
             return
         now = self._now()
+        partial = "\n".join(part for part in transcript_parts if part).strip() or None
         cancelled = TranscriptionJobRecord(
             **{
                 **asdict(record),
                 "status": "cancelled",
-                "transcript_text": "\n".join(part for part in transcript_parts if part).strip() or None,
+                "transcript_text": partial,
+                "transcript_raw_text": partial,
+                "refine_error": None,
                 "transcript_path": str(transcript_path),
                 "updated_at": now,
                 "finished_at": record.finished_at or now,

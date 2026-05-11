@@ -5,6 +5,7 @@ import time
 import wave
 from collections.abc import Callable
 from dataclasses import dataclass
+import os
 from pathlib import Path
 from threading import RLock
 from typing import Protocol
@@ -48,6 +49,8 @@ class TranscriptionBackend(Protocol):
 _last_transcription_stats: TranscriptionStats | None = None
 _faster_whisper_model_cache: dict[tuple[str, str, str], object] = {}
 _faster_whisper_model_lock = RLock()
+_cuda_dll_directories_prepared = False
+_cuda_dll_directory_handles: list[object] = []
 
 
 def clean_whisper_output(output_lines: list[str]) -> str:
@@ -79,6 +82,53 @@ def faster_whisper_available() -> bool:
     except Exception:
         return False
     return True
+
+
+def prepare_cuda_dll_directories() -> None:
+    """Expose NVIDIA pip-package DLLs to CTranslate2 on Windows."""
+    global _cuda_dll_directories_prepared
+    if _cuda_dll_directories_prepared or os.name != "nt":
+        return
+    _cuda_dll_directories_prepared = True
+
+    try:
+        import ctypes
+        import nvidia
+    except Exception:
+        return
+
+    base_dir = Path(nvidia.__file__).resolve().parent
+    dll_dirs = [
+        base_dir / "cuda_runtime" / "bin",
+        base_dir / "cublas" / "bin",
+        base_dir / "cudnn" / "bin",
+        base_dir / "cuda_nvrtc" / "bin",
+    ]
+    existing_dirs = [path for path in dll_dirs if path.exists()]
+    if not existing_dirs:
+        return
+
+    # Delay-loaded CUDA DLLs in CTranslate2 need the Win32 default search path
+    # to include directories registered with AddDllDirectory.
+    try:
+        ctypes.windll.kernel32.SetDefaultDllDirectories(0x00001000 | 0x00000400)
+    except Exception:
+        pass
+
+    for path in existing_dirs:
+        try:
+            _cuda_dll_directory_handles.append(os.add_dll_directory(str(path)))
+        except Exception:
+            try:
+                handle = ctypes.windll.kernel32.AddDllDirectory(str(path))
+            except Exception:
+                handle = None
+            if handle:
+                _cuda_dll_directory_handles.append(handle)
+
+    os.environ["PATH"] = os.pathsep.join(
+        [str(path) for path in existing_dirs] + [os.environ.get("PATH", "")]
+    )
 
 
 def resolve_faster_whisper_device(config: DictationConfig) -> str:
@@ -350,6 +400,7 @@ class FasterWhisperBackend:
         if self._model_factory is not None and self._batched_pipeline_factory is not None:
             return self._model_factory, self._batched_pipeline_factory
 
+        prepare_cuda_dll_directories()
         try:
             from faster_whisper import BatchedInferencePipeline, WhisperModel
         except ImportError as exc:

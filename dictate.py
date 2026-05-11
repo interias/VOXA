@@ -31,6 +31,7 @@ from app.core import (
     type_text_unicode,
 )
 from app.services import AgentService
+from app.services.transcript_refine_service import TranscriptRefineService
 WM_HOTKEY = 0x0312
 MB_OK = 0x00000000
 
@@ -88,6 +89,7 @@ class DictationHotkeyService:
         sound_player=None,
         target_window_getter=None,
     ) -> None:
+        refine_service = TranscriptRefineService()
         self._agent = AgentService(
             config,
             paste_after_transcription=paste_after_transcription,
@@ -100,6 +102,7 @@ class DictationHotkeyService:
             clipboard_setter=set_clipboard_text,
             target_window_getter=target_window_getter or get_foreground_window_handle,
             time_sleep=time.sleep,
+            transcript_refine=refine_service if refine_service.enabled else None,
         )
 
     def handle_toggle(self) -> str:
@@ -157,7 +160,7 @@ def run_hotkey_loop(
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Lokale Dictation mit ffmpeg und whisper.cpp"
+        description="Lokale Dictation mit ffmpeg und faster-whisper"
     )
     parser.add_argument(
         "action", choices=["start", "stop", "transcribe", "list-devices", "hotkey", "reset"]

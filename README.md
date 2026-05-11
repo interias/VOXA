@@ -5,7 +5,7 @@ VOXA ist eine lokale Windows-Diktier-App fuer die User-Session.
 Der aktuelle Stand kombiniert:
 
 - `ffmpeg` fuer die Audioaufnahme
-- `whisper.cpp` fuer die lokale Offline-Transkription
+- `faster-whisper`/CTranslate2 fuer die lokale Offline-Transkription
 - einen lokalen Agenten mit globalem Hotkey
 - eine lokale FastAPI-API
 - ein lokales Dashboard fuer Status, Sessions, Metriken, Diagnostik und MP4-Transkriptionen
@@ -49,15 +49,10 @@ VOXA fuehrt keine Cloud-Aufrufe ein. Aufnahme, Transkription, Zwischenablage, Ei
 - Windows
 - Python 3.11 oder neuer
 - `ffmpeg.exe`
-- `whisper-cli.exe`
-- ein lokales Whisper-Modell
+- `faster-whisper` mit CTranslate2
+- optional CUDA Runtime/cuBLAS/cuDNN fuer GPU-Betrieb
 
-Im aktuellen Setup werden standardmaessig diese Pfade erwartet:
-
-- Whisper Binary:
-  `C:\Users\sboerzel\git\whisper.cpp\build\bin\Release\whisper-cli.exe`
-- Whisper Modell:
-  `C:\Users\sboerzel\git\whisper.cpp\models\ggml-base.bin`
+`whisper.cpp`/GGML bleibt als Legacy-Fallback verfuegbar, wird aber fuer die Standardkonfiguration nicht benoetigt.
 
 ## Konfiguration
 
@@ -71,14 +66,11 @@ Relevante Schluessel:
 
 - `DICTATE_AUDIO_DEVICE`
 - `DICTATE_FFMPEG`
-- `DICTATE_WHISPER_EXE`
-- `DICTATE_MODEL_FILE`
 - `DICTATE_LANGUAGE`
-- `DICTATE_TRANSCRIPTION_BACKEND` (`whisper_cpp_cli`, optional `faster_whisper`)
+- `DICTATE_TRANSCRIPTION_BACKEND` (`faster_whisper`, Legacy-Fallback `whisper_cpp_cli`)
 - `DICTATE_TRANSCRIPTION_PROFILE` (`balanced`, `fast`, `quality`)
 - `DICTATE_WHISPER_THREADS`
 - `DICTATE_WHISPER_PROMPT`
-- `DICTATE_WHISPER_VAD_MODEL_FILE`
 - `DICTATE_MEDIA_VAD_ENABLED`
 - `DICTATE_MEDIA_CHUNK_SECONDS`
 - `DICTATE_MEDIA_CHUNK_OVERLAP_SECONDS`
@@ -92,6 +84,12 @@ Relevante Schluessel:
 - `VOXA_HOST`
 - `VOXA_PORT`
 - `VOXA_ENABLE_HOTKEY`
+
+Legacy-Schluessel nur fuer `DICTATE_TRANSCRIPTION_BACKEND=whisper_cpp_cli`:
+
+- `DICTATE_WHISPER_EXE`
+- `DICTATE_MODEL_FILE`
+- `DICTATE_WHISPER_VAD_MODEL_FILE`
 
 Prioritaet:
 
@@ -212,9 +210,9 @@ Wichtige Details:
 
 - Das Feature ist fuer lange Dateien ausgelegt, auch mehrere Stunden.
 - Standardmaessig werden Medien in kuerzere Chunks verarbeitet, damit Zwischenresultate schneller sichtbar sind.
-- Wenn `DICTATE_WHISPER_VAD_MODEL_FILE` auf ein vorhandenes Silero-VAD-Modell zeigt und `DICTATE_MEDIA_VAD_ENABLED=1` gesetzt ist, nutzt `whisper.cpp` VAD fuer Medienjobs.
-- Wenn `faster-whisper` lokal installiert ist und als Backend gewaehlt wird, nutzt VOXA fuer Medienjobs ein warm gecachtes CTranslate2-Modell und die batched Pipeline.
-- `DICTATE_FASTER_WHISPER_MODEL` ist bewusst getrennt von `DICTATE_MODEL_FILE`, weil CTranslate2-Modelle keine `ggml-*.bin`-Dateien sind.
+- Standardmaessig nutzt VOXA fuer Medienjobs ein warm gecachtes CTranslate2-Modell und die batched Pipeline von `faster-whisper`.
+- `DICTATE_FASTER_WHISPER_MODEL` ist bewusst getrennt vom Legacy-`DICTATE_MODEL_FILE`, weil CTranslate2-Modelle keine `ggml-*.bin`-Dateien sind.
+- Wenn der Legacy-Backend `whisper_cpp_cli` aktiv ist und `DICTATE_WHISPER_VAD_MODEL_FILE` auf ein vorhandenes Silero-VAD-Modell zeigt, nutzt `whisper.cpp` VAD fuer Medienjobs.
 - Der Fortschritt basiert auf der bereits verarbeiteten Mediendauer.
 - Der finale Text wird als Job-Datensatz und als `transcript.txt` im Job-Ordner gespeichert.
 - Der Dashboard-Stream nutzt Server-Sent Events, damit der Fortschritt ohne manuelles Neuladen aktualisiert wird.
@@ -281,7 +279,7 @@ Der aktuelle Stand ist eine lokale Windows-App mit gemeinsam verdrahteter Runtim
 
 - globalen Hotkey in der User-Session
 - lokale Audioaufnahme
-- Offline-Transkription ueber `whisper.cpp`
+- Offline-Transkription ueber `faster-whisper`/CTranslate2
 - lokales Einfuegen ueber Clipboard und Paste
 - lokale API
 - lokales Dashboard

@@ -12,15 +12,12 @@ from app.services import TranscriptionJobStatus
 def test_api_exposes_health_status_and_sessions(tmp_path, monkeypatch):
     config_dir = tmp_path / "work"
     config_dir.mkdir()
-    (config_dir / "whisper-cli.exe").write_text("stub", encoding="utf-8")
-    (config_dir / "ggml-base.bin").write_text("stub", encoding="utf-8")
     (config_dir / "ffmpeg.exe").write_text("stub", encoding="utf-8")
 
     monkeypatch.setenv("DICTATE_WORKDIR", str(config_dir))
     monkeypatch.setenv("DICTATE_AUDIO_DEVICE", "Mic")
-    monkeypatch.setenv("DICTATE_WHISPER_EXE", str(config_dir / "whisper-cli.exe"))
-    monkeypatch.setenv("DICTATE_MODEL_FILE", str(config_dir / "ggml-base.bin"))
     monkeypatch.setenv("DICTATE_FFMPEG", str(config_dir / "ffmpeg.exe"))
+    monkeypatch.setenv("VOXA_REFINE_ENABLED", "0")
 
     db_path = tmp_path / "voxa.sqlite3"
     connection = open_database(db_path)
@@ -74,14 +71,10 @@ def test_api_exposes_health_status_and_sessions(tmp_path, monkeypatch):
 def test_api_put_config_persists_override(tmp_path, monkeypatch):
     config_dir = tmp_path / "work"
     config_dir.mkdir()
-    (config_dir / "whisper-cli.exe").write_text("stub", encoding="utf-8")
-    (config_dir / "ggml-base.bin").write_text("stub", encoding="utf-8")
     (config_dir / "ffmpeg.exe").write_text("stub", encoding="utf-8")
 
     monkeypatch.setenv("DICTATE_WORKDIR", str(config_dir))
     monkeypatch.setenv("DICTATE_AUDIO_DEVICE", "Mic")
-    monkeypatch.setenv("DICTATE_WHISPER_EXE", str(config_dir / "whisper-cli.exe"))
-    monkeypatch.setenv("DICTATE_MODEL_FILE", str(config_dir / "ggml-base.bin"))
     monkeypatch.setenv("DICTATE_FFMPEG", str(config_dir / "ffmpeg.exe"))
 
     app = create_app(database_path=tmp_path / "voxa.sqlite3", device_probe=lambda _config: ["Mic"])
@@ -125,15 +118,12 @@ def test_api_put_config_persists_override(tmp_path, monkeypatch):
 def test_api_recording_flow_persists_session_and_events(tmp_path, monkeypatch):
     config_dir = tmp_path / "work"
     config_dir.mkdir()
-    (config_dir / "whisper-cli.exe").write_text("stub", encoding="utf-8")
-    (config_dir / "ggml-base.bin").write_text("stub", encoding="utf-8")
     (config_dir / "ffmpeg.exe").write_text("stub", encoding="utf-8")
 
     monkeypatch.setenv("DICTATE_WORKDIR", str(config_dir))
     monkeypatch.setenv("DICTATE_AUDIO_DEVICE", "Mic")
-    monkeypatch.setenv("DICTATE_WHISPER_EXE", str(config_dir / "whisper-cli.exe"))
-    monkeypatch.setenv("DICTATE_MODEL_FILE", str(config_dir / "ggml-base.bin"))
     monkeypatch.setenv("DICTATE_FFMPEG", str(config_dir / "ffmpeg.exe"))
+    monkeypatch.setenv("VOXA_REFINE_ENABLED", "0")
 
     db_path = tmp_path / "voxa.sqlite3"
     app = create_app(database_path=db_path, device_probe=lambda _config: ["Mic"], enable_hotkey=False)
@@ -162,6 +152,7 @@ def test_api_recording_flow_persists_session_and_events(tmp_path, monkeypatch):
     assert metrics.status_code == 200
     assert sessions.json()[0]["id"] == "session-api"
     assert sessions.json()[0]["status"] == "completed"
+    assert sessions.json()[0]["model_name"] == "large-v3-turbo"
     assert sessions.json()[0]["text"] == "Hallo Dashboard"
     assert metrics.json()["total_sessions"] == 1
 
@@ -184,14 +175,10 @@ def test_api_recording_flow_persists_session_and_events(tmp_path, monkeypatch):
 def test_api_transcription_upload_creates_job_and_lists_it(tmp_path, monkeypatch):
     work_dir = tmp_path / "work"
     work_dir.mkdir()
-    (work_dir / "whisper-cli.exe").write_text("stub", encoding="utf-8")
-    (work_dir / "ggml-base.bin").write_text("stub", encoding="utf-8")
     (work_dir / "ffmpeg.exe").write_text("stub", encoding="utf-8")
 
     monkeypatch.setenv("DICTATE_WORKDIR", str(work_dir))
     monkeypatch.setenv("DICTATE_AUDIO_DEVICE", "Mic")
-    monkeypatch.setenv("DICTATE_WHISPER_EXE", str(work_dir / "whisper-cli.exe"))
-    monkeypatch.setenv("DICTATE_MODEL_FILE", str(work_dir / "ggml-base.bin"))
     monkeypatch.setenv("DICTATE_FFMPEG", str(work_dir / "ffmpeg.exe"))
 
     app = create_app(database_path=tmp_path / "voxa.sqlite3", device_probe=lambda _config: ["Mic"])
@@ -213,6 +200,8 @@ def test_api_transcription_upload_creates_job_and_lists_it(tmp_path, monkeypatch
             current_chunk_index=None,
             total_chunks=None,
             transcript_text=None,
+            transcript_raw_text=None,
+            refine_error=None,
             transcript_path=None,
             error_message=None,
             created_at="2026-04-23T00:00:00Z",
@@ -250,6 +239,8 @@ def test_api_transcription_upload_creates_job_and_lists_it(tmp_path, monkeypatch
             current_chunk_index=None,
             total_chunks=None,
             transcript_text=None,
+            transcript_raw_text=None,
+            refine_error=None,
             transcript_path=None,
             error_message=None,
             created_at="2026-04-23T00:00:00Z",
@@ -273,14 +264,10 @@ def test_api_transcription_upload_creates_job_and_lists_it(tmp_path, monkeypatch
 def test_api_transcription_event_stream_emits_updates(tmp_path, monkeypatch):
     work_dir = tmp_path / "work"
     work_dir.mkdir()
-    (work_dir / "whisper-cli.exe").write_text("stub", encoding="utf-8")
-    (work_dir / "ggml-base.bin").write_text("stub", encoding="utf-8")
     (work_dir / "ffmpeg.exe").write_text("stub", encoding="utf-8")
 
     monkeypatch.setenv("DICTATE_WORKDIR", str(work_dir))
     monkeypatch.setenv("DICTATE_AUDIO_DEVICE", "Mic")
-    monkeypatch.setenv("DICTATE_WHISPER_EXE", str(work_dir / "whisper-cli.exe"))
-    monkeypatch.setenv("DICTATE_MODEL_FILE", str(work_dir / "ggml-base.bin"))
     monkeypatch.setenv("DICTATE_FFMPEG", str(work_dir / "ffmpeg.exe"))
 
     app = create_app(database_path=tmp_path / "voxa.sqlite3", device_probe=lambda _config: ["Mic"])

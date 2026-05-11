@@ -49,6 +49,8 @@ class TranscriptionJobRecord:
     current_chunk_index: int | None
     total_chunks: int | None
     transcript_text: str | None
+    transcript_raw_text: str | None
+    refine_error: str | None
     transcript_path: str | None
     error_message: str | None
     created_at: str

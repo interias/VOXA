@@ -20,6 +20,7 @@ from app.core import (
     type_text_unicode,
 )
 from app.db import EventRecord, EventRepository, SessionRecord, SessionRepository
+from app.services.transcript_refine_service import TranscriptRefineService
 
 
 AgentState = Literal["idle", "recording", "stopping", "transcribing", "injecting", "error"]
@@ -56,6 +57,7 @@ class AgentService:
         session_repository: SessionRepository | None = None,
         event_repository: EventRepository | None = None,
         event_sink: EventSink | None = None,
+        transcript_refine: TranscriptRefineService | None = None,
     ) -> None:
         self.config = config
         self.paste_after_transcription = paste_after_transcription
@@ -72,6 +74,7 @@ class AgentService:
         self._session_repository = session_repository
         self._event_repository = event_repository
         self._event_sink = event_sink
+        self._transcript_refine = transcript_refine
         self._process = None
         self._target_hwnd: int | None = None
         self._state: AgentState = "idle"
@@ -109,6 +112,47 @@ class AgentService:
         words = [word for word in text.split() if word]
         return len(text), len(words)
 
+    def _model_name(self) -> str:
+        if self.config.transcription_backend == "faster_whisper":
+            return self.config.faster_whisper_model
+        return self.config.model_file.name
+
+    def _refine_transcript(self, raw_text: str) -> str:
+        if (
+            self._transcript_refine is None
+            or not self._transcript_refine.enabled
+            or not raw_text.strip()
+        ):
+            return raw_text
+
+        refined, error = self._transcript_refine.refine(raw_text)
+        if refined is not None:
+            try:
+                self.config.transcript_file.write_text(refined, encoding="utf-8")
+            except OSError as exc:
+                self._emit(
+                    "transcription.refine_file_failed",
+                    severity="warning",
+                    payload={"session_id": self._session_id, "error": str(exc)},
+                )
+            self._emit(
+                "transcription.refined",
+                payload={
+                    "session_id": self._session_id,
+                    "raw_text_length": len(raw_text),
+                    "text_length": len(refined),
+                },
+            )
+            return refined
+
+        if error:
+            self._emit(
+                "transcription.refine_failed",
+                severity="warning",
+                payload={"session_id": self._session_id, "error": error},
+            )
+        return raw_text
+
     def _persist_session(self, *, status: str | None = None) -> None:
         if self._session_repository is None or self._session_id is None or self._session_started_at is None:
             return
@@ -126,7 +170,7 @@ class AgentService:
             end_to_end_duration_ms=self._duration_ms(self._session_started_at, session_stop),
             input_device=self.config.audio_device,
             language=self.config.language,
-            model_name=self.config.model_file.name,
+            model_name=self._model_name(),
             injection_mode=self._session_injection_mode,
             target_app=None,
             target_window_title=None,
@@ -261,11 +305,14 @@ class AgentService:
             self._set_state("transcribing")
             transcription_started_at = self._now_dt()
             self._start_transcription_progress()
-            text = self._transcribe(
+            raw_text = self._transcribe(
                 self.config,
-                update_clipboard=self.paste_after_transcription,
+                update_clipboard=False,
                 clipboard_setter=self._clipboard_setter,
             )
+            text = self._refine_transcript(raw_text)
+            if self.paste_after_transcription and text:
+                self._clipboard_setter(text)
             self._stop_transcription_progress()
             self._session_transcribed_at = self._now_dt()
             self._session_text = text

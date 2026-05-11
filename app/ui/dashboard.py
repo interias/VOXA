@@ -151,7 +151,9 @@ def _build_overview_body(app: FastAPI) -> str:
         <h3>Aktuelle Konfiguration</h3>
         {_kv("Mikrofon", config.audio_device)}
         {_kv("Sprache", config.language)}
-        {_kv("Whisper", config.whisper_exe)}
+        {_kv("Backend", config.transcription_backend)}
+        {_kv("Transkriptionsmodell", _active_transcription_model(config))}
+        {_kv("Device", _active_transcription_device(config))}
         {_kv("ffmpeg", config.ffmpeg_exe)}
       </article>
       <article class="panel">
@@ -246,13 +248,31 @@ def _build_settings_body(app: FastAPI) -> str:
       <div class="settings-grid">
         {_kv("Mikrofon", config.audio_device)}
         {_kv("Sprache", config.language)}
-        {_kv("Whisper", config.whisper_exe)}
-        {_kv("Modell", config.model_file)}
+        {_kv("Backend", config.transcription_backend)}
+        {_kv("Transkriptionsmodell", _active_transcription_model(config))}
+        {_kv("Device", _active_transcription_device(config))}
+        {_legacy_whisper_rows(config)}
         {_kv("ffmpeg", config.ffmpeg_exe)}
         {_kv("Arbeitsordner", config.work_dir)}
       </div>
       <p class="hint">Konfiguration wird über die lokale API gepflegt und hier nur angezeigt.</p>
     </section>
+    """
+
+
+def _transcription_raw_panel(job: Any) -> str:
+    raw = str(getattr(job, "transcript_raw_text", None) or "")
+    final = str(job.transcript_text or "")
+    if not raw.strip() or raw.strip() == final.strip():
+        return ""
+    return f"""
+      <article class="panel">
+        <div class="panel-header">
+          <h3>Roh-Transkript (vor Refine)</h3>
+          <span class="panel-meta">{len(raw)} Zeichen</span>
+        </div>
+        <pre class="job-output detail-output">{escape(raw)}</pre>
+      </article>
     """
 
 
@@ -506,6 +526,7 @@ def _build_transcription_detail_body(app: FastAPI, job: Any, chunks: list[Any]) 
         {_kv("Sprache", job.language or "-")}
         {_kv("Gesamtdauer", _ms(job.total_duration_ms))}
         {_kv("Fortschritt", f"{(job.progress_percent or 0):.2f}%")}
+        {_kv("Refine-Fehler", getattr(job, "refine_error", None) or "-")}
       </div>
     </section>
     <section class="panel-grid transcription-detail-grid">
@@ -516,6 +537,7 @@ def _build_transcription_detail_body(app: FastAPI, job: Any, chunks: list[Any]) 
         </div>
         <pre class="job-output detail-output">{escape(transcript or "Noch kein Text gespeichert.")}</pre>
       </article>
+      {_transcription_raw_panel(job)}
       <article class="panel">
         <div class="panel-header">
           <h3>Chunk-Übersicht</h3>
@@ -559,6 +581,34 @@ def _stat_card(label: str, value: str) -> str:
 
 def _metric_panel(label: str, value: Any) -> str:
     return f'<article class="metric-card"><span>{escape(label)}</span><strong>{escape(str(value))}</strong></article>'
+
+
+def _active_transcription_model(config: Any) -> str:
+    if config.transcription_backend == "faster_whisper":
+        return str(config.faster_whisper_model)
+    return str(config.model_file)
+
+
+def _active_transcription_device(config: Any) -> str:
+    if config.transcription_backend == "faster_whisper":
+        return f"{config.faster_whisper_device}/{config.faster_whisper_compute_type}"
+    return "whisper.cpp CLI"
+
+
+def _legacy_whisper_rows(config: Any) -> str:
+    overrides = getattr(config, "overrides", {}) or {}
+    if not (
+        config.transcription_backend == "whisper_cpp_cli"
+        or "whisper_exe" in overrides
+        or "model_file" in overrides
+    ):
+        return ""
+    return (
+        '<div class="kv legacy-kv"><span>Legacy whisper.cpp</span>'
+        f"<strong>{escape(str(config.whisper_exe))}</strong></div>"
+        '<div class="kv legacy-kv"><span>Legacy GGML</span>'
+        f"<strong>{escape(str(config.model_file))}</strong></div>"
+    )
 
 
 def _kv(label: str, value: str) -> str:

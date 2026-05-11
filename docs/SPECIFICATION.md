@@ -2,7 +2,7 @@
 
 ## Product Summary
 
-`VOXA` is a local, privacy-first voice input application for Windows. It captures speech, transcribes it offline with whisper.cpp, and inserts text into local applications through a persistent user-session agent.
+`VOXA` is a local, privacy-first voice input application for Windows. It captures speech, transcribes it offline with faster-whisper/CTranslate2, and inserts text into local applications through a persistent user-session agent.
 
 ## Problem Statement
 
@@ -92,8 +92,8 @@ The system shall:
 
 The system shall:
 
-- call whisper.cpp locally
-- support a configurable model path
+- call faster-whisper/CTranslate2 locally
+- support a configurable transcription model
 - support a configurable transcription language
 - persist the normalized transcript
 
