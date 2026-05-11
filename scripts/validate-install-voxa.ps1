@@ -6,7 +6,7 @@
   Parses scripts/install-voxa.ps1 with PowerShell's parser, optionally runs
   PSScriptAnalyzer when it is installed, then executes the installer in -DryRun
   mode in a fresh PowerShell process. The script exits non-zero on validation
-  errors so it can be used locally or from CI.
+  errors so it can be used locally or optional automation.
 
 .PARAMETER InstallerPath
   Path to the installer script to validate. Defaults to install-voxa.ps1 next to

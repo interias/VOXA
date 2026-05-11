@@ -74,21 +74,20 @@ Aus dem Repository-Root in PowerShell:
 .\scripts\install-voxa.ps1 -DryRun
 
 # Normale Einrichtung: .venv anlegen (falls fehlend), pip-Upgrade, requirements.txt,
-# .env aus .env.example (nur wenn .env fehlt), ffmpeg auf dem PATH pruefen
+# .env aus .env.example (nur wenn .env fehlt), ffmpeg installieren/pruefen,
+# DICTATE_FFMPEG in .env setzen und pruefen
 .\scripts\install-voxa.ps1
 ```
 
-Das Skript legt `.venv` im Projektordner an und installiert Abhaengigkeiten aus `requirements.txt`. Standardmaessig laeuft pip **leise** (`-q`); bei Bedarf volle pip-Ausgabe mit `-VerbosePip`. Eine bestehende `.env` wird **nicht** ueberschrieben; fehlt sie, wird sie aus `.env.example` kopiert.
+Das Skript legt `.venv` im Projektordner an und installiert Abhaengigkeiten aus `requirements.txt`. Standardmaessig laeuft pip **leise** (`-q`); bei Bedarf volle pip-Ausgabe mit `-VerbosePip`. Eine bestehende `.env` wird **nicht** ueberschrieben; fehlt sie, wird sie aus `.env.example` kopiert. `DICTATE_FFMPEG` bleibt in `.env.example` bewusst leer; das Installationsskript setzt in der echten `.env` den erkannten oder per `winget` installierten `ffmpeg.exe`-Pfad, falls der Wert fehlt, leer oder ungueltig ist.
 
 Weitere Parameter:
 
 - **`-DryRun`**: Nur Pruefungen und geplante Schritte, keine venv-/pip-/Datei-Aenderungen (ffmpeg- und Python-Checks laufen trotzdem).
-- **`-InstallFfmpeg`**: Wenn `ffmpeg` nicht auf dem PATH liegt, versucht das Skript ein stilles `winget install` fuer das Paket **Gyan.FFmpeg** (setzt `winget` voraus). Mit `-DryRun` wird nur der geplante Befehl angezeigt.
 - **`-ForceRecreateVenv`**: Vorhandene `.venv` loeschen und neu anlegen (destruktiv; wird bei `-DryRun` ignoriert).
+- **`-InstallFfmpeg`**: Kompatibilitaetsparameter; nicht mehr noetig, weil fehlendes `ffmpeg` bei der normalen Installation automatisch per `winget` installiert wird.
 
-Vor dem Teilen oder Ausfuehren auf anderen Rechnern sollte `.\scripts\validate-install-voxa.ps1` laufen. Die Routine bricht bei PowerShell-Parserfehlern ab, nutzt optional `PSScriptAnalyzer` falls lokal installiert, und startet danach das Installationsskript mit `-DryRun` in einem frischen PowerShell-Prozess.
-
-Ohne `ffmpeg` auf dem PATH: manuell installieren, `winget` nutzen (siehe oben), oder `DICTATE_FFMPEG` in der `.env` auf eine konkrete `ffmpeg.exe` setzen.
+Vor dem Teilen oder Ausfuehren auf anderen Rechnern sollte `.\scripts\validate-install-voxa.ps1` laufen. Die Routine bricht bei PowerShell-Parserfehlern ab, nutzt optional `PSScriptAnalyzer` falls lokal installiert, und startet danach das Installationsskript mit `-DryRun` in einem frischen PowerShell-Prozess. Dieser Dry-Run zeigt auch, ob `ffmpeg` gefunden wurde oder per `winget` installiert wuerde und ob `DICTATE_FFMPEG` in `.env` gesetzt oder ersetzt wuerde.
 
 Nach erfolgreichem Lauf empfiehlt sich die Nutzung der virtuellen Umgebung:
 
