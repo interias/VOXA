@@ -26,7 +26,7 @@ from fastapi import (
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
-from . import __version__
+from . import __version__, web
 from .besprechung import TERMINAL_STATUS, BesprechungError, BesprechungPipeline
 from .config import EngineConfig
 from .db import (
@@ -278,4 +278,5 @@ def create_app(
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
 
+    web.install(app)
     return app

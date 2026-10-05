@@ -1,0 +1,423 @@
+from __future__ import annotations
+
+import io
+import math
+import re
+import wave
+
+from fastapi.testclient import TestClient
+
+from voxa_engine.app import create_app
+from voxa_engine.config import EngineConfig
+from voxa_engine.huellkurve import berechne_huellkurve
+from voxa_engine.transcriber import FakeTranscriber, Segment
+from voxa_engine.web.export import datum_text, lokale_zeit
+
+
+def tone_wav(seconds: float, rate: int = 8000, amplitude: int = 16384, *, width: int = 2, channels: int = 1) -> bytes:
+    """Synthetic PCM WAV with a constant-level sine."""
+    full = 1 << (8 * width - 1)
+    frames = bytearray()
+    for i in range(int(seconds * rate)):
+        value = int(amplitude / 32768 * (full - 1) * math.sin(2 * math.pi * 200 * i / rate))
+        if width == 1:
+            sample = bytes([value + 128])
+        else:
+            sample = value.to_bytes(width, "little", signed=True)
+        frames += sample * channels
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as wav_file:
+        wav_file.setnchannels(channels)
+        wav_file.setsampwidth(width)
+        wav_file.setframerate(rate)
+        wav_file.writeframes(bytes(frames))
+    return buffer.getvalue()
+
+
+# Eigene Spur: 2 s from 0 s; Gegenüber-Spur: 1 s from 3 s -> Dauer 4 s.
+EIGENE = tone_wav(2.0)
+GEGENUEBER = tone_wav(1.0)
+
+SEGMENTS = {
+    "eigene-00000.wav": (Segment(0.2, 1.5, "Hallo zusammen."), Segment(65.0, 66.0, "Gut, danke.")),
+    "gegenueber-00000.wav": (Segment(0.5, 0.9, "Hallo, wie geht es?"),),
+    "gemischt-00000.wav": (Segment(1.0, 2.0, "Erster Satz."), Segment(3.0, 4.0, "Zweiter Satz.")),
+    "eigene-00000.mp3": (Segment(0.0, 1.0, "Ohne Hüllkurve."),),
+}
+
+
+def make_client(tmp_path, transcriber=None):
+    config = EngineConfig(database_path=tmp_path / "data" / "engine.sqlite3", vocabulary=("Kubernetes", "VOXA"))
+    app = create_app(config, transcriber or FakeTranscriber(segments_for=SEGMENTS.__getitem__))
+    return TestClient(app), app
+
+
+def upload(client, besprechung_id, spur, nummer, start_seconds, audio, filename=None):
+    return client.put(
+        f"/api/besprechungen/{besprechung_id}/spuren/{spur}/abschnitte/{nummer}",
+        data={"start_seconds": str(start_seconds)},
+        files={"file": (filename or f"{spur}.wav", audio, "audio/wav")},
+    )
+
+
+def fertige_besprechung(client, app, titel="Abstimmung Release") -> dict:
+    besprechung = client.post("/api/besprechungen", json={"titel": titel}).json()
+    assert upload(client, besprechung["id"], "eigene", 0, 0.0, EIGENE).status_code == 202
+    assert upload(client, besprechung["id"], "gegenueber", 0, 3.0, GEGENUEBER).status_code == 202
+    client.post(f"/api/besprechungen/{besprechung['id']}/beenden")
+    app.state.besprechungen.wait_idle()
+    return client.get(f"/api/besprechungen/{besprechung['id']}").json()
+
+
+def gemischte_besprechung(client, app) -> dict:
+    besprechung = client.post("/api/besprechungen", json={"titel": "Interview", "spuren": ["gemischt"]}).json()
+    assert upload(client, besprechung["id"], "gemischt", 0, 0.0, EIGENE).status_code == 202
+    client.post(f"/api/besprechungen/{besprechung['id']}/beenden")
+    app.state.besprechungen.wait_idle()
+    return client.get(f"/api/besprechungen/{besprechung['id']}").json()
+
+
+# -- Hüllkurve and Dauer -------------------------------------------------------
+
+
+def test_huellkurve_of_synthetic_wavs():
+    huellkurve = berechne_huellkurve(tone_wav(1.2, amplitude=16384))
+    assert huellkurve.schritt == 0.5
+    assert huellkurve.dauer == 1.2
+    assert len(huellkurve.werte) == 3
+    assert all(abs(value - 0.5) < 0.01 for value in huellkurve.werte)
+
+    # 8, 24 and 32 bit, stereo: same level.
+    for width, channels in ((1, 1), (3, 2), (4, 1)):
+        other = berechne_huellkurve(tone_wav(1.0, amplitude=16384, width=width, channels=channels))
+        assert other.dauer == 1.0
+        assert all(abs(value - 0.5) < 0.02 for value in other.werte), (width, channels, other.werte)
+
+    assert berechne_huellkurve(tone_wav(0.6, amplitude=0)).werte == (0.0, 0.0)
+    assert berechne_huellkurve(b"ID3 kein WAV") is None
+
+
+def test_huellkurve_is_stored_before_the_audio_is_deleted_and_gives_the_dauer(tmp_path):
+    client, app = make_client(tmp_path)
+    besprechung_id = client.post("/api/besprechungen").json()["id"]
+    upload(client, besprechung_id, "eigene", 0, 0.0, EIGENE)
+    upload(client, besprechung_id, "gegenueber", 0, 3.0, GEGENUEBER)
+    app.state.besprechungen.wait_idle()
+
+    audio_dir = tmp_path / "data" / "audio" / besprechung_id
+    assert len(list(audio_dir.iterdir())) == 2  # audio still there ...
+    db = app.state.database
+    assert db.execute("SELECT COUNT(*) FROM abschnitt_huellkurven").fetchone()[0] == 2  # ... envelope stored
+    assert client.get(f"/api/besprechungen/{besprechung_id}").json()["dauer_sekunden"] == 4.0
+
+    client.post(f"/api/besprechungen/{besprechung_id}/beenden")
+    app.state.besprechungen.wait_idle()
+
+    assert not audio_dir.exists()
+    state = client.get(f"/api/besprechungen/{besprechung_id}").json()
+    assert state["status"] == "fertig"
+    assert state["dauer_sekunden"] == 4.0
+    wellenform = client.get(f"/api/besprechungen/{besprechung_id}/wellenform").json()
+    assert wellenform["schritt"] == 0.5
+    assert wellenform["dauer_sekunden"] == 4.0
+    eigene, gegenueber = wellenform["spuren"]
+    assert (eigene["spur"], eigene["sprecher"]) == ("eigene", "Ich")
+    assert [round(v, 1) for v in eigene["werte"]] == [0.5] * 4 + [0.0] * 4
+    assert [round(v, 1) for v in gegenueber["werte"]] == [0.0] * 6 + [0.5] * 2
+    assert client.get("/api/besprechungen/unbekannt/wellenform").status_code == 404
+
+
+def test_abschnitt_without_wav_has_no_huellkurve_and_no_waveform(tmp_path):
+    client, app = make_client(tmp_path)
+    besprechung_id = client.post("/api/besprechungen").json()["id"]
+    upload(client, besprechung_id, "eigene", 0, 0.0, b"ID3 kein WAV", filename="a.mp3")
+    client.post(f"/api/besprechungen/{besprechung_id}/beenden")
+    app.state.besprechungen.wait_idle()
+
+    state = client.get(f"/api/besprechungen/{besprechung_id}").json()
+    assert state["status"] == "fertig"
+    assert state["dauer_sekunden"] is None
+    page = client.get(f"/besprechungen/{besprechung_id}").text
+    assert "Ohne Hüllkurve." in page
+    assert 'class="wellen"' not in page
+
+
+def test_broken_wav_header_does_not_fail_the_transkript(tmp_path):
+    broken = bytearray(EIGENE)
+    broken[19] = 0xC1  # fmt chunk size far beyond the file: `wave` raises RuntimeError
+    client, app = make_client(tmp_path)
+    besprechung_id = client.post("/api/besprechungen").json()["id"]
+    upload(client, besprechung_id, "eigene", 0, 0.0, bytes(broken))
+    client.post(f"/api/besprechungen/{besprechung_id}/beenden")
+    app.state.besprechungen.wait_idle()
+
+    state = client.get(f"/api/besprechungen/{besprechung_id}").json()
+    assert state["status"] == "fertig"
+    assert state["dauer_sekunden"] is None
+
+
+def test_abbrechen_discards_the_huellkurve(tmp_path):
+    client, app = make_client(tmp_path)
+    besprechung_id = client.post("/api/besprechungen").json()["id"]
+    upload(client, besprechung_id, "eigene", 0, 0.0, EIGENE)
+    app.state.besprechungen.wait_idle()
+    client.post(f"/api/besprechungen/{besprechung_id}/abbrechen")
+
+    assert app.state.database.execute("SELECT COUNT(*) FROM abschnitt_huellkurven").fetchone()[0] == 0
+    assert "abgebrochen" in client.get(f"/besprechungen/{besprechung_id}").text
+
+
+def test_existing_database_without_huellkurven_table_still_starts(tmp_path):
+    client, app = make_client(tmp_path)
+    app.state.database.execute("DROP TABLE abschnitt_huellkurven")
+    app.state.database.commit()
+    app.state.database.close()
+
+    restarted, _ = make_client(tmp_path)
+    assert restarted.get("/besprechungen").status_code == 200
+    assert restarted.post("/api/besprechungen").status_code == 201
+
+
+# -- Pages -----------------------------------------------------------------------
+
+
+def test_list_shows_status_with_progress_and_dauer(tmp_path):
+    client, app = make_client(tmp_path)
+    fertig = fertige_besprechung(client, app)
+    app.state.besprechungen.close()  # the worker stops: the next Besprechung stays in progress
+    offen = client.post("/api/besprechungen", json={"titel": "Planung"}).json()
+    upload(client, offen["id"], "eigene", 0, 0.0, EIGENE)
+    client.post(f"/api/besprechungen/{offen['id']}/beenden")
+
+    assert client.get("/", follow_redirects=False).headers["location"] == "/besprechungen"
+    response = client.get("/besprechungen")
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/html")
+    page = response.text
+    assert "Abstimmung Release" in page and "Planung" in page
+    assert page.index("Planung") < page.index("Abstimmung Release")  # newest first
+    assert "Wird transkribiert" in page
+    assert 'role="progressbar"' in page and 'aria-valuenow="0"' in page
+    assert f'data-live="{offen["id"]}" data-status="wird_transkribiert"' in page
+    assert "Fertig" in page
+    assert f'data-live="{fertig["id"]}"' not in page
+    assert '<span class="mono" title="Dauer">00:04</span>' in page
+    assert datum_text(fertig["erstellt_am"]) in page
+    assert f'datetime="{fertig["erstellt_am"]}"' in page
+
+    filtered = client.get("/besprechungen", params={"q": "plan"}).text
+    assert "Planung" in filtered and "Abstimmung Release" not in filtered
+    assert "Keine Besprechung passt zu „xyz“" in client.get("/besprechungen?q=xyz").text
+
+
+def test_navigation_and_status_pill(tmp_path):
+    client, _ = make_client(tmp_path)
+    page = client.get("/fachbegriffe").text
+    nav = re.search(r'<nav class="hauptnavigation".*?</nav>', page, re.S).group()
+    assert re.findall(r">([^<]+)</a>", nav) == ["Besprechungen", "Fachbegriffe", "Diagnose"]
+    assert '<a href="/fachbegriffe" aria-current="page">' in nav
+    assert "Hochladen" not in page
+    assert 'id="status-pille"' in page
+    assert "DIKTAT · TRANSKRIPT" in page
+    assert '<link rel="stylesheet" href="/static/voxa.css' in page
+    assert client.get("/static/voxa.css").status_code == 200
+    assert client.get("/static/voxa.js").status_code == 200
+    assert client.get("/static/logo.svg").status_code == 200
+
+
+def test_transkript_page_has_two_spuren_columns(tmp_path):
+    client, app = make_client(tmp_path)
+    besprechung = fertige_besprechung(client, app)
+
+    response = client.get(f"/besprechungen/{besprechung['id']}")
+    assert response.status_code == 200
+    page = response.text
+    assert "<h1>Abstimmung Release</h1>" in page
+    assert '<span class="versal spur--eigene">ICH</span>' in page
+    assert '<span class="versal spur--gegenueber">GEGENÜBER</span>' in page
+    assert "Ich · Mikrofon" in page and "Gegenüber · Systemaudio" in page
+    assert "Transkript kopieren" in page
+    assert "Audio nach dem Transkribieren gelöscht" in page
+    assert f'href="/api/besprechungen/{besprechung["id"]}/transkript.md"' in page
+    assert f'href="/api/besprechungen/{besprechung["id"]}/transkript.txt"' in page
+    assert 'aria-label="Im Transkript suchen"' in page
+    assert 'aria-label="Transkript herunterladen"' in page
+    # Each Äußerung sits in the column of its Spur, the other one stays empty.
+    rows = re.findall(r'<div class="zeile">(.*?)</div></div>', page)
+    assert '<span class="zeit mono">00:00</span><div class="zelle zelle--eigene">' in rows[0]
+    assert "Hallo zusammen." in rows[0]
+    assert '<span class="zeit mono">00:03</span><div class="zelle-leer"></div><div class="zelle zelle--gegenueber">' in rows[1]
+    assert "Hallo, wie geht es?" in rows[1]
+    assert '<span class="zeit mono">01:05</span>' in rows[2] and "Gut, danke." in rows[2]
+    # Doppelte Wellenform: one row per Spur.
+    assert "wellen__zeile--eigene" in page and "wellen__zeile--gegenueber" in page
+    assert 'aria-current="page"' in page  # selected in the Seitenleiste
+    assert 'class="eintrag eintrag--ausgewaehlt"' in page
+
+
+def test_gemischte_spur_has_one_column_without_sprecher(tmp_path):
+    client, app = make_client(tmp_path)
+    besprechung = gemischte_besprechung(client, app)
+
+    page = client.get(f"/besprechungen/{besprechung['id']}").text
+    assert 'class="transkript transkript--eine"' in page
+    assert "GEGENÜBER" not in page and ">ICH<" not in page
+    assert "sprecher-chip" not in page
+    assert "Erster Satz." in page and "Zweiter Satz." in page
+    assert '<div class="zelle zelle--gemischt">' in page
+    assert "wellen__zeile--gemischt" in page and "wellen__zeile--eigene" not in page
+    assert '<span class="chip">Gemischte Spur</span>' in page
+
+
+def test_pages_for_unfinished_and_unknown_besprechungen(tmp_path):
+    client, app = make_client(tmp_path)
+    laeuft = client.post("/api/besprechungen", json={"titel": "Läuft noch"}).json()
+    page = client.get(f"/besprechungen/{laeuft['id']}").text
+    assert "Wird aufgenommen" in page and "Transkript kopieren" not in page
+    assert f'data-live="{laeuft["id"]}" data-status="laeuft"' in page
+
+    missing = client.get("/besprechungen/unbekannt")
+    assert missing.status_code == 404
+    assert "Nicht gefunden" in missing.text
+
+
+def test_transkript_search_highlights_and_filters(tmp_path):
+    client, app = make_client(tmp_path)
+    besprechung = fertige_besprechung(client, app)
+
+    page = client.get(f"/besprechungen/{besprechung['id']}", params={"q": "HALLO"}).text
+    assert "<mark>Hallo</mark> zusammen." in page
+    assert "<mark>Hallo</mark>, wie geht es?" in page
+    assert "2 Treffer" in page
+    assert '<div class="zeile" hidden><span class="zeit mono">01:05</span>' in page
+    assert 'value="HALLO"' in page
+    # Without a search the search bar is closed and nothing is hidden.
+    plain = client.get(f"/besprechungen/{besprechung['id']}").text
+    assert '<form id="suche" class="suchleiste" role="search" method="get" hidden>' in plain
+    assert '<div class="zeile" hidden>' not in plain
+
+
+def test_titles_and_segment_texts_are_escaped(tmp_path):
+    evil = '<img src=x onerror="alert(1)">'
+    fake = FakeTranscriber(segments_for=lambda _name: (Segment(0.0, 1.0, "<script>alert(2)</script> & Co"),))
+    client, app = make_client(tmp_path, fake)
+    besprechung = fertige_besprechung(client, app, titel=evil)
+
+    for url in ("/besprechungen", f"/besprechungen/{besprechung['id']}", f"/besprechungen/{besprechung['id']}?q=<script>"):
+        page = client.get(url).text
+        assert "<img src=x" not in page
+        assert "<script>alert" not in page
+        assert "&lt;img src=x onerror=&quot;alert(1)&quot;&gt;" in page
+    detail = client.get(f"/besprechungen/{besprechung['id']}").text
+    assert "&lt;script&gt;alert(2)&lt;/script&gt; &amp; Co" in detail
+    assert "<mark>&lt;script&gt;</mark>alert(2)" in client.get(
+        f"/besprechungen/{besprechung['id']}", params={"q": "<script>"}
+    ).text
+
+
+def test_fachbegriffe_page_lists_the_terms(tmp_path):
+    client, _ = make_client(tmp_path)
+    client.put("/api/fachbegriffe", json={"fachbegriffe": ["Kubernetes", "<VOXA>"]})
+
+    page = client.get("/fachbegriffe").text
+    assert "<h1>Fachbegriffe</h1>" in page
+    assert ">Kubernetes\n&lt;VOXA&gt;</textarea>" in page
+    assert "2 Fachbegriffe" in page
+    assert 'type="submit"' in page and "Speichern" in page
+    client.put("/api/fachbegriffe", json={"fachbegriffe": ["Kubernetes"]})
+    assert "1 Fachbegriff</span>" in client.get("/fachbegriffe").text
+
+
+def test_diagnose_page_reports_engine_speaches_device_and_counts(tmp_path):
+    client, app = make_client(tmp_path)
+    fertige_besprechung(client, app)
+    client.post("/api/besprechungen")
+
+    page = client.get("/diagnose").text
+    assert "<h1>Diagnose</h1>" in page
+    assert "<dt>Version</dt><dd>0.1.0</dd>" in page
+    assert "<dt>Erreichbar</dt><dd>Ja</dd>" in page
+    assert "<dt>Modell</dt><dd>fake-model</dd>" in page
+    assert "<dt>Modell vorhanden</dt><dd>Ja</dd>" in page
+    assert "speaches meldet kein Gerät" in page
+    assert "<dt>GPU</dt><dd>nicht ermittelbar</dd>" in page
+    assert "engine.sqlite3" in page
+    assert "<dt>Fertig</dt><dd>1</dd>" in page
+    assert "<dt>Wird aufgenommen</dt><dd>1</dd>" in page
+    assert "<dt>Gesamt</dt><dd>2</dd>" in page
+
+    app.state.transcriber.reachable = False
+    offline = client.get("/diagnose").text
+    assert "<dt>Erreichbar</dt><dd>Nein</dd>" in offline
+    assert "fake transcriber offline" in offline
+
+
+# -- Downloads -------------------------------------------------------------------
+
+
+def test_download_md_and_txt(tmp_path):
+    client, app = make_client(tmp_path)
+    besprechung = fertige_besprechung(client, app, titel="Übergabe: Größe/Test")
+    datum = datum_text(besprechung["erstellt_am"])
+    tag = lokale_zeit(besprechung["erstellt_am"]).strftime("%Y-%m-%d")
+
+    txt = client.get(f"/api/besprechungen/{besprechung['id']}/transkript.txt")
+    assert txt.status_code == 200
+    assert txt.headers["content-type"] == "text/plain; charset=utf-8"
+    assert txt.headers["content-disposition"] == f'attachment; filename="{tag}-uebergabe-groesse-test.txt"'
+    assert txt.text == (
+        f"Übergabe: Größe/Test\n{datum}\n\n"
+        "[00:00] Ich: Hallo zusammen.\n"
+        "[00:03] Gegenüber: Hallo, wie geht es?\n"
+        "[01:05] Ich: Gut, danke.\n"
+    )
+
+    md = client.get(f"/api/besprechungen/{besprechung['id']}/transkript.md")
+    assert md.headers["content-type"] == "text/markdown; charset=utf-8"
+    assert md.headers["content-disposition"] == f'attachment; filename="{tag}-uebergabe-groesse-test.md"'
+    assert md.text == (
+        f"# Übergabe: Größe/Test\n\n{datum}\n\n"
+        "**[00:00] Ich:** Hallo zusammen.\n\n"
+        "**[00:03] Gegenüber:** Hallo, wie geht es?\n\n"
+        "**[01:05] Ich:** Gut, danke.\n"
+    )
+    # The copy text on the page is the .txt form.
+    page = client.get(f"/besprechungen/{besprechung['id']}").text
+    assert "[00:03] Gegenüber: Hallo, wie geht es?" in page
+
+
+def test_download_gemischte_spur_and_errors(tmp_path):
+    client, app = make_client(tmp_path)
+    besprechung = gemischte_besprechung(client, app)
+    tag = lokale_zeit(besprechung["erstellt_am"]).strftime("%Y-%m-%d")
+
+    txt = client.get(f"/api/besprechungen/{besprechung['id']}/transkript.txt")
+    assert txt.text.endswith("\n\n[00:01] Erster Satz.\n[00:03] Zweiter Satz.\n")
+    assert txt.headers["content-disposition"] == f'attachment; filename="{tag}-interview.txt"'
+    md = client.get(f"/api/besprechungen/{besprechung['id']}/transkript.md")
+    assert md.text.endswith("**[00:01]** Erster Satz.\n\n**[00:03]** Zweiter Satz.\n")
+
+    ohne_titel = client.post("/api/besprechungen").json()
+    response = client.get(f"/api/besprechungen/{ohne_titel['id']}/transkript.txt")
+    assert response.status_code == 409
+    assert response.json() == {"detail": "Das Transkript liegt noch nicht vor."}
+    assert client.get("/api/besprechungen/unbekannt/transkript.md").status_code == 404
+    assert client.get(f"/api/besprechungen/{besprechung['id']}/transkript.pdf").status_code == 404
+
+
+def test_untitled_besprechung_gets_a_date_title_and_file_name(tmp_path):
+    client, app = make_client(tmp_path)
+    besprechung = client.post("/api/besprechungen").json()
+    upload(client, besprechung["id"], "eigene", 0, 0.0, EIGENE)
+    client.post(f"/api/besprechungen/{besprechung['id']}/beenden")
+    app.state.besprechungen.wait_idle()
+    tag = lokale_zeit(besprechung["erstellt_am"])
+
+    txt = client.get(f"/api/besprechungen/{besprechung['id']}/transkript.txt")
+    assert txt.text.startswith(f"Besprechung vom {tag.strftime('%d.%m.%Y')}\n")
+    assert txt.headers["content-disposition"] == (
+        f'attachment; filename="{tag.strftime("%Y-%m-%d")}-besprechung.txt"'
+    )
+    assert f"<h1>Besprechung vom {tag.strftime('%d.%m.%Y')}</h1>" in client.get(
+        f"/besprechungen/{besprechung['id']}"
+    ).text
