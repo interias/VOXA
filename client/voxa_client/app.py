@@ -9,19 +9,32 @@ Threads:
   its own thread with the samples).
 - voxa-insert: engine call and insert, in order.
 - pystray: tray icon with its own message loop; menu actions go to Tk.
+- Besprechung (meeting.py): start worker, helper reader, upload thread and
+  the recovery of leftovers at start; they reach Tk via `MeetingScreens`.
 """
 
 from __future__ import annotations
 
 import ctypes
 import logging
+import threading
 import time
 import webbrowser
 from pathlib import Path
 
-from .audio import EndpointDirectory, Recorder, SoundDeviceBackend, list_input_devices
+from .audio import EndpointDirectory, Recorder, SoundDeviceBackend, helper_devices, list_input_devices
 from .dictation import DictationController
 from .engine import EngineClient
+from .meeting import (
+    FINISHING,
+    IDLE,
+    MeetingController,
+    MeetingRequest,
+    find_meeting_apps,
+    meetings_root,
+    recover_meetings,
+)
+from .settings import DeviceChoice
 from .hook import KeyboardHook
 from .hotkey import HotkeyMachine, parse_hotkey, pass_through_events, thread_timer
 from .inject import Inserter
@@ -33,11 +46,14 @@ logger = logging.getLogger(__name__)
 
 
 class ClientApp:
+    meeting: MeetingController | None = None
+
     def __init__(self, settings_path: Path | None = None) -> None:
         self._settings_path = settings_path
         self.settings, self._settings_hint = load_settings(settings_path)
         self._capturing = False
         self._dialog = None
+        self._meeting_dialog = None
 
     # -- start --------------------------------------------------------------
 
@@ -62,6 +78,7 @@ class ClientApp:
         self.engine = EngineClient(self.settings.engine_url)
         self.overlay = Overlay(self.root, self.ui, level_source=lambda: self.recorder.level)
         self.tray = Tray(self.menu_entries(), light=system_uses_light_theme())
+        self._create_meeting()
         self.dictation = DictationController(
             recorder=self.recorder,
             devices=self.backend,
@@ -94,9 +111,11 @@ class ClientApp:
         self.tray.run_detached()
         if self._settings_hint:
             self.root.after(1500, lambda: self.tray.notify(self._settings_hint))
+        threading.Thread(target=self._recover_meetings, name="voxa-meeting-recovery", daemon=True).start()
         try:
             self.root.mainloop()
         finally:
+            self.meeting.shutdown()
             self.hook.stop()
             self.tray.stop()
             self.engine.close()
@@ -107,6 +126,8 @@ class ClientApp:
         return [
             MenuEntry("Einstellungen", lambda: self.ui.call(self.open_settings), default=True),
             MenuEntry("Web-UI öffnen", lambda: webbrowser.open(self.engine.web_url)),
+            MenuEntry(self._meeting_label, lambda: self.ui.call(self.meeting_menu_action),
+                      enabled=lambda: self.meeting is None or self.meeting.state != FINISHING),
             MenuEntry("Beenden", lambda: self.ui.call(self.root.quit)),
         ]
 
@@ -157,6 +178,85 @@ class ClientApp:
         if settings.engine_url != previous.engine_url:
             old, self.engine = self.engine, EngineClient(settings.engine_url)
             self.root.after(150_000, old.close)  # a running Diktat may still use it
+
+    # -- Besprechung ---------------------------------------------------------------
+
+    def _create_meeting(self) -> None:
+        from .meeting_overlay import MeetingOverlay, MeetingScreens
+
+        self.meeting_overlay = MeetingOverlay(self.root, on_stop=lambda: self.meeting.stop())
+        self.meeting = MeetingController(
+            engine=lambda: self.engine,
+            view=MeetingScreens(self.ui.call, lambda: self.meeting_overlay,
+                                lambda: self._meeting_dialog, notify=self.tray.notify),
+            notify=self.tray.notify,
+            # State changes come from several worker threads; pystray rebuilds the
+            # menu without a lock, so all refreshes run on the Tk thread, in order.
+            on_state=lambda: self.ui.call(self.tray.refresh),
+        )
+
+    def _meeting_label(self) -> str:
+        state = self.meeting.state if self.meeting is not None else IDLE
+        if state == FINISHING:
+            return "Besprechung wird übertragen …"
+        if state != IDLE:
+            return "Besprechung beenden"
+        return "Besprechung starten…"
+
+    def meeting_menu_action(self) -> None:
+        """Tray entry: open the Einwilligungsdialog, or stop the running Besprechung."""
+        if self.meeting.state == IDLE:
+            self.open_meeting_dialog()
+        elif self.meeting.state != FINISHING:
+            self.meeting.stop()
+
+    def open_meeting_dialog(self) -> None:
+        from .meeting_dialog import ConsentDialog
+
+        if self._meeting_dialog is not None:
+            self._meeting_dialog.window.lift()
+            self._meeting_dialog.window.focus_force()
+            return
+        self._meeting_dialog = ConsentDialog(
+            self.root,
+            self.settings,
+            load_sources=self._load_meeting_sources,
+            dispatch=self.ui.call,
+            on_start=self._start_meeting,
+            on_close=self._meeting_dialog_closed,
+        )
+
+    def _load_meeting_sources(self):
+        from .audio import HELPER
+        from .meeting_dialog import MeetingSources
+        from .win32 import list_processes
+
+        devices = helper_devices()
+        if devices is None:
+            return MeetingSources([], [], [], False,
+                                  f"Aufnahme-Helfer fehlt oder antwortet nicht: {HELPER}")
+        apps = find_meeting_apps(list_processes(), devices.apps)
+        return MeetingSources(devices.inputs, devices.outputs, apps)
+
+    def _start_meeting(self, request: MeetingRequest, microphone: DeviceChoice | None,
+                       playback: DeviceChoice) -> None:
+        if (microphone, playback) != (self.settings.meeting_microphone, self.settings.meeting_playback):
+            self.apply_settings(self.settings.with_changes(
+                meeting_microphone=microphone, meeting_playback=playback
+            ))
+        if not self.meeting.start(request) and self._meeting_dialog is not None:
+            self._meeting_dialog.failed("Es läuft schon eine Besprechung.")
+
+    def _meeting_dialog_closed(self) -> None:
+        self._meeting_dialog = None
+
+    def _recover_meetings(self) -> None:
+        def engine_for(url: str) -> EngineClient:
+            if not url or url == self.engine.base_url:
+                return self.engine
+            return EngineClient(url)
+
+        recover_meetings(root=meetings_root(), engine_for=engine_for, notify=self.tray.notify)
 
 
 def _enable_dpi_awareness() -> None:

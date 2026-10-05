@@ -19,9 +19,13 @@ LOGO_BAR, LOGO_GAP, LOGO_BOX = 4, 2, 28
 
 @dataclass(frozen=True)
 class MenuEntry:
-    label: str
+    label: str | Callable[[], str]  # a callable is read each time the menu opens
     action: Callable[[], None]
     default: bool = False  # triggered by a click on the icon
+    enabled: Callable[[], bool] | None = None
+
+    def text(self) -> str:
+        return self.label if isinstance(self.label, str) else self.label()
 
 
 def logo_image(light: bool, size: int = 64) -> Image.Image:
@@ -45,15 +49,27 @@ class Tray:
     def __init__(self, entries: list[MenuEntry], light: bool) -> None:
         import pystray
 
-        menu = pystray.Menu(
-            *(pystray.MenuItem(entry.label, self._invoke(entry), default=entry.default)
-              for entry in entries)
-        )
+        menu = pystray.Menu(*(self._item(pystray, entry) for entry in entries))
         self._icon = pystray.Icon("VOXA", logo_image(light), "VOXA", menu)
+
+    @classmethod
+    def _item(cls, pystray, entry: MenuEntry):
+        text = entry.label if isinstance(entry.label, str) else (lambda _item: entry.text())
+        options = {"default": entry.default}
+        if entry.enabled is not None:
+            options["enabled"] = lambda _item: entry.enabled()
+        return pystray.MenuItem(text, cls._invoke(entry), **options)
 
     @staticmethod
     def _invoke(entry: MenuEntry):
         return lambda _icon, _item: entry.action()
+
+    def refresh(self) -> None:
+        """Re-read dynamic labels and enabled states (after a state change)."""
+        try:
+            self._icon.update_menu()
+        except Exception:
+            pass  # the icon may not run yet
 
     def run_detached(self) -> None:
         self._icon.run_detached()

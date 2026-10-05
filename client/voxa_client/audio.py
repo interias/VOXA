@@ -131,6 +131,53 @@ def helper_inputs(
         return None
 
 
+@dataclass(frozen=True)
+class AudioApp:
+    """A process with an audio session (`devices.apps`); often a child of the real app."""
+
+    pid: int
+    name: str
+    active: bool = False
+
+
+@dataclass(frozen=True)
+class HelperDevices:
+    """Full `VoxaCapture.exe devices` answer; outputs are the Wiedergabegeräte."""
+
+    inputs: list[InputDevice]
+    outputs: list[InputDevice]
+    apps: list[AudioApp]
+
+
+def helper_devices(
+    run: Callable = subprocess.run, helper: Path = HELPER
+) -> HelperDevices | None:
+    """Inputs, outputs and audio apps from the capture helper, or None when unavailable."""
+    if not helper.is_file():
+        return None
+    try:
+        result = run(
+            [str(helper), "devices"], capture_output=True, text=True, encoding="utf-8",
+            timeout=10, creationflags=CREATE_NO_WINDOW,
+        )
+        data = json.loads(result.stdout.strip().splitlines()[-1])
+
+        def endpoints(key: str) -> list[InputDevice]:
+            return [
+                InputDevice(item["id"], item["name"], bool(item.get("is_default")))
+                for item in data.get(key) or []
+            ]
+
+        apps = [
+            AudioApp(int(item["pid"]), str(item["name"]), bool(item.get("active")))
+            for item in data.get("apps") or []
+        ]
+        return HelperDevices(endpoints("inputs"), endpoints("outputs"), apps)
+    except (OSError, ValueError, KeyError, IndexError, TypeError, subprocess.SubprocessError) as exc:
+        logger.warning("Geräteliste des Aufnahme-Helfers nicht lesbar: %s", exc)
+        return None
+
+
 class EndpointDirectory:
     """Cached endpoint ID -> name mapping from the capture helper."""
 
