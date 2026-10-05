@@ -203,7 +203,8 @@ def _meta(besprechung: dict) -> str:
     dauer = dauer_text(besprechung.get("dauer_sekunden"))
     if dauer:
         teile.append(f'<span class="mono" title="Dauer">{dauer}</span>')
-    return " · ".join(teile)
+    # one flex item, so the gap of .kopf .meta does not widen the " · "
+    return f'<span>{" · ".join(teile)}</span>'
 
 
 def seitenleiste(besprechungen: list[dict], ausgewaehlt: str | None, suche: str) -> str:

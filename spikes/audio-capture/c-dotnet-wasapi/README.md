@@ -14,3 +14,5 @@ bin/VoxaCapture.exe --out ../out/manual --pid 1234                    # Kandidat
 Ohne `--duration` stoppt eine Zeile auf stdin. `--trace` schreibt pro Spur eine CSV mit QPC-Zeit, Ankunftszeit, Frames, Flags je Paket.
 
 NAudio wurde nicht getestet (kein .NET SDK auf dem Rechner). NAudio kapselt dieselbe API, reicht aber – nach meinem Kenntnisstand, nicht verifiziert – den QPC-Zeitstempel in `WasapiCapture.DataAvailable` nicht durch.
+
+**Nachtrag 2026-10-05:** Den COM-Interfaces dieses Prototyps fehlt `[PreserveSig]`. Die `int`-Rückgaben sind damit falsch gemarshallt, `Check(hr)` greift nie, Fehler kommen nur als Ausnahme. Die Messwerte des Spikes betrifft das nicht. Der Prototyp bleibt als Beleg unverändert; maßgeblich ist der Aufnahme-Helfer in `client/capture/` (`Interop.cs`, mit `[PreserveSig]` und geprüften HRESULTs, Epic #6 / #8).

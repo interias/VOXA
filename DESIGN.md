@@ -43,6 +43,7 @@ Text erreicht mindestens 4,5:1 Kontrast. Spurfarben sind als Text nur auf `bg` b
 ## Schrift
 
 - **Geist** (400, 500, 600) für alles, **Geist Mono** (400, 500) für Zeitstempel, Dauer und Tastenkappen.
+- **Herkunft:** Die Web-UI lädt Geist zur Laufzeit von Google Fonts. Ohne Internet greifen die System-Fallbacks (Segoe UI, Cascadia Mono bzw. Consolas). Der Client nutzt Geist nur, wenn es installiert ist, sonst dieselben Fallbacks. Selbst gehostet wird die Schrift erst, wenn die Engine auf einen Server umzieht.
 - **Größen:**
 
   | Element | Größe | Gewicht | Laufweite |
@@ -77,14 +78,15 @@ Fünf Klangsäulen links neben der Wortmarke: Höhen 10, 18, 26, 18 und 12 px, j
 - **Seitenleiste** „Besprechungen“, 270 px, Hintergrund `aside`.
   - Jeder Eintrag zeigt Titel (13 px, 600), Datum und Dauer, gegebenenfalls ein Chip „Gemischte Spur“ und den Status.
   - Status „Wird transkribiert“ hat einen Fortschrittsbalken (48 × 4 px) mit Prozentwert. Ist das Transkript fertig, steht nur der Status.
+  - Eine laufende Aufnahme zeigt „Wird aufgenommen“ mit Punkt in `rec`. Eine hochgeladene Besprechung zeigt stattdessen „Wird hochgeladen“ bzw. „Wird umgewandelt“, ohne `rec`, denn sie wird nicht aufgenommen.
   - Der ausgewählte Eintrag hat `selected` mit `selected-border`.
 - **Kopf eines Transkripts:**
   - Titel H1.
-  - Darunter Datum, Dauer und die Legende der Spuren (Punkt in Spurfarbe, „Ich · Headset“, „Gegenüber · Systemaudio“).
+  - Darunter Datum, Dauer und die Legende der Spuren (Punkt in Spurfarbe, „Ich · Mikrofon“, „Gegenüber · Systemaudio“). Die Engine kennt das Gerät des Clients nicht, deshalb nennt die Legende die Art der Quelle, nicht das Gerät.
   - Rechts die Symbolknöpfe Suchen und Herunterladen, dazu die Hauptaktion „Transkript kopieren“.
   - Darunter der Hinweis mit Haken in `ok`: „Audio nach dem Transkribieren gelöscht“.
 - **Transkript mit zwei Spuren:**
-  - Oben ein Streifen mit der doppelten Wellenform, eine Zeile je Spur, beschriftet und eingefärbt in `me` bzw. `them`.
+  - Oben ein Streifen mit der doppelten Wellenform, eine Zeile je Spur, eingefärbt in `me` bzw. `them`. Die Beschriftung steht in `label` mit einem Punkt in Spurfarbe davor, denn der Streifen liegt auf `aside`, und Spurfarbe als Text ist nur auf `bg` und `card` erlaubt.
   - Darunter ein Raster `72px | 1fr | 1fr`: Zeitstempel in Mono, Spalte **ICH**, Spalte **GEGENÜBER**. Die Spaltenköpfe sind Versalien in Spurfarbe.
   - Jede Äußerung ist eine Zelle in `card` mit Rahmen, oben links ein Strich von 18 × 2 px in Spurfarbe. Sie steht in der Spalte ihrer Spur, die andere Spalte bleibt leer.
 - **Gemischte Spur:** nur eine Textspalte, keine Sprecher, Wellenform einzeilig in `muted`.
