@@ -1,368 +1,98 @@
 # VOXA
 
-VOXA ist eine lokale Windows-Diktier-App fuer die User-Session.
+VOXA macht gesprochene Sprache lokal zu Text, ohne Cloud-Dienst:
 
-Der aktuelle Stand kombiniert:
+- **Diktat**: Du hältst den Diktat-Hotkey, sprichst, und der Text landet an der Cursorposition der aktiven Anwendung. Diktate werden nicht gespeichert.
+- **Besprechung**: VOXA nimmt eine Besprechung in zwei Spuren auf, der **Eigenen Spur** (Besprechungs-Mikrofon) und der **Gegenüber-Spur** (Besprechungs-App oder Wiedergabegerät), und erzeugt daraus ein **Transkript** mit Zeitstempeln und Zuordnung zur Spur. Eine vorhandene Aufnahme lässt sich hochladen; sie wird zu einer Besprechung mit einer **Gemischten Spur**.
 
-- `ffmpeg` fuer die Audioaufnahme
-- `faster-whisper`/CTranslate2 fuer die lokale Offline-Transkription
-- einen lokalen Agenten mit globalem Hotkey
-- eine lokale FastAPI-API
-- ein lokales Dashboard fuer Status, Sessions, Metriken, Diagnostik und MP4-Transkriptionen
-- Live-Updates im Dashboard per Server-Sent Events fuer Jobfortschritt
-- SQLite fuer Persistenz von Sessions, Events und Konfigurationswerten
+Die Begriffe sind in [CONTEXT.md](CONTEXT.md) festgelegt.
 
-VOXA fuehrt keine Cloud-Aufrufe ein. Aufnahme, Transkription, Zwischenablage, Einfuegen, API und Dashboard laufen lokal.
+## Architektur
 
-## Architektur-Dokumente
+VOXA besteht aus zwei Teilen, die über HTTP sprechen ([ADR 0001](docs/adr/0001-client-und-engine-ueber-openai-transcription-api.md)):
 
-- [AI Harness](docs/AI_HARNESS.md)
-- [Specification](docs/SPECIFICATION.md)
-- [Implementation Plan](docs/IMPLEMENTATION.md)
-- [TODO Backlog](docs/TODO.md)
+- **Client** (`client/`, Windows, Python): Diktat-Hotkey per Low-Level-Hook ([ADR 0003](docs/adr/0003-diktat-hotkey-per-low-level-hook.md)), Aufnahme, Einfügen, Tray-Symbol und Einstellungen. Die Besprechung nimmt der Aufnahme-Helfer `VoxaCapture.exe` auf, ein kleines C#-Programm auf dem .NET Framework 4.8 ([ADR 0004](docs/adr/0004-besprechung-in-zwei-spuren-per-nativem-aufnahme-helfer.md), [client/capture/README.md](client/capture/README.md)).
+- **Engine** (`engine/`, Docker Compose): VOXA-Engine mit API und Web-UI sowie [speaches](https://github.com/speaches-ai/speaches) für die Spracherkennung (faster-whisper `large-v3-turbo`). Sie läuft unter der Docker Engine in WSL2 mit GPU ([ADR 0002](docs/adr/0002-docker-engine-in-wsl2.md)).
 
-## Projektstruktur
+Das Audio einer Besprechung wird gelöscht, sobald ihr Transkript fertig ist.
 
-- [app/main.py](app/main.py): App-Entry-Point und Uvicorn-Start
-- [app/api/app.py](app/api/app.py): FastAPI-App, Service-Wiring und API-Endpunkte
-- [app/core/config.py](app/core/config.py): Typed Runtime-Konfiguration
-- [app/core/audio.py](app/core/audio.py): Aufnahme und `ffmpeg`-Steuerung
-- [app/core/media.py](app/core/media.py): Medienlaenge, Audio-Chunks und MP4-Extraktion
-- [app/core/transcription.py](app/core/transcription.py): Whisper-Aufruf und Textaufbereitung
-- [app/core/injection.py](app/core/injection.py): Clipboard, Paste und Sound-Rueckmeldungen
-- [app/services/agent_service.py](app/services/agent_service.py): Runtime-State, Recording-Flow und Persistenzverdrahtung
-- [app/services/transcription_job_service.py](app/services/transcription_job_service.py): Hintergrund-Jobs fuer MP4-Transkriptionen mit Fortschritt
-- [app/services/hotkey_service.py](app/services/hotkey_service.py): globaler Windows-Hotkey `Ctrl + Shift + Space`
-- [app/services/metrics_service.py](app/services/metrics_service.py): Metrik-Aggregation fuer das Dashboard
-- [app/diagnostics/health.py](app/diagnostics/health.py): lokale Diagnostik-Checks
-- [app/db/database.py](app/db/database.py): SQLite-Bootstrap
-- [app/db/models.py](app/db/models.py): Typed Persistenzmodelle
-- [app/db/repository.py](app/db/repository.py): Repository-Schicht fuer Sessions, Events und Config
-- [app/ui/dashboard.py](app/ui/dashboard.py): Dashboard-Seiten
-- [app/ui/static/dashboard.css](app/ui/static/dashboard.css): lokales Dashboard-Styling
-- [dictate.py](dictate.py): CLI- und Diagnosepfad fuer die lokale Dictation-Logik
-- [start_dictation_hotkey.cmd](start_dictation_hotkey.cmd): Windows-Starter fuer den Hotkey-Pfad
-- [scripts/install-voxa.ps1](scripts/install-voxa.ps1): PowerShell-Setup fuer neues Team-Checkout (venv, pip, `.env`, ffmpeg-Check)
-- [scripts/validate-install-voxa.ps1](scripts/validate-install-voxa.ps1): lokale Syntax- und Dry-Run-Pruefung fuer das Setup
-- [tests](tests): Testabdeckung fuer Core, Services, API, Dashboard und Persistenz
+## Engine einrichten
 
-## Voraussetzungen
+Die vollständige Anleitung (WSL2, Docker Engine, NVIDIA Container Toolkit) steht in [docs/setup-wsl2.md](docs/setup-wsl2.md). Danach im Repository in WSL:
 
-- Windows
-- Python 3.11 oder neuer
-- `ffmpeg.exe`
-- `PyAudioWPatch` fuer optionale Meeting-Aufnahmen mit Windows-Systemaudio
-- `faster-whisper` mit CTranslate2
-- optional CUDA Runtime/cuBLAS/cuDNN fuer GPU-Betrieb
+```bash
+docker compose -f compose.yml -f compose.gpu.yml up -d
+```
 
-`whisper.cpp`/GGML bleibt als Legacy-Fallback verfuegbar, wird aber fuer die Standardkonfiguration nicht benoetigt.
+Ohne GPU genügt `docker compose up -d` (deutlich langsamer). Die Engine ist nur von diesem Rechner aus erreichbar, die Web-UI unter <http://127.0.0.1:8080>. Die Einstellungen der Engine (`VOXA_STT_MODEL`, `VOXA_VOCABULARY`, `VOXA_ENGINE_PORT`) stehen in [.env.example](.env.example).
 
-## Lokale Einrichtung (Team-Checkout)
+## Client installieren
 
-Fuer neue Klone kann die lokale Basisinstallation per PowerShell-Skript erfolgen:
+Voraussetzungen: Windows 10/11, Python 3.12 oder neuer, .NET Framework 4.8 (in Windows enthalten). Die Gegenüber-Spur aus einer Besprechungs-App braucht Windows 10 2004 oder neuer.
 
-- [scripts/install-voxa.ps1](scripts/install-voxa.ps1)
-
-Das Skript installiert **kein** Python auf dem Rechner; es setzt voraus, dass **Python 3.11+** bereits verfuegbar ist (`python` oder Windows-Launcher `py`).
-
-Aus dem Repository-Root in PowerShell:
+Im Repository-Root in PowerShell:
 
 ```powershell
-# Installer lokal validieren: Syntax pruefen und Dry-Run ausfuehren
-.\scripts\validate-install-voxa.ps1
-
-# Ablauf pruefen, ohne etwas zu aendern
-.\scripts\install-voxa.ps1 -DryRun
-
-# Normale Einrichtung: .venv anlegen (falls fehlend), pip-Upgrade, requirements.txt,
-# .env aus .env.example (nur wenn .env fehlt), ffmpeg installieren/pruefen,
-# DICTATE_FFMPEG in .env setzen und pruefen
-.\scripts\install-voxa.ps1
+.\scripts\install-voxa.ps1 -DryRun     # nur prüfen, nichts ändern
+.\scripts\install-voxa.ps1             # .venv, client\requirements.txt, VoxaCapture.exe bauen
+.\scripts\install-voxa.ps1 -Autostart  # zusätzlich Verknüpfung im Autostart-Ordner
 ```
 
-Das Skript legt `.venv` im Projektordner an und installiert Abhaengigkeiten aus `requirements.txt`. Standardmaessig laeuft pip **leise** (`-q`); bei Bedarf volle pip-Ausgabe mit `-VerbosePip`. Eine bestehende `.env` wird **nicht** ueberschrieben; fehlt sie, wird sie aus `.env.example` kopiert. `DICTATE_FFMPEG` bleibt in `.env.example` bewusst leer; das Installationsskript setzt in der echten `.env` den erkannten oder per `winget` installierten `ffmpeg.exe`-Pfad, falls der Wert fehlt, leer oder ungueltig ist.
+Weitere Schalter: `-ForceRecreateVenv` legt `.venv` neu an, `-VerbosePip` zeigt die volle pip-Ausgabe. `.\scripts\validate-install-voxa.ps1` prüft den Installer per Parser und Dry-Run.
 
-Weitere Parameter:
-
-- **`-DryRun`**: Nur Pruefungen und geplante Schritte, keine venv-/pip-/Datei-Aenderungen (ffmpeg- und Python-Checks laufen trotzdem).
-- **`-ForceRecreateVenv`**: Vorhandene `.venv` loeschen und neu anlegen (destruktiv; wird bei `-DryRun` ignoriert).
-- **`-InstallFfmpeg`**: Kompatibilitaetsparameter; nicht mehr noetig, weil fehlendes `ffmpeg` bei der normalen Installation automatisch per `winget` installiert wird.
-
-Vor dem Teilen oder Ausfuehren auf anderen Rechnern sollte `.\scripts\validate-install-voxa.ps1` laufen. Die Routine bricht bei PowerShell-Parserfehlern ab, nutzt optional `PSScriptAnalyzer` falls lokal installiert, und startet danach das Installationsskript mit `-DryRun` in einem frischen PowerShell-Prozess. Dieser Dry-Run zeigt auch, ob `ffmpeg` gefunden wurde oder per `winget` installiert wuerde und ob `DICTATE_FFMPEG` in `.env` gesetzt oder ersetzt wuerde.
-
-Nach erfolgreichem Lauf empfiehlt sich die Nutzung der virtuellen Umgebung:
+Client starten (Arbeitsverzeichnis `client\`; den Helfer erwartet der Client unter `client\capture\bin\VoxaCapture.exe`):
 
 ```powershell
-.\.venv\Scripts\Activate.ps1
-python -m app.main
+cd client
+..\.venv\Scripts\pythonw.exe -m voxa_client
 ```
-
-Oder ohne Aktivierung:
-
-```powershell
-.\.venv\Scripts\python.exe -m app.main
-```
-
-## Konfiguration
-
-Als Vorlage dient:
-
-- [`.env.example`](.env.example)
-
-Lege daraus eine lokale `.env` an und passe die Werte an.
-
-Relevante Schluessel:
-
-- `DICTATE_AUDIO_DEVICE`
-- `DICTATE_AUDIO_CAPTURE_MODE` (`microphone` oder `meeting`)
-- `DICTATE_SYSTEM_AUDIO_DEVICE` (`default` oder Name eines WASAPI-Loopback-Ausgangs)
-- `DICTATE_MICROPHONE_GAIN`
-- `DICTATE_SYSTEM_AUDIO_GAIN`
-- `DICTATE_FFMPEG`
-- `DICTATE_LANGUAGE`
-- `DICTATE_TRANSCRIPTION_BACKEND` (`faster_whisper`, Legacy-Fallback `whisper_cpp_cli`)
-- `DICTATE_TRANSCRIPTION_PROFILE` (`balanced`, `fast`, `quality`)
-- `DICTATE_WHISPER_THREADS`
-- `DICTATE_WHISPER_PROMPT`
-- `DICTATE_MEDIA_VAD_ENABLED`
-- `DICTATE_MEDIA_CHUNK_SECONDS`
-- `DICTATE_MEDIA_CHUNK_OVERLAP_SECONDS`
-- `DICTATE_FASTER_WHISPER_MODEL`
-- `DICTATE_FASTER_WHISPER_DEVICE` (`auto`, `cuda`, `cpu`)
-- `DICTATE_FASTER_WHISPER_COMPUTE_TYPE` (`auto`, `int8`, `int8_float16`, ...)
-- `DICTATE_MEDIA_BATCH_SIZE`
-- `DICTATE_PRELOAD_TRANSCRIPTION_MODEL`
-- `DICTATE_TRANSCRIPTION_RUNTIME_MODE` (`cli`, `warm_process`, `server`)
-- `DICTATE_WORKDIR`
-- `VOXA_HOST`
-- `VOXA_PORT`
-- `VOXA_ENABLE_HOTKEY`
-
-Legacy-Schluessel nur fuer `DICTATE_TRANSCRIPTION_BACKEND=whisper_cpp_cli`:
-
-- `DICTATE_WHISPER_EXE`
-- `DICTATE_MODEL_FILE`
-- `DICTATE_WHISPER_VAD_MODEL_FILE`
-
-Prioritaet:
-
-1. echte Prozess-Umgebungsvariablen
-2. `.env` im Projektordner
-3. eingebaute Defaults
-
-## Starten
-
-Der normale Startweg fuer App, API, Dashboard und Hotkey ist:
-
-```powershell
-python -m app.main
-```
-
-Danach ist das Dashboard lokal erreichbar unter:
-
-```text
-http://127.0.0.1:8000/
-```
-
-Wenn du den Port geaendert hast, gilt entsprechend `VOXA_PORT`.
-
-In VS Code gibt es zusaetzlich den Task:
-
-- [`.vscode/tasks.json`](.vscode/tasks.json): `VOXA: Start Service`
 
 ## Bedienung
 
-Der globale Hotkey ist:
+### Diktat
 
-- `Ctrl + Shift + Space`: Aufnahme starten
-- `Ctrl + Shift + Space`: Aufnahme stoppen, transkribieren und einfuegen
+- **Halten** des Diktat-Hotkeys (Standard `Ctrl+D`, mindestens 300 ms) startet ein Diktat. Beim Loslassen wird der Text an der Cursorposition eingefügt.
+- **Kurzes Antippen** reicht die Tastenkombination unverändert an die Anwendung weiter.
+- **Dauerdiktat**: Hältst du länger als 60 s, läuft das Diktat nach dem Loslassen weiter, bis du den Hotkey erneut antippst.
+- **Ausnahmen**: In Anwendungen auf der Ausnahmeliste (Prozessname oder Teil des Fenstertitels) greift der Hotkey gar nicht.
 
-Wichtig:
+### Besprechung
 
-- Der Hotkey wird beim App-Start aktiviert, wenn `VOXA_ENABLE_HOTKEY=1`.
-- Der Hotkey ist global und nicht auf VS Code beschraenkt.
-- Wenn ein anderes Tool denselben Hotkey belegt, kann die Registrierung fehlschlagen.
-- VOXA gibt dezente Sound-Rueckmeldungen fuer Start, Stop, laufende Transkription, Erfolg und Fehler.
+Im Tray-Menü **Besprechung starten…** wählen. Im Dialog wählst du das Besprechungs-Mikrofon (Standard: wie Diktat-Mikrofon) und die Quelle der Gegenüber-Spur (Besprechungs-App oder Wiedergabegerät) und bestätigst, dass alle Teilnehmenden über die Aufnahme informiert sind. Erst nach dieser Einwilligungsbestätigung beginnt die Aufnahme. **Besprechung beenden** im Tray-Menü stoppt sie; der Client überträgt die restlichen Abschnitte, die Engine erstellt das Transkript.
 
-### Meeting-Audio aufnehmen
+Ist die Engine während der Besprechung nicht erreichbar, läuft die Aufnahme weiter; die Abschnitte werden später übertragen, auch nach einem Neustart des Clients.
 
-Im Modus `meeting` mischt VOXA das konfigurierte Mikrofon mit dem Ton des
-aktuellen Windows-Standardausgangs. Es ist weder ein aktiviertes "Stereo Mix"-Gerät
-noch ein virtuelles Audiokabel erforderlich.
+### Web-UI
 
-```dotenv
-DICTATE_AUDIO_DEVICE=Headset Microphone (Jabra Link 390)
-DICTATE_AUDIO_CAPTURE_MODE=meeting
-DICTATE_SYSTEM_AUDIO_DEVICE=default
-DICTATE_MICROPHONE_GAIN=1.0
-DICTATE_SYSTEM_AUDIO_GAIN=0.7
-```
+**Web-UI öffnen** im Tray-Menü führt zu <http://127.0.0.1:8080>: Besprechungen mit Transkript und Export, **Hochladen** einer vorhandenen Aufnahme, Fachbegriffe und Diagnose.
 
-`default` folgt dem beim Start jeder Aufnahme aktiven Windows-Wiedergabegerät. Die
-Ausgabe ist eine gemischte Mono-WAV fuer die Transkription; Mikrofon und Gegenstelle
-werden nicht als getrennte Spuren gespeichert.
+## Einstellungen und Daten
 
-Lange Aufnahmen werden blockweise direkt in die WAV-Datei geschrieben; die
-Arbeitsspeichernutzung waechst daher nicht mit der Meetingdauer. Bei 44,1 bis 48 kHz
-Mono/16 Bit benoetigt eine 30-Minuten-Aufnahme ungefaehr 160 bis 175 MB Speicherplatz.
-Der WAV-Header wird waehrend der Aufnahme laufend aktualisiert, damit die bereits
-geschriebenen Audiodaten auch nach einem unerwarteten Abbruch wiederherstellbar sind.
+| Was | Wo |
+|---|---|
+| Einstellungen des Clients (Diktat-Hotkey, Ausnahmen, Diktat-Mikrofon, Engine-URL) | `%APPDATA%\VOXA\client.json`, bearbeitbar über **Einstellungen** im Tray-Menü |
+| Arbeitsverzeichnis laufender Besprechungen (Abschnitte bis zur Bestätigung durch die Engine) | `%LOCALAPPDATA%\VOXA\besprechungen\<id>` |
+| Datenbank und Audio der Engine | Docker-Volume `voxa-data` |
 
-## Daten Und Persistenz
+## Entwicklung
 
-VOXA schreibt Laufzeitdaten in eine lokale SQLite-Datenbank:
-
-- `voxa.sqlite3` im `DICTATE_WORKDIR`
-
-Aktuell werden drei Datenbereiche genutzt:
-
-- `sessions`: Diktat-Sessions mit Zeiten, Status, Sprache, Modell, Textmenge und Fehlerstatus
-- `events`: Laufzeitereignisse wie Recording-Start, Recording-Stop, Transkriptionsabschluss und Fehler
-- `config`: persistierte Konfigurations-Overrides fuer die App
-- `transcription_jobs`: MP4-/Video-Importe mit Status, Fortschritt, Zeitstempeln und Zwischentext
-
-Persistierte Session-Daten umfassen unter anderem:
-
-- `started_at`
-- `stopped_at`
-- `transcribed_at`
-- `status`
-- `recording_duration_ms`
-- `transcription_duration_ms`
-- `end_to_end_duration_ms`
-- `input_device`
-- `language`
-- `model_name`
-- `injection_mode`
-- `text`
-- `char_count`
-- `word_count`
-- `error_message`
-
-Diese Daten werden im Dashboard und in der API fuer folgende Ansichten genutzt:
-
-- Overview
-- Transkription
-- Sessions
-- Metrics
-- Diagnostics
-- Settings
-
-Bereits vorhandene Altlaeufe aus frueheren Skript-Staenden werden nicht nachtraeglich importiert. Sichtbar sind nur Sessions und Events, die ueber den aktuellen App-Stand erzeugt wurden.
-
-## API
-
-Aktuell verfuegbare lokale Endpunkte:
-
-- `GET /api/health`
-- `GET /api/status`
-- `GET /api/config`
-- `PUT /api/config`
-- `GET /api/sessions`
-- `GET /api/sessions/{id}`
-- `GET /api/metrics/summary`
-- `POST /api/recording/start`
-- `POST /api/recording/stop`
-- `POST /api/recording/cancel`
-- `GET /api/transcriptions`
-- `GET /api/transcriptions/{id}`
-- `POST /api/transcriptions`
-- `POST /api/transcriptions/{id}/cancel`
-- `GET /api/transcriptions/events`
-
-## MP4-Transkription
-
-VOXA kann im Dashboard auch Video- und Containerdateien transkribieren.
-
-Der Ablauf ist:
-
-1. Datei im Tab `Transkription` hochladen
-2. optional eine Audio-Spur waehlen
-3. Job im Hintergrund starten
-4. Audio per `ffmpeg` in Chunks extrahieren
-5. Chunks nacheinander mit Kontext-Prompt und optionalem VAD transkribieren
-6. Fortschritt, Zwischenresultate und Abschluss im UI anzeigen
-
-Wichtige Details:
-
-- Das Feature ist fuer lange Dateien ausgelegt, auch mehrere Stunden.
-- Standardmaessig werden Medien in kuerzere Chunks verarbeitet, damit Zwischenresultate schneller sichtbar sind.
-- Standardmaessig nutzt VOXA fuer Medienjobs ein warm gecachtes CTranslate2-Modell und die batched Pipeline von `faster-whisper`.
-- `DICTATE_FASTER_WHISPER_MODEL` ist bewusst getrennt vom Legacy-`DICTATE_MODEL_FILE`, weil CTranslate2-Modelle keine `ggml-*.bin`-Dateien sind.
-- Wenn der Legacy-Backend `whisper_cpp_cli` aktiv ist und `DICTATE_WHISPER_VAD_MODEL_FILE` auf ein vorhandenes Silero-VAD-Modell zeigt, nutzt `whisper.cpp` VAD fuer Medienjobs.
-- Der Fortschritt basiert auf der bereits verarbeiteten Mediendauer.
-- Der finale Text wird als Job-Datensatz und als `transcript.txt` im Job-Ordner gespeichert.
-- Der Dashboard-Stream nutzt Server-Sent Events, damit der Fortschritt ohne manuelles Neuladen aktualisiert wird.
-- Die Audiospur ist standardmaessig `0` und kann im UI ueberschrieben werden.
-
-## Dashboard
-
-Das lokale Dashboard ist servergerendert und Teil derselben App.
-
-Aktuelle Bereiche:
-
-- Overview mit Status und Zusammenfassung
-- Transkription mit Upload, Fortschrittsbalken, Jobliste und Audio-Spur-Auswahl
-- Sessions mit gespeicherten Diktatlaeufen
-- Metrics mit aggregierten Kennzahlen
-- Diagnostics mit lokalen Gesundheitschecks
-- Settings fuer sichtbare Konfigurationswerte
-
-Der Transkriptionsbereich bietet Datei-Upload, Audio-Spur-Auswahl, Fortschrittsbalken, Jobliste und Abbruchoption.
-
-## Diagnose Und CLI
-
-Fuer Diagnose und Einzeltests bleibt `dictate.py` nutzbar:
+Testumgebung für Engine und Client (ohne GPU, gegen eine Fake-Engine):
 
 ```powershell
-python .\dictate.py list-devices
-python .\dictate.py list-system-devices
-python .\dictate.py hotkey
-python .\dictate.py reset
-python .\dictate.py transcribe --skip-clipboard
-python .\scripts\benchmark_transcription.py --audio .\recording.wav --repeat 3
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m pytest -q
 ```
 
-Das Benchmark-Script kann optional ein JSON-Manifest mit mehreren Faellen lesen und schreibt p50/p95-Latenzen, Real-Time-Factor, Backend, Modell, Device, Compute-Type, Batch-Size und Key-Term-Hits aus.
-
-Der produktive Pfad fuer die App ist trotzdem `python -m app.main`.
-
-## Tests
-
-Die Python-Tests laufen mit:
+Den Aufnahme-Helfer einzeln bauen:
 
 ```powershell
-python -m pytest tests
+powershell -NoProfile -ExecutionPolicy Bypass -File client\capture\build.ps1
 ```
 
-Zusatzpruefung:
-
-```powershell
-python -m compileall app tests dictate.py scripts
-```
-
-Abgedeckt sind unter anderem:
-
-- Config- und Audio-Core
-- Transkriptions- und Injection-Logik
-- Agent-Runtime und Hotkey-Service
-- SQLite-Repositories
-- API-Endpunkte
-- Dashboard-Smoke-Tests
-- Metriken und Diagnostik
-
-## Status
-
-Der aktuelle Stand ist eine lokale Windows-App mit gemeinsam verdrahteter Runtime fuer:
-
-- globalen Hotkey in der User-Session
-- lokale Audioaufnahme
-- Offline-Transkription ueber `faster-whisper`/CTranslate2
-- lokales Einfuegen ueber Clipboard und Paste
-- lokale API
-- lokales Dashboard
-- Persistenz fuer Sessions, Events und Config
-
-Noch offen sind vor allem:
-
-- Packaging und Autostart
+| Ordner | Inhalt |
+|---|---|
+| `client/voxa_client/` | Client: Hotkey, Diktat, Besprechung, Tray, Einstellungen |
+| `client/capture/` | Aufnahme-Helfer `VoxaCapture.exe` (C#) |
+| `engine/voxa_engine/` | Engine: API, Besprechungs-Pipeline, Hochladen, Web-UI |
+| `docs/adr/` | Architekturentscheidungen |
+| `docs/spikes/`, `spikes/` | Spike 0001 zur Besprechungs-Aufnahme mit Messwerten ([Bericht](docs/spikes/0001-besprechungs-aufnahme.md)) |

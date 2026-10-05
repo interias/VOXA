@@ -2,15 +2,15 @@
   "version": "2.0.0",
   "tasks": [
     {
-      "label": "VOXA: Start Service",
+      "label": "VOXA: Start Client",
       "type": "process",
       "command": "${workspaceFolder}\\.venv\\Scripts\\python.exe",
       "args": [
         "-m",
-        "app.main"
+        "voxa_client"
       ],
       "options": {
-        "cwd": "${workspaceFolder}"
+        "cwd": "${workspaceFolder}\\client"
       },
       "group": "build",
       "presentation": {
@@ -18,6 +18,21 @@
         "panel": "dedicated",
         "clear": false
       },
+      "problemMatcher": []
+    },
+    {
+      "label": "VOXA: Run Tests",
+      "type": "process",
+      "command": "${workspaceFolder}\\.venv\\Scripts\\python.exe",
+      "args": [
+        "-m",
+        "pytest",
+        "-q"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "group": "test",
       "problemMatcher": []
     }
   ]

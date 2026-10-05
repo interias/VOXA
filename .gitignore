@@ -8,7 +8,7 @@ __pycache__/
 .venv/
 venv/
 
-# Generated runtime files
+# Local leftovers of the removed legacy app (kept ignored so old checkouts stay clean)
 ffmpeg.pid
 recording.raw
 recording.wav
@@ -16,10 +16,9 @@ transcript.txt
 benchmark_*.txt
 benchmark_results*.json
 voxa.sqlite3
+/transcription_jobs
+/transcription_sources
 
 # OS and editor noise
 .DS_Store
 Thumbs.db
-
-/transcription_jobs
-/transcription_sources
