@@ -15,6 +15,7 @@ from app.core import (
     finalize_recording,
     get_foreground_window_handle,
     list_audio_devices,
+    list_system_audio_devices,
     reset_recording_state,
     start_recording_process,
     start_recording,
@@ -70,6 +71,8 @@ def run_action(
         )
     if action == "list-devices":
         return list_audio_devices(config)
+    if action == "list-system-devices":
+        return list_system_audio_devices()
     if action == "reset":
         return reset_recording_state(config)
 
@@ -168,7 +171,16 @@ def build_parser() -> argparse.ArgumentParser:
         description="Lokale Dictation mit ffmpeg und faster-whisper"
     )
     parser.add_argument(
-        "action", choices=["start", "stop", "transcribe", "list-devices", "hotkey", "reset"]
+        "action",
+        choices=[
+            "start",
+            "stop",
+            "transcribe",
+            "list-devices",
+            "list-system-devices",
+            "hotkey",
+            "reset",
+        ],
     )
     parser.add_argument("--audio-device")
     parser.add_argument("--skip-clipboard", action="store_true")

@@ -8,5 +8,8 @@ python-multipart>=0.0.20
 # Local transcription (optional locally; required for faster-whisper backend)
 faster-whisper>=1.0.0
 
+# Windows meeting capture (microphone + WASAPI system-audio loopback)
+PyAudioWPatch>=0.2.12.7; sys_platform == "win32"
+
 # Dev / tests
 pytest>=8.0.0

@@ -65,6 +65,31 @@ def test_agent_service_tracks_start_stop_state(tmp_path):
     ]
 
 
+def test_agent_service_can_restart_after_recorder_stop_failure(tmp_path):
+    config = make_config(tmp_path)
+    starts = []
+
+    service = AgentService(
+        config,
+        paste_after_transcription=False,
+        process_starter=lambda _config: starts.append("start") or object(),
+        process_stopper=lambda _process, _config: (_ for _ in ()).throw(
+            RuntimeError("stop failed")
+        ),
+        sound_player=lambda _event: None,
+        target_window_getter=lambda: 777,
+        session_id_factory=lambda: f"session-{len(starts)}",
+    )
+
+    service.toggle()
+    with pytest.raises(RuntimeError, match="stop failed"):
+        service.toggle()
+
+    assert service.snapshot().state == "error"
+    assert service.toggle() == "started"
+    assert starts == ["start", "start"]
+
+
 def test_agent_service_shows_overlay_only_while_recording(tmp_path):
     config = make_config(tmp_path)
     calls = []

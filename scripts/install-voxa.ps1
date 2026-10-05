@@ -68,14 +68,14 @@ function Write-VoxaBanner {
 function Write-Step {
     param([string]$Title)
     Write-Host ''
-    Write-Host "  ▶ $Title" -ForegroundColor Cyan
-    Write-Host ("  " + ('─' * [Math]::Min(58, [Math]::Max(20, $Title.Length + 4)))) -ForegroundColor DarkGray
+    Write-Host "  > $Title" -ForegroundColor Cyan
+    Write-Host ("  " + ('-' * [Math]::Min(58, [Math]::Max(20, $Title.Length + 4)))) -ForegroundColor DarkGray
 }
 
-function Write-Ok { param([string]$Message) Write-Host "    ✓ $Message" -ForegroundColor Green }
+function Write-Ok { param([string]$Message) Write-Host "    [OK] $Message" -ForegroundColor Green }
 function Write-Warn { param([string]$Message) Write-Host "    ! $Message" -ForegroundColor Yellow }
-function Write-Info { param([string]$Message) Write-Host "    · $Message" -ForegroundColor DarkGray }
-function Write-Fail { param([string]$Message) Write-Host "    ✗ $Message" -ForegroundColor Red }
+function Write-Info { param([string]$Message) Write-Host "    - $Message" -ForegroundColor DarkGray }
+function Write-Fail { param([string]$Message) Write-Host "    [FAIL] $Message" -ForegroundColor Red }
 
 function Parse-PythonVersionLine {
     param([string]$Text)

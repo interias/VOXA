@@ -43,6 +43,10 @@ logger = logging.getLogger(__name__)
 
 class ConfigUpdatePayload(BaseModel):
     audio_device: str | None = None
+    audio_capture_mode: str | None = None
+    system_audio_device: str | None = None
+    microphone_gain: float | None = None
+    system_audio_gain: float | None = None
     language: str | None = None
     ffmpeg_exe: str | None = None
     whisper_exe: str | None = None

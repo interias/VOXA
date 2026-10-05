@@ -407,6 +407,7 @@ class AgentService:
             self._session_error = None
             return text
         except Exception as exc:
+            self._process = None
             self._hide_recording_overlay()
             self._stop_transcription_progress()
             self._session_error = str(exc)

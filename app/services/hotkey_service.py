@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ctypes
+import logging
 import os
 import threading
 import time
@@ -19,6 +20,7 @@ from app.services.agent_service import AgentService
 
 WM_HOTKEY = 0x0312
 WM_QUIT = 0x0012
+logger = logging.getLogger(__name__)
 
 
 class HotkeyRegistrationError(RuntimeError):
@@ -110,7 +112,8 @@ class HotkeyService:
                 if message.message == WM_HOTKEY and message.wParam == hotkey.hotkey_id:
                     try:
                         self._agent.toggle()
-                    except RuntimeError:
+                    except Exception as exc:
+                        logger.error("Hotkey-Aktion fehlgeschlagen: %s", exc)
                         play_sound("error")
         finally:
             user32.UnregisterHotKey(None, hotkey.hotkey_id)
