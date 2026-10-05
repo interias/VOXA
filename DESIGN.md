@@ -1,0 +1,130 @@
+# VOXA Design
+
+Verbindliche Gestaltung für die Web-UI der Engine und die Client-Oberflächen (Overlays, Dialoge, Einstellungen). Das Design ist eine Schwester von BRIQNET: eine ruhige, stahlblaue Oberfläche. Farbe kommt nur über die Stimme ins Bild. Die Skizzen stammen aus der Designexploration vom 2026-10-05 (Artboards „Hell“ und „Dunkel“, privat: https://claude.ai/artifact/DAtMLnXnGzk2ooWKNtP53g). Bei Abweichungen gilt diese Datei.
+
+## Leitidee
+
+- **Die Oberfläche bleibt ruhig.** Navigation, Karten und Listen sind sachlich in Stahlblau und Grau gehalten.
+- **Farbe gehört der Stimme.** Das **Stimmspektrum** erscheint nur in Logo, Wellenformen, Pegeln und den Farben der Spuren, nie als Fläche der Oberfläche. Damit gilt dieselbe Regel wie bei BRIQNET: Hitze nur in den Daten.
+- **Die Spurfarben sind fest:** **Ich** ist immer Violett, **Gegenüber** immer Türkis, in jeder Ansicht und in beiden Modi.
+- **Rot (Rec) heißt „es wird aufgenommen“** und kommt sonst nicht vor. Ember markiert nur den aktiven Navigationspunkt.
+- Hell und dunkel folgen der Einstellung von Windows bzw. des Browsers.
+
+## Farben
+
+| Token | Hell | Dunkel | Verwendung |
+|---|---|---|---|
+| `bg` | `#F8FAFD` | `#10171F` | Seitenhintergrund |
+| `card` | `#FFFFFF` | `#17202B` | Karten, Dialoge, Transkript-Zellen |
+| `aside` | `#F0F6FC` | `#141C26` | Seitenleiste, Wellenform-Streifen |
+| `nav` | `#FFFFFF` | `#121A23` | Navigationsleiste |
+| `fg` | `#0F1926` | `#F3F5F8` | Text |
+| `muted` | `#5A6573` | `#9CA6B1` | Metadaten, Zeitstempel, Feldbezeichnungen |
+| `label` | `#4A5868` | `#8B96A3` | Abschnittsbeschriftungen in Versalien |
+| `border` | `#DDE2E6` | `rgba(255,255,255,.10)` | Rahmen |
+| `border-soft` | `#E8ECF0` | `rgba(255,255,255,.06)` | Trennlinien zwischen Zeilen |
+| `primary` / `primary-fg` | `#184470` / `#FAFCFE` | `#6FA8E0` / `#0C121A` | Hauptaktion, Fokus |
+| `ember` | `#F3562E` | `#FF6A4A` | nur Unterstrich des aktiven Navigationspunkts |
+| `ok` | `#16865A` | `#34C98B` | Engine bereit, eingefügt, Audio gelöscht |
+| `chip` | `#ECF1F5` | `#242F3D` | Chips, Status-Pille, Fortschrittsspur |
+| `selected` / `selected-border` | `#DEE9F5` / `#C5D6EA` | `#1D2836` / `#35669A` | ausgewählter Listeneintrag |
+| `input` / `input-border` | `#FFFFFF` / `#D8DFE6` | `#10171F` / `rgba(255,255,255,.15)` | Eingabefelder, Geräteauswahl |
+| `me` / `me-tint` | `#6A3FE0` / `#EFEAFF` | `#B49CFF` / `#2A2347` | Spur **Ich** |
+| `them` / `them-tint` | `#0B8C86` / `#E0F4F2` | `#2DD4BF` / `#173A38` | Spur **Gegenüber** |
+| `rec` | `#D93A22` | `#FF5A3C` | Aufnahme läuft, Aufnahme starten/beenden |
+| `overlay` / `overlay-fg` / `overlay-sub` | `#122E50` / `#FFFFFF` / `#B8C7D9` | `#17202B` / `#F3F5F8` / `#9CA6B1` | Diktat- und Besprechungs-Overlay |
+| `overlay-me` / `overlay-them` | `#B9A4FF` / `#4FD8CC` | `#B49CFF` / `#2DD4BF` | Pegel auf dem Overlay |
+
+- **Stimmspektrum, hell:** `#6A3FE0` → `#C23D9A` → `#F3562E` → `#F9AD26` → `#0BA39C`
+- **Stimmspektrum, dunkel:** `#B49CFF` → `#F472B6` → `#FF6A4A` → `#FBBF24` → `#2DD4BF`
+
+Text erreicht mindestens 4,5:1 Kontrast. Spurfarben sind als Text nur auf `bg` bzw. `card` erlaubt, sonst nur als Punkt, Strich oder Balken.
+
+## Schrift
+
+- **Geist** (400, 500, 600) für alles, **Geist Mono** (400, 500) für Zeitstempel, Dauer und Tastenkappen.
+- **Größen:**
+
+  | Element | Größe | Gewicht | Laufweite |
+  |---|---|---|---|
+  | Transkripttext | 14 px, Zeilenhöhe 1,5 | | |
+  | Bedienelemente | 13 px | | |
+  | Metadaten | 12 px | | |
+  | Abschnittsbeschriftung in Versalien | 11 px | 600 | `.14em` |
+  | Titel H1 | 20 px | 600 | |
+  | Dialogtitel | 16 px | 600 | |
+
+- **Wortmarke** „VOXA“: 15 px, 600, Laufweite `.16em`. Darunter die Zeile „DIKTAT · TRANSKRIPT“ in 9 px mit Laufweite `.28em` in `muted`.
+
+## Logo
+
+Fünf Klangsäulen links neben der Wortmarke: Höhen 10, 18, 26, 18 und 12 px, je 4 px breit, Radius 2 px, Abstand 2 px. Jede Säule hat eine Farbe aus dem Stimmspektrum, von links nach rechts.
+
+## Form
+
+- **Radius:** 8 px für Knöpfe, Felder und Transkript-Zellen. 10 px für Karten, Fenster und das Diktat-Overlay. 12 px für das Besprechungs-Overlay. Chips und Status-Pillen sind voll gerundet.
+- **Schatten, hell:** Karten `0 1px 2px rgba(24,68,112,.06), 0 1px 3px rgba(24,68,112,.05)`, Overlay `0 8px 24px rgba(18,46,80,.28)`.
+- **Schatten, dunkel:** Overlay `0 12px 32px rgba(0,0,0,.5)` mit 1 px Rahmen `border`.
+- **Bewegung:** nur Farb- und Schattenübergänge mit 0,15 s. Wellenformen und Pegel bewegen sich live, sonst animiert nichts.
+- Keine Verläufe als Flächen, keine Emoji, Symbole nur als Strich-Icons (lucide).
+
+## Web-UI der Engine
+
+- **Navigationsleiste:** 56 px hoch, Hintergrund `nav`, Rahmen unten.
+  - Inhalt: Logo, dann die Punkte Besprechungen · Hochladen · Fachbegriffe · Diagnose (13 px, 500).
+  - Der aktive Punkt ist `fg` mit 2 px Unterstrich in `ember`.
+  - Rechts sitzt die Status-Pille: Punkt `ok`, „Engine bereit“, dazu Modell und Gerät.
+- **Seitenleiste** „Besprechungen“, 270 px, Hintergrund `aside`.
+  - Jeder Eintrag zeigt Titel (13 px, 600), Datum und Dauer, gegebenenfalls ein Chip „Gemischte Spur“ und den Status.
+  - Status „Wird transkribiert“ hat einen Fortschrittsbalken (48 × 4 px) mit Prozentwert. Ist das Transkript fertig, steht nur der Status.
+  - Der ausgewählte Eintrag hat `selected` mit `selected-border`.
+- **Kopf eines Transkripts:**
+  - Titel H1.
+  - Darunter Datum, Dauer und die Legende der Spuren (Punkt in Spurfarbe, „Ich · Headset“, „Gegenüber · Systemaudio“).
+  - Rechts die Symbolknöpfe Suchen und Herunterladen, dazu die Hauptaktion „Transkript kopieren“.
+  - Darunter der Hinweis mit Haken in `ok`: „Audio nach dem Transkribieren gelöscht“.
+- **Transkript mit zwei Spuren:**
+  - Oben ein Streifen mit der doppelten Wellenform, eine Zeile je Spur, beschriftet und eingefärbt in `me` bzw. `them`.
+  - Darunter ein Raster `72px | 1fr | 1fr`: Zeitstempel in Mono, Spalte **ICH**, Spalte **GEGENÜBER**. Die Spaltenköpfe sind Versalien in Spurfarbe.
+  - Jede Äußerung ist eine Zelle in `card` mit Rahmen, oben links ein Strich von 18 × 2 px in Spurfarbe. Sie steht in der Spalte ihrer Spur, die andere Spalte bleibt leer.
+- **Gemischte Spur:** nur eine Textspalte, keine Sprecher, Wellenform einzeilig in `muted`.
+- **Telefonbreite:** Die Seitenleiste rutscht über den Inhalt, und die beiden Spalten werden zu einer Spalte mit Sprecher-Chip.
+
+## Client-Oberflächen
+
+- **Diktat-Overlay:** schwebende Pille in `overlay`, Radius 10 px, unten mittig über der Taskleiste. Links das Zeichen, daneben Titel (13 px, 600) und Untertitel (11 px, `overlay-sub`).
+
+  | Zustand | Zeichen | Titel | Untertitel |
+  |---|---|---|---|
+  | hört zu | Wellenform in Spektrumfarben | „Hört zu“ | „Ctrl+D loslassen zum Einfügen“ |
+  | transkribiert | drei Punkte | „Transkribiert“ | Dauer |
+  | eingefügt | Haken auf `ok` | „Eingefügt“ | Ziel-App und Wortzahl |
+  | Fehler | | „Nicht eingefügt“ | kurze Ursache, `rec` als Akzent |
+
+  Das Overlay verschwindet 1,5 s nach „eingefügt“.
+- **Besprechungs-Overlay:** Karte in `overlay`, Radius 12 px.
+  - Oben ein Punkt in `rec` mit Halo, „Besprechung läuft“, die Dauer in Mono und ein Beenden-Knopf (Symbol Stopp auf `rec`).
+  - Darunter eine Pegelzeile je Spur, „Ich“ in `overlay-me` und „Gegenüber“ in `overlay-them`.
+  - Die Fußzeile zeigt den Stand des Uploads bzw. einen Hinweis bei einem Gerätewechsel.
+- **Einwilligungsdialog „Besprechung starten“:** Karte.
+  - Geräteauswahl für das Besprechungs-Mikrofon (Hinweis „wie Diktat-Mikrofon“) und die Gegenüber-Quelle (Besprechungs-App oder Wiedergabegerät).
+  - Checkbox „Alle Teilnehmenden wissen, dass ich aufnehme.“
+  - Knöpfe: Abbrechen (sekundär) und „Aufnahme starten“ (`rec`, weißer Punkt).
+- **Einstellungen:** Karte.
+  - Diktat-Hotkey als Tastenkappen (Mono, Innenschatten unten) mit dem Hinweis „halten diktiert · antippen reicht weiter“.
+  - „Hotkey ignorieren in“ als Chips mit Entfernen-Knopf und einem gestrichelten Plus-Knopf.
+  - Geräteauswahl für das Diktat-Mikrofon.
+- **Geräteauswahl:** Feld mit 36 px Höhe, Gerätesymbol, Name und Pfeil nach unten. „Windows-Standard“ steht oben in der Liste.
+
+## Bedienelemente
+
+- **Knöpfe:** 36 px hoch, Radius 8 px.
+  - Standard ist ein reiner Symbolknopf (36 × 36) mit `aria-label` und `title` auf Deutsch.
+  - Text plus Symbol nur für die eine Hauptaktion einer Fläche (Füllung `primary`) und für Dialogaktionen.
+- **Fokus:** 2 px Ring in `primary` mit Abstand.
+- **Klickflächen:** mindestens 32 px, in Overlays 32 px für den Beenden-Knopf.
+- **Barrierefreiheit:** echte `<button>`, `<a>` und `<input>`-Elemente mit `<label>`. Farbe trägt nie allein Bedeutung, Spuren sind immer zusätzlich beschriftet.
+
+## Sprache
+
+Die Texte duzen und sind knapp und sachlich. Begriffe stehen exakt wie in `CONTEXT.md`: Diktat, Besprechung, Spur, Transkript, Wiedergabegerät usw.
