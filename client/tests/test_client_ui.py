@@ -1,0 +1,83 @@
+"""Overlay texts, tray logo and menu, settings dialog helpers (no window is opened)."""
+
+from __future__ import annotations
+
+from voxa_client.audio import InputDevice
+from voxa_client.overlay import (
+    ERROR_HIDE_MS,
+    INSERTED_HIDE_MS,
+    error_content,
+    format_duration,
+    inserted_content,
+    listening_content,
+    transcribing_content,
+)
+from voxa_client.settings import DeviceChoice
+from voxa_client.settings_dialog import MISSING_SUFFIX, device_options, hotkey_from_tk
+from voxa_client.theme import DARK, LIGHT, font_families
+from voxa_client.tray import LOGO_HEIGHTS, logo_image
+
+
+def test_overlay_states_follow_design():
+    assert listening_content("Ctrl+D", False, None).subtitle == "Ctrl+D loslassen zum Einfügen"
+    assert listening_content("Ctrl+D", True, None).subtitle == "Ctrl+D antippen zum Einfügen"
+    assert listening_content("Ctrl+D", False, "Hinweis").subtitle == "Hinweis"
+    assert transcribing_content(75.4).subtitle == "1:15"
+    inserted = inserted_content("Code", 1)
+    assert (inserted.title, inserted.subtitle, inserted.hide_after_ms) == ("Eingefügt", "Code · 1 Wort", 1500)
+    assert INSERTED_HIDE_MS == 1500
+    error = error_content("Engine nicht erreichbar")
+    assert (error.title, error.hide_after_ms) == ("Nicht eingefügt", ERROR_HIDE_MS)
+    assert listening_content("Ctrl+D", False, None).hide_after_ms is None
+
+
+def test_format_duration():
+    assert format_duration(0.2) == "0:00"
+    assert format_duration(9.6) == "0:10"
+    assert format_duration(600) == "10:00"
+
+
+def test_logo_has_five_spectrum_columns():
+    image = logo_image(light=True, size=28)
+    assert image.size == (28, 28) and image.mode == "RGBA"
+    middle_row = [image.getpixel((x, 14)) for x in range(28)]
+    colours = []
+    for pixel in middle_row:
+        hex_colour = "#{:02X}{:02X}{:02X}".format(*pixel[:3])
+        if pixel[3] and hex_colour not in colours:
+            colours.append(hex_colour)
+    assert colours == list(LIGHT["spectrum"])
+    assert len(LOGO_HEIGHTS) == 5
+    assert logo_image(light=False).getpixel((32, 32))[:3] == tuple(
+        int(DARK["spectrum"][2][i:i + 2], 16) for i in (1, 3, 5)
+    )
+
+
+def test_tray_menu_entries():
+    from voxa_client.app import ClientApp
+
+    app = ClientApp.__new__(ClientApp)
+    labels = [entry.label for entry in ClientApp.menu_entries(app)]
+    assert labels == ["Einstellungen", "Web-UI öffnen", "Beenden"]
+
+
+def test_hotkey_from_tk_events():
+    assert hotkey_from_tk("d", 0x0004) == "Ctrl+D"
+    assert hotkey_from_tk("space", 0x0004 | 0x0001) == "Ctrl+Shift+Space"
+    assert hotkey_from_tk("F9", 0x20000) == "Alt+F9"
+    assert hotkey_from_tk("Control_L", 0x0004) is None
+    assert hotkey_from_tk("adiaeresis", 0x0004) is None
+
+
+def test_device_options_put_windows_default_first_and_keep_missing_device():
+    devices = [InputDevice("{a}", "Webcam", True), InputDevice("{b}", "Headset")]
+    options = device_options(devices, DeviceChoice("{b}", "Headset"))
+    assert [label for label, _ in options] == ["Windows-Standard", "Webcam", "Headset"]
+    assert options[0][1].is_default
+    missing = device_options(devices, DeviceChoice("{c}", "USB-Mikrofon"))
+    assert missing[-1] == ("USB-Mikrofon" + MISSING_SUFFIX, DeviceChoice("{c}", "USB-Mikrofon"))
+
+
+def test_fonts_fall_back_to_windows():
+    assert font_families(["Segoe UI", "Consolas"]) == ("Segoe UI", "Consolas")
+    assert font_families(["Geist", "Geist Mono"]) == ("Geist", "Geist Mono")
