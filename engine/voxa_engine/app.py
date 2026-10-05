@@ -23,6 +23,7 @@ from fastapi import (
     Response,
     UploadFile,
 )
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
@@ -36,6 +37,7 @@ from .db import (
     read_fachbegriffe,
     replace_fachbegriffe,
 )
+from .hochladen import Hochladen
 from .transcriber import SpeachesTranscriber, Transcriber, TranscriberError
 
 SSE_KEEPALIVE_SECONDS = 15.0
@@ -60,6 +62,10 @@ def get_config(request: Request) -> EngineConfig:
 
 def get_pipeline(request: Request) -> BesprechungPipeline:
     return request.app.state.besprechungen
+
+
+def get_hochladen(request: Request) -> Hochladen:
+    return request.app.state.hochladen
 
 
 def current_prompt(request: Request) -> str:
@@ -96,6 +102,10 @@ def create_app(
         language=config.language,
         user_id=user_id,
     )
+    hochladen = Hochladen(
+        pipeline, config.audio_dir, ffmpeg=config.ffmpeg, ffprobe=config.ffprobe
+    )
+    hochladen.aufraeumen()
     pipeline.start()
 
     @asynccontextmanager
@@ -103,6 +113,7 @@ def create_app(
         try:
             yield
         finally:
+            hochladen.schliessen()
             pipeline.close()
             connection.close()
             close = getattr(transcriber, "close", None)
@@ -116,6 +127,7 @@ def create_app(
     app.state.user_id = user_id
     app.state.database_lock = database_lock
     app.state.besprechungen = pipeline
+    app.state.hochladen = hochladen
 
     @app.get("/api/health")
     def health(
@@ -220,6 +232,39 @@ def create_app(
         if not created:
             response.status_code = 200
         return {**abschnitt, "doppelt": not created}
+
+    @app.put("/api/besprechungen/{besprechung_id}/datei", status_code=202)
+    async def datei_hochladen(
+        besprechung_id: str,
+        request: Request,
+        dateiname: str,
+        hochladen: Hochladen = Depends(get_hochladen),
+    ) -> dict:
+        """Recording (MP4, WAV, M4A) of a Besprechung with a Gemischte Spur as the raw body.
+
+        Streamed to disk in blocks; answers once the file is checked, the Umwandlung
+        into Abschnitte runs in the background (progress in the status snapshot).
+        """
+        try:
+            umwandlung = await run_in_threadpool(hochladen.annehmen, besprechung_id, dateiname)
+        except BesprechungError as exc:
+            raise _http_error(exc) from exc
+        partial = umwandlung.original.with_name(umwandlung.original.name + ".part")
+        try:
+            with partial.open("wb") as target:
+                async for block in request.stream():
+                    if umwandlung.abgebrochen:
+                        break
+                    target.write(block)
+            if not umwandlung.abgebrochen:
+                partial.replace(umwandlung.original)
+        except BaseException:
+            await run_in_threadpool(hochladen.unterbrochen, besprechung_id, umwandlung)
+            raise
+        try:
+            return await run_in_threadpool(hochladen.starten, besprechung_id, umwandlung)
+        except BesprechungError as exc:
+            raise _http_error(exc) from exc
 
     @app.post("/api/besprechungen/{besprechung_id}/beenden", status_code=202)
     def besprechung_beenden(

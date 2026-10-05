@@ -19,6 +19,8 @@ class EngineConfig:
     speaches_timeout_seconds: float = 120.0
     database_path: Path = Path("voxa-engine.sqlite3")
     work_dir: Path | None = None
+    ffmpeg: str = "ffmpeg"
+    ffprobe: str = "ffprobe"
 
     @property
     def audio_dir(self) -> Path:
@@ -44,4 +46,6 @@ class EngineConfig:
             speaches_timeout_seconds=float(env.get("VOXA_SPEACHES_TIMEOUT", "120")),
             database_path=Path(env.get("VOXA_DATABASE_PATH", "voxa-engine.sqlite3")),
             work_dir=Path(env["VOXA_WORK_DIR"]) if env.get("VOXA_WORK_DIR") else None,
+            ffmpeg=env.get("VOXA_FFMPEG") or "ffmpeg",
+            ffprobe=env.get("VOXA_FFPROBE") or "ffprobe",
         )

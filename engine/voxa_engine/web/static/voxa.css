@@ -256,6 +256,9 @@ input[type="search"]:focus, textarea:focus { border-color: var(--primary); outli
 .knopf { padding: 0 14px; border: 1px solid transparent; }
 .knopf--primaer { background: var(--primary); color: var(--primary-fg); }
 .knopf--primaer:hover { box-shadow: var(--schatten-karte), 0 0 0 1px var(--primary); }
+.knopf--sekundaer { background: var(--card); color: var(--fg); border-color: var(--border); }
+.knopf--sekundaer:hover { background: var(--chip); }
+a.knopf { text-decoration: none; }
 .knopf .icon--kopiert, .knopf.ist-kopiert .icon--kopieren { display: none; }
 .knopf.ist-kopiert .icon--kopiert { display: block; }
 
@@ -285,6 +288,40 @@ input[type="search"]:focus, textarea:focus { border-color: var(--primary); outli
 .formular__fuss .knopf { margin-left: auto; }
 .rueckmeldung { font-size: 12px; }
 .rueckmeldung.ist-ok { color: var(--ok); }
+
+/* -- Hochladen --------------------------------------------------------------- */
+
+.feld {
+  width: 100%; height: 36px; padding: 0 12px;
+  font: inherit; font-size: 13px; color: var(--fg);
+  background: var(--input);
+  border: 1px solid var(--input-border);
+  border-radius: 8px;
+  transition: border-color .15s, box-shadow .15s;
+}
+.feld:focus { border-color: var(--primary); outline: none; box-shadow: 0 0 0 1px var(--primary); }
+
+.ablage {
+  display: flex; flex-direction: column; align-items: center; gap: 6px;
+  padding: 28px 16px;
+  border: 1px dashed var(--input-border);
+  border-radius: 8px;
+  background: var(--aside);
+  text-align: center; cursor: pointer;
+  overflow-wrap: anywhere;
+  transition: background-color .15s, border-color .15s;
+}
+.ablage .icon { width: 20px; height: 20px; color: var(--muted); }
+.ablage:hover, .ablage.ist-ueber { background: var(--selected); border-color: var(--selected-border); }
+.datei:focus-visible + .ablage { outline: 2px solid var(--primary); outline-offset: 2px; }
+
+.verlauf { display: flex; flex-direction: column; gap: 12px; }
+.schritte { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.schritt { display: grid; grid-template-columns: 110px minmax(0, 1fr) 48px; align-items: center; gap: 12px; color: var(--muted); }
+.schritt .fortschritt--gross { width: 100%; max-width: none; }
+.schritt .prozent { text-align: right; }
+.schritt[data-zustand="laeuft"], .schritt[data-zustand="fertig"] { color: var(--fg); }
+.verlauf .formular__fuss .knopf--sekundaer { margin-left: 0; }
 
 /* -- Transkript ------------------------------------------------------------ */
 
@@ -412,6 +449,27 @@ mark { background: var(--selected); color: inherit; border-radius: 3px; box-shad
   .karten { grid-template-columns: 1fr; }
   .werte { grid-template-columns: 1fr; gap: 2px; }
   .werte dd { margin-bottom: 8px; }
+}
+
+/* Four navigation points do not fit next to logo and pill: they get a row of their own. */
+@media (max-width: 600px) {
+  :root { --nav-hoehe: 96px; }
+  .navleiste {
+    display: grid;
+    grid-template-columns: auto auto minmax(0, 1fr) auto;
+    grid-template-rows: 56px 40px;
+    column-gap: 12px;
+  }
+  .navleiste > * { grid-row: 1; }
+  .navleiste .status-pille { grid-column: 4; justify-self: end; margin-left: 0; }
+  .navleiste .hauptnavigation {
+    grid-row: 2; grid-column: 1 / -1;
+    justify-content: space-between; gap: 12px;
+    margin: 0 -12px; padding: 0 12px;
+    border-top: 1px solid var(--border-soft);
+  }
+  .schritt { grid-template-columns: 1fr 48px; gap: 4px 12px; }
+  .schritt__name { grid-column: 1 / -1; }
 }
 
 @media (max-width: 480px) {

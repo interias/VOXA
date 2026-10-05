@@ -5,6 +5,10 @@ A single worker thread transcribes them in arrival order (speaches is serial on
 one GPU anyway). `beenden` queues the final step behind all Abschnitte received
 so far: interleave the segments of all Spuren by time, store the Transkript and
 delete all audio of the Besprechung.
+
+An uploaded recording (`hochladen.py`) runs through the same pipeline: its
+Umwandlung registers here, so the snapshot reports its progress and
+`abbrechen` stops it.
 """
 
 from __future__ import annotations
@@ -20,6 +24,7 @@ import threading
 import uuid
 from collections.abc import Iterable
 from pathlib import Path
+from typing import Protocol
 
 from .db import fachbegriffe_prompt, read_fachbegriffe
 from .huellkurve import SCHRITT_SEKUNDEN, berechne_huellkurve
@@ -44,6 +49,17 @@ class BesprechungError(Exception):
         self.detail = detail
 
 
+class Umwandlungsstand(Protocol):
+    """An Umwandlung of an uploaded file as the pipeline sees it (see `hochladen.Umwandlung`)."""
+
+    @property
+    def aktiv(self) -> bool: ...
+
+    def zustand(self) -> dict: ...
+
+    def abbrechen(self) -> None: ...
+
+
 class BesprechungPipeline:
     def __init__(
         self,
@@ -64,6 +80,7 @@ class BesprechungPipeline:
         self._jobs: queue.Queue[tuple[str, object] | None] = queue.Queue()
         self._subscribers: dict[str, list[queue.Queue[dict]]] = {}
         self._worker: threading.Thread | None = None
+        self._umwandlungen: dict[str, Umwandlungsstand] = {}
 
     # -- lifecycle -----------------------------------------------------------
 
@@ -144,10 +161,14 @@ class BesprechungPipeline:
         start_seconds: float,
         audio: bytes,
         filename: str | None = None,
+        *,
+        aus_datei: bool = False,
     ) -> tuple[dict, bool]:
         """Store an Abschnitt and queue it; return (abschnitt, created).
 
-        Uploading the same (Besprechung, Spur, Nummer) again is a no-op.
+        Uploading the same (Besprechung, Spur, Nummer) again is a no-op. A
+        Besprechung with an uploaded file takes Abschnitte only from its
+        Umwandlung (`aus_datei`).
         """
         if not audio:
             raise BesprechungError(400, "Leere Audiodatei.")
@@ -161,6 +182,10 @@ class BesprechungPipeline:
             ).fetchone()
             if spur is None:
                 raise BesprechungError(404, f"Spur {art} gehört nicht zu dieser Besprechung.")
+            if besprechung_id in self._umwandlungen and not aus_datei:
+                raise BesprechungError(
+                    409, "Das Audio dieser Besprechung kommt aus einer hochgeladenen Datei."
+                )
             existing = self._db.execute(
                 "SELECT * FROM abschnitte WHERE spur_id = ? AND nummer = ?",
                 (spur["id"], nummer),
@@ -203,6 +228,9 @@ class BesprechungPipeline:
                 raise BesprechungError(409, "Besprechung wurde abgebrochen.")
             if status in ("wird_transkribiert", "fertig"):
                 return self._snapshot(besprechung_id)
+            umwandlung = self._umwandlungen.get(besprechung_id)
+            if umwandlung is not None and umwandlung.aktiv:
+                raise BesprechungError(409, "Die hochgeladene Datei wird noch umgewandelt.")
             with self._db:
                 retry = self._db.execute(
                     """SELECT a.id FROM abschnitte a JOIN spuren s ON s.id = a.spur_id
@@ -236,6 +264,9 @@ class BesprechungPipeline:
             if status == "fertig":
                 raise BesprechungError(409, "Das Transkript liegt bereits vor.")
             if status != "abgebrochen":
+                umwandlung = self._umwandlungen.get(besprechung_id)
+                if umwandlung is not None:
+                    umwandlung.abbrechen()  # stops ffmpeg before its files are deleted
                 with self._db:
                     self._db.execute(
                         """UPDATE besprechungen SET status = 'abgebrochen', fehlergrund = NULL,
@@ -342,6 +373,68 @@ class BesprechungPipeline:
                 listeners.remove(events)
             if not listeners:
                 self._subscribers.pop(besprechung_id, None)
+
+    # -- uploaded recordings (hochladen.py) ----------------------------------
+
+    def umwandlung_anmelden(self, besprechung_id: str, umwandlung: Umwandlungsstand) -> None:
+        """Accept the uploaded file of a Besprechung with a Gemischte Spur, at most once."""
+        with self._lock:
+            besprechung = self._require(besprechung_id)
+            arten = [
+                row["art"]
+                for row in self._db.execute(
+                    "SELECT art FROM spuren WHERE besprechung_id = ?", (besprechung_id,)
+                )
+            ]
+            if arten != ["gemischt"]:
+                raise BesprechungError(
+                    409, "Nur eine Besprechung mit Gemischter Spur nimmt eine Datei an."
+                )
+            if besprechung["status"] != "laeuft":
+                raise BesprechungError(
+                    409, f"Besprechung nimmt keine Datei mehr an ({besprechung['status']})."
+                )
+            eingegangen = self._db.execute(
+                """SELECT COUNT(*) FROM abschnitte a JOIN spuren s ON s.id = a.spur_id
+                   WHERE s.besprechung_id = ?""",
+                (besprechung_id,),
+            ).fetchone()[0]
+            if besprechung_id in self._umwandlungen or eingegangen:
+                raise BesprechungError(409, "Für diese Besprechung liegt schon Audio vor.")
+            self._umwandlungen[besprechung_id] = umwandlung
+            self._notify(besprechung_id)
+
+    def umwandlung_melden(self, besprechung_id: str) -> None:
+        """Push the current snapshot (with the Umwandlung progress) to the subscribers."""
+        with self._lock:
+            self._notify(besprechung_id)
+
+    def umwandlung_fehlgeschlagen(self, besprechung_id: str, grund: str) -> None:
+        """The upload could not be turned into Abschnitte: `fehler`, all audio deleted.
+
+        Unlike a failed transcription there is nothing worth keeping: the file is
+        unreadable, or it has to be uploaded again anyway.
+        """
+        with self._lock:
+            row = self._db.execute(
+                "SELECT status FROM besprechungen WHERE id = ?", (besprechung_id,)
+            ).fetchone()
+            if row is None or row["status"] != "laeuft":
+                return
+            with self._db:
+                self._db.execute(
+                    """UPDATE besprechungen SET status = 'fehler', fehlergrund = ?,
+                       beendet_am = COALESCE(beendet_am, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+                       WHERE id = ?""",
+                    (grund, besprechung_id),
+                )
+                self._db.execute(
+                    """UPDATE abschnitte SET status = 'verworfen', datei = NULL
+                       WHERE spur_id IN (SELECT id FROM spuren WHERE besprechung_id = ?)""",
+                    (besprechung_id,),
+                )
+            self._delete_audio(besprechung_id)
+            self._notify(besprechung_id)
 
     # -- worker --------------------------------------------------------------
 
@@ -569,6 +662,7 @@ class BesprechungPipeline:
                WHERE s.besprechung_id = ? GROUP BY s.id ORDER BY s.id""",
             (besprechung_id,),
         ).fetchall()
+        umwandlung = self._umwandlungen.get(besprechung_id)
         return {
             "id": besprechung["id"],
             "titel": besprechung["titel"],
@@ -591,6 +685,7 @@ class BesprechungPipeline:
                 }
                 for row in spuren
             ],
+            "umwandlung": umwandlung.zustand() if umwandlung is not None else None,
         }
 
 

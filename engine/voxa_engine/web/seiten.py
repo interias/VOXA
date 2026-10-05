@@ -13,10 +13,10 @@ from html import escape
 from .. import __version__
 from .export import dauer_text, datum_text, titel_text, transkript_text, zeitstempel
 
-# Main navigation: (key, label, href). #13 adds ("hochladen", "Hochladen", "/hochladen")
-# after "besprechungen"; pages pass their key as `aktiv`.
+# Main navigation: (key, label, href); pages pass their key as `aktiv`.
 NAVIGATION: list[tuple[str, str, str]] = [
     ("besprechungen", "Besprechungen", "/besprechungen"),
+    ("hochladen", "Hochladen", "/hochladen"),
     ("fachbegriffe", "Fachbegriffe", "/fachbegriffe"),
     ("diagnose", "Diagnose", "/diagnose"),
 ]
@@ -29,6 +29,8 @@ STATUS_TEXT = {
     "abgebrochen": "Abgebrochen",
 }
 LIVE_STATUS = ("laeuft", "wird_transkribiert")
+
+ERLAUBTE_DATEIEN = ".mp4,.wav,.m4a,video/mp4,audio/mp4,audio/wav"
 
 SPUR_LEGENDE = {
     "eigene": "Ich · Mikrofon",
@@ -54,6 +56,11 @@ _ICONS = {
     ),
     "haken": '<path d="M20 6 9 17l-5-5"/>',
     "menue": '<path d="M4 6h16"/><path d="M4 12h16"/><path d="M4 18h16"/>',
+    "hochladen": (
+        '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>'
+        '<path d="m17 8-5-5-5 5"/><path d="M12 3v12"/>'
+    ),
+    "schliessen": '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
 }
 
 
@@ -164,6 +171,14 @@ def _fortschritt(besprechung: dict, klasse: str = "fortschritt") -> str:
     )
 
 
+def _status_text(besprechung: dict) -> str:
+    """An uploaded Besprechung is not recorded: no "Wird aufgenommen", no Rec."""
+    if besprechung["status"] == "laeuft" and _ist_gemischt(besprechung):
+        umwandlung = besprechung.get("umwandlung") or {}
+        return "Wird umgewandelt" if umwandlung.get("status") == "laeuft" else "Wird hochgeladen"
+    return STATUS_TEXT[besprechung["status"]]
+
+
 def status_html(besprechung: dict) -> str:
     status = besprechung["status"]
     live = (
@@ -171,8 +186,8 @@ def status_html(besprechung: dict) -> str:
         if status in LIVE_STATUS
         else ""
     )
-    inhalt = f'<span class="status__text">{e(STATUS_TEXT[status])}</span>'
-    if status == "laeuft":
+    inhalt = f'<span class="status__text">{e(_status_text(besprechung))}</span>'
+    if status == "laeuft" and not _ist_gemischt(besprechung):
         inhalt = f'<span class="punkt punkt--rec" aria-hidden="true"></span>{inhalt}'
     elif status == "wird_transkribiert":
         inhalt += _fortschritt(besprechung)
@@ -334,6 +349,11 @@ def besprechung_detail(
 {_transkript_raster(besprechung, transkript, suche)}
 <label class="sr-only" for="kopiertext">Transkript als Text</label>
 <textarea id="kopiertext" class="kopiertext" readonly hidden>{e(transkript_text(besprechung, transkript))}</textarea>"""
+    elif status == "laeuft" and _ist_gemischt(besprechung):
+        hauptteil = f"""<div class="karte zustand">
+<p>{status_html(besprechung)}</p>
+<p>Die Aufnahme wird hochgeladen und in Abschnitte umgewandelt. Danach wird sie transkribiert.</p>
+</div>"""
     elif status == "laeuft":
         hauptteil = f"""<div class="karte zustand">
 <p>{status_html(besprechung)}</p>
@@ -346,10 +366,15 @@ def besprechung_detail(
 </div>
 {_wellenform(wellenform)}"""
     elif status == "fehler":
+        audio_hinweis = (
+            "Das Audio bleibt erhalten, bis das Transkript fertig ist."
+            if besprechung["abschnitte_eingegangen"] or not _ist_gemischt(besprechung)
+            else "Die hochgeladene Datei ist gelöscht. Lade sie erneut hoch."
+        )
         hauptteil = f"""<div class="karte zustand">
 <p><strong>Das Transkript konnte nicht erstellt werden.</strong></p>
 <p>{e(besprechung["fehlergrund"] or "Unbekannter Fehler.")}</p>
-<p class="meta">Das Audio bleibt erhalten, bis das Transkript fertig ist.</p>
+<p class="meta">{e(audio_hinweis)}</p>
 </div>"""
     else:
         hauptteil = """<div class="karte zustand">
@@ -372,6 +397,50 @@ def nicht_gefunden() -> str:
         '<div class="leerzustand"><h1>Nicht gefunden</h1>'
         '<p>Diese Besprechung gibt es nicht. <a href="/besprechungen">Zu den Besprechungen</a></p></div>'
     )
+
+
+# -- Hochladen ---------------------------------------------------------------
+
+
+def hochladen() -> str:
+    """Upload form; voxa.js drives upload, Umwandlung and Transkript progress."""
+    schritte = "".join(
+        f"""<li class="schritt" data-schritt="{key}" data-zustand="wartet">
+<span class="schritt__name">{e(name)}</span>
+<span class="fortschritt fortschritt--gross" role="progressbar" aria-label="{e(name)}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span style="width:0%"></span></span>
+<span class="mono prozent">0&#8239;%</span>
+</li>"""
+        for key, name in (
+            ("hochladen", "Hochladen"),
+            ("umwandeln", "Umwandeln"),
+            ("transkribieren", "Transkribieren"),
+        )
+    )
+    return f"""<section class="karte schmal hochladen" data-hochladen>
+<h1>Aufnahme hochladen</h1>
+<p class="meta">Eine MP4-, WAV- oder M4A-Datei, zum Beispiel aus Teams, wird zu einer Besprechung mit Gemischter Spur: ein Transkript in einer Spalte, ohne Zuordnung zu Sprechern. Das Audio wird gelöscht, sobald das Transkript fertig ist.</p>
+<form class="formular" data-hochladen-formular>
+<input id="datei" class="datei sr-only" type="file" name="datei" accept="{ERLAUBTE_DATEIEN}">
+<label class="ablage" for="datei" data-ablage>
+{icon("hochladen")}<span><strong>Datei wählen</strong> oder hierher ziehen</span>
+<span class="meta" data-dateiname>MP4, WAV oder M4A</span>
+</label>
+<label class="feldname" for="titel">Titel (optional, sonst der Dateiname)</label>
+<input id="titel" class="feld" type="text" name="titel" autocomplete="off">
+<div class="formular__fuss">
+<span class="rueckmeldung" role="status" data-rueckmeldung></span>
+<button class="knopf knopf--primaer" type="submit">{icon("hochladen")}<span>Hochladen</span></button>
+</div>
+</form>
+<div class="verlauf" data-verlauf hidden>
+<ol class="schritte">{schritte}</ol>
+<p class="rueckmeldung" role="status" aria-live="polite" data-meldung></p>
+<div class="formular__fuss">
+<button class="knopf knopf--sekundaer" type="button" data-abbrechen>{icon("schliessen")}<span>Abbrechen</span></button>
+<a class="knopf knopf--primaer" href="/besprechungen" data-zum-transkript hidden><span>Zum Transkript</span></a>
+</div>
+</div>
+</section>"""
 
 
 # -- Fachbegriffe ------------------------------------------------------------
