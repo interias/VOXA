@@ -69,6 +69,15 @@ CREATE TABLE IF NOT EXISTS abschnitt_segmente (
     text TEXT NOT NULL
 );
 
+-- Coarse level envelope of one Abschnitt (WAV only), kept after the audio is
+-- deleted: `werte` is a JSON list of peak levels 0..1, one per `schritt` seconds.
+CREATE TABLE IF NOT EXISTS abschnitt_huellkurven (
+    abschnitt_id INTEGER PRIMARY KEY REFERENCES abschnitte(id) ON DELETE CASCADE,
+    schritt REAL NOT NULL,
+    dauer REAL NOT NULL,
+    werte TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS transkripte (
     id INTEGER PRIMARY KEY,
     besprechung_id TEXT NOT NULL UNIQUE REFERENCES besprechungen(id) ON DELETE CASCADE,

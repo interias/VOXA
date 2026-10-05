@@ -9,7 +9,9 @@ delete all audio of the Besprechung.
 
 from __future__ import annotations
 
+import json
 import logging
+import math
 import queue
 import re
 import shutil
@@ -20,6 +22,7 @@ from collections.abc import Iterable
 from pathlib import Path
 
 from .db import fachbegriffe_prompt, read_fachbegriffe
+from .huellkurve import SCHRITT_SEKUNDEN, berechne_huellkurve
 from .transcriber import Transcriber, TranscriberError
 
 logger = logging.getLogger(__name__)
@@ -240,12 +243,13 @@ class BesprechungPipeline:
                            WHERE id = ?""",
                         (besprechung_id,),
                     )
-                    self._db.execute(
-                        """DELETE FROM abschnitt_segmente WHERE abschnitt_id IN (
-                               SELECT a.id FROM abschnitte a JOIN spuren s ON s.id = a.spur_id
-                               WHERE s.besprechung_id = ?)""",
-                        (besprechung_id,),
-                    )
+                    for table in ("abschnitt_segmente", "abschnitt_huellkurven"):
+                        self._db.execute(
+                            f"""DELETE FROM {table} WHERE abschnitt_id IN (
+                                   SELECT a.id FROM abschnitte a JOIN spuren s ON s.id = a.spur_id
+                                   WHERE s.besprechung_id = ?)""",
+                            (besprechung_id,),
+                        )
                     self._db.execute(
                         """UPDATE abschnitte SET status = 'verworfen', datei = NULL
                            WHERE spur_id IN (SELECT id FROM spuren WHERE besprechung_id = ?)""",
@@ -281,6 +285,44 @@ class BesprechungPipeline:
                     "text": row["text"],
                 }
                 for row in rows
+            ],
+        }
+
+    def wellenform(self, besprechung_id: str) -> dict:
+        """Envelope of every Spur on the Besprechung timeline, one value per `schritt`.
+
+        Built from the stored Abschnitt envelopes, so it outlives the audio.
+        Abschnitte without an envelope (not WAV, not yet transcribed) stay silent.
+        """
+        with self._lock:
+            self._require(besprechung_id)
+            spuren = self._db.execute(
+                "SELECT id, art FROM spuren WHERE besprechung_id = ? ORDER BY id",
+                (besprechung_id,),
+            ).fetchall()
+            rows = self._db.execute(
+                """SELECT a.spur_id, a.start_seconds, h.schritt, h.werte
+                   FROM abschnitt_huellkurven h JOIN abschnitte a ON a.id = h.abschnitt_id
+                   JOIN spuren s ON s.id = a.spur_id WHERE s.besprechung_id = ?""",
+                (besprechung_id,),
+            ).fetchall()
+            dauer = self._dauer(besprechung_id)
+        length = math.ceil(dauer / SCHRITT_SEKUNDEN) if dauer else 0
+        werte = {spur["id"]: [0.0] * length for spur in spuren}
+        for row in rows if length else ():
+            target = werte[row["spur_id"]]
+            offset = row["start_seconds"] / SCHRITT_SEKUNDEN
+            step = row["schritt"] / SCHRITT_SEKUNDEN
+            for index, value in enumerate(json.loads(row["werte"])):
+                position = min(length - 1, int(offset + index * step))
+                target[position] = max(target[position], value)
+        return {
+            "besprechung_id": besprechung_id,
+            "schritt": SCHRITT_SEKUNDEN,
+            "dauer_sekunden": dauer,
+            "spuren": [
+                {"spur": spur["art"], "sprecher": SPRECHER[spur["art"]], "werte": werte[spur["id"]]}
+                for spur in spuren
             ],
         }
 
@@ -341,6 +383,12 @@ class BesprechungPipeline:
                 return
             prompt = fachbegriffe_prompt(read_fachbegriffe(self._db))
 
+        # The audio is deleted with the Transkript; keep its envelope for the waveform.
+        try:
+            huellkurve = berechne_huellkurve(audio)
+        except Exception:  # the waveform must never fail the Transkript
+            logger.warning("No envelope for Abschnitt %s", abschnitt_id, exc_info=True)
+            huellkurve = None
         error: str | None = None
         try:
             result = self._transcriber.transcribe(
@@ -373,6 +421,17 @@ class BesprechungPipeline:
                         if segment.text.strip()
                     ],
                 )
+                if huellkurve is not None:
+                    self._db.execute(
+                        """INSERT OR REPLACE INTO abschnitt_huellkurven
+                           (abschnitt_id, schritt, dauer, werte) VALUES (?, ?, ?, ?)""",
+                        (
+                            abschnitt_id,
+                            huellkurve.schritt,
+                            huellkurve.dauer,
+                            json.dumps(huellkurve.werte),
+                        ),
+                    )
                 self._db.execute(
                     "UPDATE abschnitte SET status = 'transkribiert', fehlergrund = NULL WHERE id = ?",
                     (abschnitt_id,),
@@ -480,6 +539,16 @@ class BesprechungPipeline:
         if directory.exists():
             logger.warning("Could not delete audio of Besprechung %s", besprechung_id)
 
+    def _dauer(self, besprechung_id: str) -> float | None:
+        """End of the last Abschnitt with an envelope, in seconds since the start."""
+        row = self._db.execute(
+            """SELECT MAX(a.start_seconds + h.dauer) AS dauer
+               FROM abschnitt_huellkurven h JOIN abschnitte a ON a.id = h.abschnitt_id
+               JOIN spuren s ON s.id = a.spur_id WHERE s.besprechung_id = ?""",
+            (besprechung_id,),
+        ).fetchone()
+        return round(row["dauer"], 3) if row["dauer"] is not None else None
+
     def _notify(self, besprechung_id: str) -> None:
         listeners = self._subscribers.get(besprechung_id)
         if listeners:
@@ -508,6 +577,7 @@ class BesprechungPipeline:
             "erstellt_am": besprechung["erstellt_am"],
             "beendet_am": besprechung["beendet_am"],
             "transkript_fertig_am": besprechung["transkript_fertig_am"],
+            "dauer_sekunden": self._dauer(besprechung_id),
             "abschnitte_eingegangen": sum(row["eingegangen"] for row in spuren),
             "abschnitte_transkribiert": sum(row["transkribiert"] for row in spuren),
             "abschnitte_fehler": sum(row["fehler"] for row in spuren),
