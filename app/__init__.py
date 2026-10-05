@@ -1,2 +1,0 @@
-"""VOXA application package."""
-
