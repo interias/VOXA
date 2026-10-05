@@ -21,6 +21,10 @@ WM_HOTKEY = 0x0312
 WM_QUIT = 0x0012
 
 
+class HotkeyRegistrationError(RuntimeError):
+    pass
+
+
 @dataclass(frozen=True, slots=True)
 class HotkeyConfig:
     modifiers: int = MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT
@@ -48,6 +52,8 @@ class HotkeyService:
     def start(self) -> None:
         if self._thread is not None:
             return
+        self._startup_error = None
+        self._started.clear()
         self._running.set()
         self._thread = threading.Thread(target=self._run_loop, name="voxa-hotkey", daemon=True)
         self._thread.start()
@@ -55,6 +61,9 @@ class HotkeyService:
         if self._startup_error is not None:
             error = self._startup_error
             self._startup_error = None
+            self._running.clear()
+            self._thread.join(timeout=1.0)
+            self._thread = None
             raise error
 
     def stop(self) -> None:
@@ -81,9 +90,10 @@ class HotkeyService:
         self._thread_id = kernel32.GetCurrentThreadId()
 
         if not user32.RegisterHotKey(None, hotkey.hotkey_id, hotkey.modifiers, hotkey.virtual_key):
-            self._startup_error = RuntimeError(
+            self._startup_error = HotkeyRegistrationError(
                 "Globaler Hotkey konnte nicht registriert werden. Pruefe, ob Ctrl+Shift+Space bereits belegt ist."
             )
+            self._thread_id = None
             self._started.set()
             return
 
