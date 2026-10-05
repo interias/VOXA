@@ -235,6 +235,217 @@
     });
   });
 
+  function antwortLesen(response) {
+    return response.json().catch(function () { return {}; }).then(function (body) {
+      if (!response.ok) {
+        throw new Error(typeof body.detail === "string" ? body.detail : "Anfrage fehlgeschlagen.");
+      }
+      return body;
+    });
+  }
+
+  // Hochladen: create the Besprechung, upload the file, follow Umwandlung and Transkript (SSE).
+  const hochladen = document.querySelector("[data-hochladen]");
+  if (hochladen) {
+    const ERLAUBT = [".mp4", ".wav", ".m4a"];
+    const KEINE_DATEI = "MP4, WAV oder M4A";
+    const formular = hochladen.querySelector("[data-hochladen-formular]");
+    const dateiFeld = document.getElementById("datei");
+    const titelFeld = document.getElementById("titel");
+    const ablage = hochladen.querySelector("[data-ablage]");
+    const dateiname = hochladen.querySelector("[data-dateiname]");
+    const rueckmeldung = formular.querySelector("[data-rueckmeldung]");
+    const verlauf = hochladen.querySelector("[data-verlauf]");
+    const meldung = verlauf.querySelector("[data-meldung]");
+    const abbrechenKnopf = verlauf.querySelector("[data-abbrechen]");
+    const zumTranskript = verlauf.querySelector("[data-zum-transkript]");
+    let datei = null;
+    let besprechungId = null;
+    let upload = null;
+    let quelle = null;
+    let vorbei = true;
+
+    function endung(name) {
+      const punkt = name.lastIndexOf(".");
+      return punkt === -1 ? "" : name.slice(punkt).toLowerCase();
+    }
+    function groesse(bytes) {
+      if (bytes >= 1e9) return (bytes / 1e9).toFixed(1).replace(".", ",") + " GB";
+      return Math.max(1, Math.round(bytes / 1e6)) + " MB";
+    }
+    function waehlen(neu) {
+      rueckmeldung.textContent = "";
+      if (neu && ERLAUBT.indexOf(endung(neu.name)) === -1) {
+        neu = null;
+        rueckmeldung.textContent = "Nur MP4-, WAV- und M4A-Dateien können hochgeladen werden.";
+      }
+      datei = neu || null;
+      dateiname.textContent = datei ? datei.name + " · " + groesse(datei.size) : KEINE_DATEI;
+    }
+    function schritt(key, prozent, zustand) {
+      const li = verlauf.querySelector('[data-schritt="' + key + '"]');
+      const wert = Math.max(0, Math.min(100, Math.round(prozent)));
+      li.dataset.zustand = zustand;
+      const balken = li.querySelector(".fortschritt");
+      balken.setAttribute("aria-valuenow", String(wert));
+      balken.firstElementChild.style.width = wert + "%";
+      li.querySelector(".prozent").textContent = wert + " %";
+    }
+    function ende(text, ok) {
+      vorbei = true;
+      upload = null;
+      if (quelle) { quelle.close(); quelle = null; }
+      meldung.textContent = text;
+      meldung.classList.toggle("ist-ok", ok);
+      abbrechenKnopf.hidden = true;
+      zumTranskript.hidden = !ok;
+      if (!ok) {
+        // Another file can be uploaded right away.
+        formular.hidden = false;
+        dateiFeld.value = "";
+        waehlen(null);
+      }
+    }
+
+    dateiFeld.addEventListener("change", function () { waehlen(dateiFeld.files[0]); });
+    ["dragenter", "dragover"].forEach(function (name) {
+      ablage.addEventListener(name, function (event) {
+        event.preventDefault();
+        ablage.classList.add("ist-ueber");
+      });
+    });
+    ["dragleave", "drop"].forEach(function (name) {
+      ablage.addEventListener(name, function () { ablage.classList.remove("ist-ueber"); });
+    });
+    ablage.addEventListener("drop", function (event) {
+      event.preventDefault();
+      if (event.dataTransfer.files.length) waehlen(event.dataTransfer.files[0]);
+    });
+    // A file dropped next to the drop zone must not replace the page.
+    ["dragover", "drop"].forEach(function (name) {
+      document.addEventListener(name, function (event) { event.preventDefault(); });
+    });
+    window.addEventListener("beforeunload", function (event) {
+      if (upload) { event.preventDefault(); event.returnValue = ""; }
+    });
+
+    function verfolgen() {
+      quelle = new EventSource("/api/besprechungen/" + encodeURIComponent(besprechungId) + "/status");
+      quelle.addEventListener("status", function (event) {
+        const snapshot = JSON.parse(event.data);
+        const umwandlung = snapshot.umwandlung;
+        if (umwandlung) {
+          const fertig = umwandlung.status === "fertig";
+          const anteil = umwandlung.sekunden_gesamt
+            ? 100 * umwandlung.sekunden_verarbeitet / umwandlung.sekunden_gesamt
+            : 0;
+          schritt("umwandeln", fertig ? 100 : anteil, fertig ? "fertig" : umwandlung.status);
+          if (umwandlung.status === "laeuft") meldung.textContent = "Wird umgewandelt …";
+        }
+        if (snapshot.status === "wird_transkribiert") {
+          const anteil = snapshot.abschnitte_eingegangen
+            ? 100 * snapshot.abschnitte_transkribiert / snapshot.abschnitte_eingegangen
+            : 0;
+          schritt("transkribieren", anteil, "laeuft");
+          meldung.textContent = "Wird transkribiert …";
+        } else if (snapshot.status === "fertig") {
+          schritt("transkribieren", 100, "fertig");
+          ende("Das Transkript ist fertig. Das Audio ist gelöscht.", true);
+        } else if (snapshot.status === "fehler") {
+          ende(snapshot.fehlergrund || "Das Transkript konnte nicht erstellt werden.", false);
+        } else if (snapshot.status === "abgebrochen") {
+          ende("Abgebrochen. Das Audio ist gelöscht.", false);
+        }
+      });
+    }
+
+    function hochladenStarten() {
+      const anfrage = new XMLHttpRequest();
+      upload = anfrage;
+      anfrage.open(
+        "PUT",
+        "/api/besprechungen/" + encodeURIComponent(besprechungId) + "/datei?dateiname=" + encodeURIComponent(datei.name)
+      );
+      anfrage.setRequestHeader("Content-Type", "application/octet-stream");
+      anfrage.upload.addEventListener("progress", function (event) {
+        if (event.lengthComputable) schritt("hochladen", 100 * event.loaded / event.total, "laeuft");
+      });
+      anfrage.addEventListener("load", function () {
+        if (upload !== anfrage) return;
+        upload = null;
+        let body = {};
+        try { body = JSON.parse(anfrage.responseText); } catch (error) { body = {}; }
+        if (anfrage.status === 202) {
+          schritt("hochladen", 100, "fertig");
+          meldung.textContent = "Wird umgewandelt …";
+          verfolgen();
+        } else {
+          ende(typeof body.detail === "string" ? body.detail : "Hochladen fehlgeschlagen.", false);
+        }
+      });
+      anfrage.addEventListener("error", function () {
+        if (upload === anfrage) ende("Hochladen fehlgeschlagen. Ist die Engine erreichbar?", false);
+      });
+      anfrage.send(datei);
+    }
+
+    formular.addEventListener("submit", function (event) {
+      event.preventDefault();
+      if (!datei) {
+        rueckmeldung.textContent = rueckmeldung.textContent || "Wähle zuerst eine Datei.";
+        return;
+      }
+      vorbei = false;
+      besprechungId = null;
+      formular.hidden = true;
+      verlauf.hidden = false;
+      abbrechenKnopf.hidden = false;
+      abbrechenKnopf.disabled = false;
+      zumTranskript.hidden = true;
+      meldung.classList.remove("ist-ok");
+      meldung.textContent = "Wird hochgeladen …";
+      ["hochladen", "umwandeln", "transkribieren"].forEach(function (key) { schritt(key, 0, "wartet"); });
+      schritt("hochladen", 0, "laeuft");
+      const titel = titelFeld.value.trim() || datei.name.replace(/\.[^.]+$/, "");
+      fetch("/api/besprechungen", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ titel: titel, spuren: ["gemischt"] }),
+      })
+        .then(antwortLesen)
+        .then(function (besprechung) {
+          if (vorbei) {  // cancelled while the Besprechung was being created
+            fetch("/api/besprechungen/" + encodeURIComponent(besprechung.id) + "/abbrechen", { method: "POST" });
+            return;
+          }
+          besprechungId = besprechung.id;
+          zumTranskript.href = "/besprechungen/" + encodeURIComponent(besprechung.id);
+          hochladenStarten();
+        })
+        .catch(function (error) { ende(error.message, false); });
+    });
+
+    abbrechenKnopf.addEventListener("click", function () {
+      if (vorbei) return;
+      if (!besprechungId) { ende("Abgebrochen.", false); return; }
+      abbrechenKnopf.disabled = true;
+      const laufend = upload;
+      upload = null;
+      // Tell the engine first, so it deletes the partial file instead of reporting a broken upload.
+      fetch("/api/besprechungen/" + encodeURIComponent(besprechungId) + "/abbrechen", { method: "POST" })
+        .then(antwortLesen)
+        .then(function () {
+          if (laufend) laufend.abort();
+          ende("Abgebrochen. Das Audio ist gelöscht.", false);
+        })
+        .catch(function (error) {
+          upload = laufend;
+          abbrechenKnopf.disabled = false;
+          meldung.textContent = error.message;
+        });
+    });
+  }
+
   // Fachbegriffe: save through the API.
   const formular = document.querySelector("form[data-fachbegriffe]");
   if (formular) {

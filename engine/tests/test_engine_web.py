@@ -214,9 +214,8 @@ def test_navigation_and_status_pill(tmp_path):
     client, _ = make_client(tmp_path)
     page = client.get("/fachbegriffe").text
     nav = re.search(r'<nav class="hauptnavigation".*?</nav>', page, re.S).group()
-    assert re.findall(r">([^<]+)</a>", nav) == ["Besprechungen", "Fachbegriffe", "Diagnose"]
+    assert re.findall(r">([^<]+)</a>", nav) == ["Besprechungen", "Hochladen", "Fachbegriffe", "Diagnose"]
     assert '<a href="/fachbegriffe" aria-current="page">' in nav
-    assert "Hochladen" not in page
     assert 'id="status-pille"' in page
     assert "DIKTAT · TRANSKRIPT" in page
     assert '<link rel="stylesheet" href="/static/voxa.css' in page

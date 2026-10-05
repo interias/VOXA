@@ -86,6 +86,11 @@ def besprechung_seite(request: Request, besprechung_id: str, q: str = "") -> HTM
     )
 
 
+@router.get("/hochladen", response_class=HTMLResponse, include_in_schema=False)
+def hochladen_seite() -> HTMLResponse:
+    return _html(seiten.seite("Hochladen", "hochladen", seiten.hochladen()))
+
+
 @router.get("/fachbegriffe", response_class=HTMLResponse, include_in_schema=False)
 def fachbegriffe_seite(request: Request) -> HTMLResponse:
     with request.app.state.database_lock:
