@@ -1,0 +1,260 @@
+"""Win32 access via ctypes: keyboard input, clipboard, foreground window, theme.
+
+Kept small and free of logic so tests can replace each class with a fake.
+"""
+
+from __future__ import annotations
+
+import ctypes
+import os
+import time
+from ctypes import wintypes
+
+from .hotkey import EXTENDED_VKS
+
+# Marks input the client sends itself, so its own hook lets it through (ADR 0003).
+INJECTED_MARKER = 0x564F5841  # "VOXA"
+
+INPUT_KEYBOARD = 1
+KEYEVENTF_EXTENDEDKEY = 0x0001
+KEYEVENTF_KEYUP = 0x0002
+CF_UNICODETEXT = 13
+GMEM_MOVEABLE = 0x0002
+PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+MODIFIER_POLL_VKS = (0x10, 0x11, 0x12, 0x5B, 0x5C)  # Shift, Ctrl, Alt, LWin, RWin
+MODIFIER_STATE_VKS = {"ctrl": (0x11,), "shift": (0x10,), "alt": (0x12,), "win": (0x5B, 0x5C)}
+# A Diktat must not stay in the Win+V history or reach the cloud clipboard.
+HISTORY_EXCLUSION_FORMATS = (
+    ("ExcludeClipboardContentFromMonitorProcessing", 0),
+    ("CanIncludeInClipboardHistory", 0),
+    ("CanUploadToCloudClipboard", 0),
+)
+
+ULONG_PTR = ctypes.c_size_t
+
+
+class KEYBDINPUT(ctypes.Structure):
+    _fields_ = [
+        ("wVk", wintypes.WORD), ("wScan", wintypes.WORD), ("dwFlags", wintypes.DWORD),
+        ("time", wintypes.DWORD), ("dwExtraInfo", ULONG_PTR),
+    ]
+
+
+class MOUSEINPUT(ctypes.Structure):
+    _fields_ = [
+        ("dx", wintypes.LONG), ("dy", wintypes.LONG), ("mouseData", wintypes.DWORD),
+        ("dwFlags", wintypes.DWORD), ("time", wintypes.DWORD), ("dwExtraInfo", ULONG_PTR),
+    ]
+
+
+class _INPUT_UNION(ctypes.Union):
+    _fields_ = [("ki", KEYBDINPUT), ("mi", MOUSEINPUT)]
+
+
+class INPUT(ctypes.Structure):
+    _fields_ = [("type", wintypes.DWORD), ("union", _INPUT_UNION)]
+
+
+def _user32():
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    user32.SendInput.argtypes = (wintypes.UINT, ctypes.POINTER(INPUT), ctypes.c_int)
+    user32.SendInput.restype = wintypes.UINT
+    user32.MapVirtualKeyW.argtypes = (wintypes.UINT, wintypes.UINT)
+    user32.MapVirtualKeyW.restype = wintypes.UINT
+    user32.GetAsyncKeyState.argtypes = (ctypes.c_int,)
+    user32.GetAsyncKeyState.restype = ctypes.c_short
+    user32.OpenClipboard.argtypes = (wintypes.HWND,)
+    user32.OpenClipboard.restype = wintypes.BOOL
+    user32.CloseClipboard.restype = wintypes.BOOL
+    user32.EmptyClipboard.restype = wintypes.BOOL
+    user32.GetClipboardData.argtypes = (wintypes.UINT,)
+    user32.GetClipboardData.restype = wintypes.HANDLE
+    user32.SetClipboardData.argtypes = (wintypes.UINT, wintypes.HANDLE)
+    user32.SetClipboardData.restype = wintypes.HANDLE
+    user32.IsClipboardFormatAvailable.argtypes = (wintypes.UINT,)
+    user32.IsClipboardFormatAvailable.restype = wintypes.BOOL
+    user32.GetClipboardSequenceNumber.restype = wintypes.DWORD
+    user32.RegisterClipboardFormatW.argtypes = (wintypes.LPCWSTR,)
+    user32.RegisterClipboardFormatW.restype = wintypes.UINT
+    user32.GetForegroundWindow.restype = wintypes.HWND
+    user32.GetWindowTextLengthW.argtypes = (wintypes.HWND,)
+    user32.GetWindowTextW.argtypes = (wintypes.HWND, wintypes.LPWSTR, ctypes.c_int)
+    user32.GetWindowThreadProcessId.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.DWORD))
+    user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+    return user32
+
+
+def _kernel32():
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.GlobalAlloc.argtypes = (wintypes.UINT, ctypes.c_size_t)
+    kernel32.GlobalAlloc.restype = wintypes.HGLOBAL
+    kernel32.GlobalLock.argtypes = (wintypes.HGLOBAL,)
+    kernel32.GlobalLock.restype = wintypes.LPVOID
+    kernel32.GlobalUnlock.argtypes = (wintypes.HGLOBAL,)
+    kernel32.GlobalFree.argtypes = (wintypes.HGLOBAL,)
+    kernel32.GlobalFree.restype = wintypes.HGLOBAL
+    kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    kernel32.QueryFullProcessImageNameW.argtypes = (
+        wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)
+    )
+    return kernel32
+
+
+class Win32Keyboard:
+    """SendInput with the VOXA marker and the physical modifier state."""
+
+    def __init__(self) -> None:
+        self._user32 = _user32()
+
+    def send(self, events: list[tuple[int, bool]]) -> None:
+        inputs = (INPUT * len(events))()
+        for slot, (vk, down) in zip(inputs, events):
+            flags = 0 if down else KEYEVENTF_KEYUP
+            if vk in EXTENDED_VKS:
+                flags |= KEYEVENTF_EXTENDEDKEY
+            slot.type = INPUT_KEYBOARD
+            slot.union.ki = KEYBDINPUT(
+                wVk=vk, wScan=self._user32.MapVirtualKeyW(vk, 0), dwFlags=flags,
+                time=0, dwExtraInfo=INJECTED_MARKER,
+            )
+        sent = self._user32.SendInput(len(events), inputs, ctypes.sizeof(INPUT))
+        if sent != len(events):
+            raise OSError(ctypes.get_last_error(), "SendInput blockiert")
+
+    def modifiers_down(self) -> bool:
+        return any(self._user32.GetAsyncKeyState(vk) & 0x8000 for vk in MODIFIER_POLL_VKS)
+
+    def held_modifiers(self) -> frozenset[str]:
+        """Modifiers physically down now (the hotkey machine drops lost key-ups with it)."""
+        return frozenset(
+            name for name, vks in MODIFIER_STATE_VKS.items()
+            if any(self._user32.GetAsyncKeyState(vk) & 0x8000 for vk in vks)
+        )
+
+
+class Win32Clipboard:
+    """Unicode text on the clipboard; other formats are not read."""
+
+    def __init__(self) -> None:
+        self._user32 = _user32()
+        self._kernel32 = _kernel32()
+
+    def _open(self) -> None:
+        for _ in range(20):  # another process may hold the clipboard briefly
+            if self._user32.OpenClipboard(None):
+                return
+            time.sleep(0.02)
+        raise OSError("Zwischenablage ist belegt")
+
+    def sequence(self) -> int:
+        return self._user32.GetClipboardSequenceNumber()
+
+    def get_text(self) -> str | None:
+        self._open()
+        try:
+            if not self._user32.IsClipboardFormatAvailable(CF_UNICODETEXT):
+                return None
+            handle = self._user32.GetClipboardData(CF_UNICODETEXT)
+            if not handle:
+                return None
+            pointer = self._kernel32.GlobalLock(handle)
+            try:
+                return ctypes.wstring_at(pointer)
+            finally:
+                self._kernel32.GlobalUnlock(handle)
+        finally:
+            self._user32.CloseClipboard()
+
+    def _global(self, data) -> int:
+        size = ctypes.sizeof(data)
+        handle = self._kernel32.GlobalAlloc(GMEM_MOVEABLE, size)
+        if not handle:
+            raise OSError("Speicher für die Zwischenablage fehlt")
+        pointer = self._kernel32.GlobalLock(handle)
+        ctypes.memmove(pointer, ctypes.addressof(data), size)
+        self._kernel32.GlobalUnlock(handle)
+        return handle
+
+    def set_text(self, text: str) -> int:
+        """Text plus the markers that keep it out of Win+V history and cloud clipboard."""
+        entries = [(CF_UNICODETEXT, self._global(ctypes.create_unicode_buffer(text)))]
+        try:
+            for name, value in HISTORY_EXCLUSION_FORMATS:
+                fmt = self._user32.RegisterClipboardFormatW(name)
+                if fmt:
+                    entries.append((fmt, self._global(wintypes.DWORD(value))))
+            self._open()
+        except OSError:
+            for _fmt, handle in entries:
+                self._kernel32.GlobalFree(handle)
+            raise
+        try:
+            if not self._user32.EmptyClipboard():
+                raise OSError("Zwischenablage nicht leerbar")
+            while entries:
+                fmt, handle = entries[0]
+                if not self._user32.SetClipboardData(fmt, handle):
+                    raise OSError("Zwischenablage nicht beschreibbar")
+                entries.pop(0)  # owned by the system now
+        finally:
+            for _fmt, handle in entries:
+                self._kernel32.GlobalFree(handle)
+            self._user32.CloseClipboard()
+        return self.sequence()
+
+
+class ForegroundWindow:
+    """Process name and title of the foreground window."""
+
+    def __init__(self) -> None:
+        self._user32 = _user32()
+        self._kernel32 = _kernel32()
+
+    def info(self) -> tuple[str, str]:
+        hwnd = self._user32.GetForegroundWindow()
+        if not hwnd:
+            return "", ""
+        length = self._user32.GetWindowTextLengthW(hwnd)
+        title = ctypes.create_unicode_buffer(length + 1)
+        self._user32.GetWindowTextW(hwnd, title, length + 1)
+        pid = wintypes.DWORD()
+        self._user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        return self._process_name(pid.value), title.value
+
+    def _process_name(self, pid: int) -> str:
+        handle = self._kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+        if not handle:
+            return ""
+        try:
+            size = wintypes.DWORD(1024)
+            buffer = ctypes.create_unicode_buffer(size.value)
+            if not self._kernel32.QueryFullProcessImageNameW(handle, 0, buffer, ctypes.byref(size)):
+                return ""
+            return os.path.basename(buffer.value)
+        finally:
+            self._kernel32.CloseHandle(handle)
+
+
+def apps_use_light_theme() -> bool:
+    """Windows setting for apps (light/dark); light when unreadable."""
+    return _personalize_flag("AppsUseLightTheme")
+
+
+def system_uses_light_theme() -> bool:
+    """Windows setting for the taskbar and tray."""
+    return _personalize_flag("SystemUsesLightTheme")
+
+
+def _personalize_flag(name: str) -> bool:
+    try:
+        import winreg
+
+        with winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER,
+            r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+        ) as key:
+            return bool(winreg.QueryValueEx(key, name)[0])
+    except OSError:
+        return True

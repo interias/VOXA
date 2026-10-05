@@ -1,0 +1,120 @@
+"""Insert: waits for released modifiers, Ctrl+V with marker, clipboard restore."""
+
+from __future__ import annotations
+
+import pytest
+
+from voxa_client.inject import CTRL_V, Inserter, InsertError
+
+
+class FakeKeyboard:
+    def __init__(self, held_polls=0, log=None):
+        self.held_polls = held_polls  # polls that still report a modifier down
+        self.sent: list = []
+        self.log = log
+
+    def modifiers_down(self):
+        if self.held_polls > 0:
+            self.held_polls -= 1
+            return True
+        return False
+
+    def send(self, events):
+        self.sent.append(list(events))
+        if self.log is not None:
+            self.log.append(("send", tuple(events)))
+
+
+class FakeClipboard:
+    def __init__(self, text="vorher"):
+        self.text = text
+        self.seq = 1
+        self.log: list = []
+
+    def get_text(self):
+        return self.text
+
+    def set_text(self, text):
+        self.text = text
+        self.seq += 1
+        self.log.append(("set", text))
+        return self.seq
+
+    def sequence(self):
+        return self.seq
+
+
+class FakeTime:
+    def __init__(self):
+        self.now = 0.0
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+    def clock(self):
+        return self.now
+
+
+def make(keyboard, clipboard, **kwargs):
+    fake_time = FakeTime()
+    return Inserter(keyboard, clipboard, sleep=fake_time.sleep, clock=fake_time.clock, **kwargs), fake_time
+
+
+def test_ctrl_v_waits_until_modifiers_are_released():
+    log: list = []
+    keyboard = FakeKeyboard(held_polls=30, log=log)
+    clipboard = FakeClipboard()
+    inserter, fake_time = make(keyboard, clipboard)
+    inserter.insert("Hallo Welt.")
+    assert keyboard.held_polls == 0  # polled until Ctrl was up
+    assert keyboard.sent == [CTRL_V]
+    assert fake_time.now >= 0.3
+    assert clipboard.log == [("set", "Hallo Welt."), ("set", "vorher")]  # restored afterwards
+
+
+def test_ctrl_v_is_a_full_press_and_release():
+    assert CTRL_V == [(0xA2, True), (0x56, True), (0x56, False), (0xA2, False)]
+
+
+def test_modifier_timeout_leaves_text_on_clipboard():
+    keyboard = FakeKeyboard(held_polls=10_000)
+    clipboard = FakeClipboard()
+    inserter, _ = make(keyboard, clipboard, modifier_timeout=1.0)
+    with pytest.raises(InsertError, match="Zwischenablage"):
+        inserter.insert("Hallo")
+    assert keyboard.sent == []
+    assert clipboard.text == "Hallo"
+
+
+def test_clipboard_changed_meanwhile_is_not_overwritten():
+    keyboard = FakeKeyboard()
+    clipboard = FakeClipboard()
+    inserter, _ = make(keyboard, clipboard)
+    original_send = keyboard.send
+
+    def send_and_copy(events):
+        original_send(events)
+        clipboard.set_text("vom Nutzer kopiert")
+
+    keyboard.send = send_and_copy
+    inserter.insert("Diktat")
+    assert clipboard.text == "vom Nutzer kopiert"
+
+
+def test_empty_clipboard_is_left_with_the_text():
+    clipboard = FakeClipboard(text=None)
+    inserter, _ = make(FakeKeyboard(), clipboard)
+    inserter.insert("Diktat")
+    assert clipboard.log == [("set", "Diktat")]
+
+
+def test_send_input_blocked():
+    keyboard = FakeKeyboard()
+
+    def blocked(events):
+        raise OSError(5, "SendInput blockiert")
+
+    keyboard.send = blocked
+    inserter, _ = make(keyboard, FakeClipboard())
+    with pytest.raises(InsertError, match="Einfügen blockiert"):
+        inserter.insert("Diktat")
