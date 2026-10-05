@@ -93,10 +93,10 @@ Einstellungen über Umgebungsvariablen oder eine `.env` neben `compose.yml`:
 | Variable | Standard | Bedeutung |
 |---|---|---|
 | `VOXA_STT_MODEL` | `deepdml/faster-whisper-large-v3-turbo-ct2` | Modell in speaches |
-| `VOXA_VOCABULARY` | leer | Fachbegriffe, durch Komma getrennt; gehen als Prompt an speaches |
+| `VOXA_VOCABULARY` | leer | Fachbegriffe, durch Komma getrennt; belegt beim ersten Start die Fachbegriff-Liste vor (danach `GET/PUT /api/fachbegriffe`), die als Prompt an speaches geht |
 | `VOXA_ENGINE_PORT` | `8080` | Port der Engine auf `127.0.0.1` |
 
-Die Sprache ist fest `de`. Das Modell bleibt nach dem ersten Gebrauch geladen (`STT_MODEL_TTL=-1` in `compose.yml`). Die Datenbank der Engine liegt im Volume `voxa-data`.
+Die Sprache ist fest `de`. Das Modell bleibt nach dem ersten Gebrauch geladen (`STT_MODEL_TTL=-1` in `compose.yml`). Die Datenbank der Engine und das Audio laufender Besprechungen (`/data/audio`) liegen im Volume `voxa-data`.
 
 ## 5. Prüfen
 

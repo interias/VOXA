@@ -5,16 +5,49 @@ Run with: uvicorn voxa_engine.app:create_app --factory --host 0.0.0.0 --port 808
 
 from __future__ import annotations
 
+import json
+import queue
+import threading
 import time
+from collections.abc import Iterator
 from contextlib import asynccontextmanager
 from dataclasses import asdict
 
-from fastapi import Depends, FastAPI, File, HTTPException, Request, UploadFile
+from fastapi import (
+    Depends,
+    FastAPI,
+    File,
+    Form,
+    HTTPException,
+    Request,
+    Response,
+    UploadFile,
+)
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel
 
 from . import __version__
+from .besprechung import TERMINAL_STATUS, BesprechungError, BesprechungPipeline
 from .config import EngineConfig
-from .db import initialize_database, open_database
+from .db import (
+    fachbegriffe_prompt,
+    initialize_database,
+    open_database,
+    read_fachbegriffe,
+    replace_fachbegriffe,
+)
 from .transcriber import SpeachesTranscriber, Transcriber, TranscriberError
+
+SSE_KEEPALIVE_SECONDS = 15.0
+
+
+class BesprechungAnlegen(BaseModel):
+    titel: str | None = None
+    spuren: list[str] | None = None
+
+
+class Fachbegriffe(BaseModel):
+    fachbegriffe: list[str]
 
 
 def get_transcriber(request: Request) -> Transcriber:
@@ -23,6 +56,20 @@ def get_transcriber(request: Request) -> Transcriber:
 
 def get_config(request: Request) -> EngineConfig:
     return request.app.state.config
+
+
+def get_pipeline(request: Request) -> BesprechungPipeline:
+    return request.app.state.besprechungen
+
+
+def current_prompt(request: Request) -> str:
+    """Prompt from the Fachbegriff list stored as an engine setting."""
+    with request.app.state.database_lock:
+        return fachbegriffe_prompt(read_fachbegriffe(request.app.state.database))
+
+
+def _http_error(exc: BesprechungError) -> HTTPException:
+    return HTTPException(status_code=exc.status_code, detail=exc.detail)
 
 
 def create_app(
@@ -39,13 +86,24 @@ def create_app(
         )
 
     connection = open_database(config.database_path)
-    user_id = initialize_database(connection)
+    user_id = initialize_database(connection, config.vocabulary)
+    database_lock = threading.RLock()
+    pipeline = BesprechungPipeline(
+        connection,
+        database_lock,
+        transcriber,
+        config.audio_dir,
+        language=config.language,
+        user_id=user_id,
+    )
+    pipeline.start()
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         try:
             yield
         finally:
+            pipeline.close()
             connection.close()
             close = getattr(transcriber, "close", None)
             if close is not None:
@@ -56,6 +114,8 @@ def create_app(
     app.state.transcriber = transcriber
     app.state.database = connection
     app.state.user_id = user_id
+    app.state.database_lock = database_lock
+    app.state.besprechungen = pipeline
 
     @app.get("/api/health")
     def health(
@@ -74,6 +134,7 @@ def create_app(
         file: UploadFile = File(...),
         transcriber: Transcriber = Depends(get_transcriber),
         config: EngineConfig = Depends(get_config),
+        prompt: str = Depends(current_prompt),
     ) -> dict[str, object]:
         audio = file.file.read()
         if not audio:
@@ -84,7 +145,7 @@ def create_app(
                 audio,
                 file.filename or "diktat.wav",
                 language=config.language,
-                prompt=config.prompt,
+                prompt=prompt,
             )
         except TranscriberError as exc:
             if exc.unavailable:
@@ -99,5 +160,122 @@ def create_app(
             "language": result.language or config.language,
             "elapsed_ms": round((time.perf_counter() - started) * 1000),
         }
+
+    @app.get("/api/fachbegriffe")
+    def fachbegriffe_lesen(request: Request) -> dict[str, list[str]]:
+        with request.app.state.database_lock:
+            return {"fachbegriffe": read_fachbegriffe(request.app.state.database)}
+
+    @app.put("/api/fachbegriffe")
+    def fachbegriffe_ersetzen(body: Fachbegriffe, request: Request) -> dict[str, list[str]]:
+        with request.app.state.database_lock:
+            terms = replace_fachbegriffe(request.app.state.database, body.fachbegriffe)
+        return {"fachbegriffe": terms}
+
+    @app.post("/api/besprechungen", status_code=201)
+    def besprechung_anlegen(
+        body: BesprechungAnlegen | None = None,
+        pipeline: BesprechungPipeline = Depends(get_pipeline),
+    ) -> dict:
+        body = body or BesprechungAnlegen()
+        try:
+            return pipeline.anlegen(body.titel, body.spuren)
+        except BesprechungError as exc:
+            raise _http_error(exc) from exc
+
+    @app.get("/api/besprechungen")
+    def besprechungen_liste(
+        pipeline: BesprechungPipeline = Depends(get_pipeline),
+    ) -> dict[str, list[dict]]:
+        return {"besprechungen": pipeline.liste()}
+
+    @app.get("/api/besprechungen/{besprechung_id}")
+    def besprechung_abrufen(
+        besprechung_id: str, pipeline: BesprechungPipeline = Depends(get_pipeline)
+    ) -> dict:
+        try:
+            return pipeline.abrufen(besprechung_id)
+        except BesprechungError as exc:
+            raise _http_error(exc) from exc
+
+    @app.put(
+        "/api/besprechungen/{besprechung_id}/spuren/{spur}/abschnitte/{nummer}",
+        status_code=202,
+    )
+    def abschnitt_hochladen(
+        besprechung_id: str,
+        spur: str,
+        nummer: int,
+        response: Response,
+        file: UploadFile = File(...),
+        start_seconds: float = Form(...),
+        pipeline: BesprechungPipeline = Depends(get_pipeline),
+    ) -> dict:
+        try:
+            abschnitt, created = pipeline.abschnitt_annehmen(
+                besprechung_id, spur, nummer, start_seconds, file.file.read(), file.filename
+            )
+        except BesprechungError as exc:
+            raise _http_error(exc) from exc
+        if not created:
+            response.status_code = 200
+        return {**abschnitt, "doppelt": not created}
+
+    @app.post("/api/besprechungen/{besprechung_id}/beenden", status_code=202)
+    def besprechung_beenden(
+        besprechung_id: str, pipeline: BesprechungPipeline = Depends(get_pipeline)
+    ) -> dict:
+        try:
+            return pipeline.beenden(besprechung_id)
+        except BesprechungError as exc:
+            raise _http_error(exc) from exc
+
+    @app.post("/api/besprechungen/{besprechung_id}/abbrechen")
+    def besprechung_abbrechen(
+        besprechung_id: str, pipeline: BesprechungPipeline = Depends(get_pipeline)
+    ) -> dict:
+        try:
+            return pipeline.abbrechen(besprechung_id)
+        except BesprechungError as exc:
+            raise _http_error(exc) from exc
+
+    @app.get("/api/besprechungen/{besprechung_id}/transkript")
+    def transkript_abrufen(
+        besprechung_id: str, pipeline: BesprechungPipeline = Depends(get_pipeline)
+    ) -> dict:
+        try:
+            return pipeline.transkript(besprechung_id)
+        except BesprechungError as exc:
+            raise _http_error(exc) from exc
+
+    @app.get("/api/besprechungen/{besprechung_id}/status")
+    def besprechung_status(
+        besprechung_id: str, pipeline: BesprechungPipeline = Depends(get_pipeline)
+    ) -> StreamingResponse:
+        try:
+            events = pipeline.subscribe(besprechung_id)
+        except BesprechungError as exc:
+            raise _http_error(exc) from exc
+
+        def status_events() -> Iterator[str]:
+            try:
+                while True:
+                    try:
+                        snapshot = events.get(timeout=SSE_KEEPALIVE_SECONDS)
+                    except queue.Empty:
+                        yield ": keepalive\n\n"
+                        continue
+                    data = json.dumps(snapshot, ensure_ascii=False)
+                    yield f"event: status\ndata: {data}\n\n"
+                    if snapshot["status"] in TERMINAL_STATUS:
+                        return
+            finally:
+                pipeline.unsubscribe(besprechung_id, events)
+
+        return StreamingResponse(
+            status_events(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
 
     return app

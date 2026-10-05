@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Protocol
 
@@ -170,6 +171,8 @@ class FakeTranscriber:
     model: str = "fake-model"
     device: str = "fake"
     calls: list[TranscriptionCall] = field(default_factory=list)
+    # Optional per-call segments by filename; overrides `text` and `segments`.
+    segments_for: Callable[[str], tuple[Segment, ...]] | None = None
 
     def transcribe(
         self,
@@ -182,9 +185,13 @@ class FakeTranscriber:
         self.calls.append(TranscriptionCall(audio, filename, language, prompt))
         if not self.reachable:
             raise TranscriberError("fake transcriber offline", unavailable=True)
-        duration = self.segments[-1].end if self.segments else None
+        text, segments = self.text, self.segments
+        if self.segments_for is not None:
+            segments = tuple(self.segments_for(filename))
+            text = " ".join(segment.text for segment in segments)
+        duration = segments[-1].end if segments else None
         return TranscriptionResult(
-            text=self.text, segments=self.segments, language=language, duration=duration
+            text=text, segments=segments, language=language, duration=duration
         )
 
     def health(self) -> TranscriberHealth:

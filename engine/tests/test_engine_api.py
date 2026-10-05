@@ -162,6 +162,6 @@ def test_config_reads_environment():
     assert config.speaches_url == "http://localhost:9000"
     assert config.model == "m"
     assert config.language == "de"
-    assert config.prompt == "Kubernetes, VOXA"
+    assert config.vocabulary == ("Kubernetes", "VOXA")
     assert config.speaches_device == "cuda"
     assert str(config.database_path).replace("\\", "/") == "/data/x.sqlite3"
