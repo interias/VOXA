@@ -1,0 +1,534 @@
+"""Transkript pipeline for a Besprechung.
+
+The client uploads finished Abschnitte of each Spur while the Besprechung runs.
+A single worker thread transcribes them in arrival order (speaches is serial on
+one GPU anyway). `beenden` queues the final step behind all Abschnitte received
+so far: interleave the segments of all Spuren by time, store the Transkript and
+delete all audio of the Besprechung.
+"""
+
+from __future__ import annotations
+
+import logging
+import queue
+import re
+import shutil
+import sqlite3
+import threading
+import uuid
+from collections.abc import Iterable
+from pathlib import Path
+
+from .db import fachbegriffe_prompt, read_fachbegriffe
+from .transcriber import Transcriber, TranscriberError
+
+logger = logging.getLogger(__name__)
+
+SPRECHER = {"eigene": "Ich", "gegenueber": "Gegenüber", "gemischt": None}
+SPUREN = tuple(SPRECHER)
+AUFGENOMMENE_SPUREN = ("eigene", "gegenueber")
+TERMINAL_STATUS = ("fertig", "fehler", "abgebrochen")
+
+_SUFFIX = re.compile(r"\.[A-Za-z0-9]{1,5}")
+
+
+class BesprechungError(Exception):
+    """A request the pipeline rejects; `status_code` maps it to HTTP."""
+
+    def __init__(self, status_code: int, detail: str) -> None:
+        super().__init__(detail)
+        self.status_code = status_code
+        self.detail = detail
+
+
+class BesprechungPipeline:
+    def __init__(
+        self,
+        connection: sqlite3.Connection,
+        lock: threading.RLock,
+        transcriber: Transcriber,
+        audio_dir: Path,
+        *,
+        language: str,
+        user_id: str,
+    ) -> None:
+        self._db = connection
+        self._lock = lock
+        self._transcriber = transcriber
+        self._audio_dir = Path(audio_dir)
+        self._language = language
+        self._user_id = user_id
+        self._jobs: queue.Queue[tuple[str, object] | None] = queue.Queue()
+        self._subscribers: dict[str, list[queue.Queue[dict]]] = {}
+        self._worker: threading.Thread | None = None
+
+    # -- lifecycle -----------------------------------------------------------
+
+    def start(self) -> None:
+        """Start the worker and resume work left over from a previous run."""
+        with self._lock:
+            pending = self._db.execute(
+                """SELECT a.id FROM abschnitte a
+                   JOIN spuren s ON s.id = a.spur_id
+                   JOIN besprechungen b ON b.id = s.besprechung_id
+                   WHERE a.status = 'wartet'
+                     AND b.status IN ('laeuft', 'wird_transkribiert')
+                   ORDER BY a.id"""
+            ).fetchall()
+            closing = self._db.execute(
+                "SELECT id FROM besprechungen WHERE status = 'wird_transkribiert'"
+            ).fetchall()
+        for row in pending:
+            self._jobs.put(("abschnitt", row["id"]))
+        for row in closing:
+            self._jobs.put(("abschliessen", row["id"]))
+        self._worker = threading.Thread(
+            target=self._run, name="besprechung-worker", daemon=True
+        )
+        self._worker.start()
+
+    def close(self, timeout: float = 5.0) -> None:
+        if self._worker is not None:
+            self._jobs.put(None)
+            self._worker.join(timeout)
+            self._worker = None
+
+    def wait_idle(self) -> None:
+        """Block until every queued job is done (for tests)."""
+        self._jobs.join()
+
+    # -- API operations ------------------------------------------------------
+
+    def anlegen(self, titel: str | None = None, spuren: Iterable[str] | None = None) -> dict:
+        spuren = list(spuren) if spuren is not None else list(AUFGENOMMENE_SPUREN)
+        for art in spuren:
+            if art not in SPUREN:
+                raise BesprechungError(400, f"Unbekannte Spur: {art}")
+        # Recorded: Eigene + Gegenüber-Spur; uploaded: one Gemischte Spur (CONTEXT.md).
+        if sorted(spuren) not in (sorted(AUFGENOMMENE_SPUREN), ["gemischt"]):
+            raise BesprechungError(400, "Ungültige Spuren.")
+        besprechung_id = uuid.uuid4().hex
+        with self._lock, self._db:
+            self._db.execute(
+                "INSERT INTO besprechungen (id, user_id, titel) VALUES (?, ?, ?)",
+                (besprechung_id, self._user_id, titel),
+            )
+            self._db.executemany(
+                "INSERT INTO spuren (besprechung_id, art) VALUES (?, ?)",
+                [(besprechung_id, art) for art in spuren],
+            )
+            return self._snapshot(besprechung_id)
+
+    def liste(self) -> list[dict]:
+        with self._lock:
+            rows = self._db.execute(
+                """SELECT id FROM besprechungen WHERE user_id = ?
+                   ORDER BY erstellt_am DESC, rowid DESC""",
+                (self._user_id,),
+            ).fetchall()
+            return [self._snapshot(row["id"]) for row in rows]
+
+    def abrufen(self, besprechung_id: str) -> dict:
+        with self._lock:
+            self._require(besprechung_id)
+            return self._snapshot(besprechung_id)
+
+    def abschnitt_annehmen(
+        self,
+        besprechung_id: str,
+        art: str,
+        nummer: int,
+        start_seconds: float,
+        audio: bytes,
+        filename: str | None = None,
+    ) -> tuple[dict, bool]:
+        """Store an Abschnitt and queue it; return (abschnitt, created).
+
+        Uploading the same (Besprechung, Spur, Nummer) again is a no-op.
+        """
+        if not audio:
+            raise BesprechungError(400, "Leere Audiodatei.")
+        if nummer < 0 or start_seconds < 0:
+            raise BesprechungError(400, "Nummer und start_seconds dürfen nicht negativ sein.")
+        with self._lock:
+            besprechung = self._require(besprechung_id)
+            spur = self._db.execute(
+                "SELECT id FROM spuren WHERE besprechung_id = ? AND art = ?",
+                (besprechung_id, art),
+            ).fetchone()
+            if spur is None:
+                raise BesprechungError(404, f"Spur {art} gehört nicht zu dieser Besprechung.")
+            existing = self._db.execute(
+                "SELECT * FROM abschnitte WHERE spur_id = ? AND nummer = ?",
+                (spur["id"], nummer),
+            ).fetchone()
+            if existing is not None:
+                return _abschnitt_json(existing, besprechung_id, art), False
+            if besprechung["status"] != "laeuft":
+                raise BesprechungError(
+                    409, f"Besprechung nimmt keine Abschnitte mehr an ({besprechung['status']})."
+                )
+            suffix = Path(filename or "").suffix
+            name = f"{art}-{nummer:05d}{suffix if _SUFFIX.fullmatch(suffix) else '.wav'}"
+            directory = self._audio_dir / besprechung_id
+            directory.mkdir(parents=True, exist_ok=True)
+            partial = directory / (name + ".part")
+            partial.write_bytes(audio)
+            partial.replace(directory / name)
+            with self._db:
+                cursor = self._db.execute(
+                    """INSERT INTO abschnitte (spur_id, nummer, start_seconds, datei)
+                       VALUES (?, ?, ?, ?)""",
+                    (spur["id"], nummer, float(start_seconds), name),
+                )
+            row = self._db.execute(
+                "SELECT * FROM abschnitte WHERE id = ?", (cursor.lastrowid,)
+            ).fetchone()
+            self._jobs.put(("abschnitt", row["id"]))
+            self._notify(besprechung_id)
+            return _abschnitt_json(row, besprechung_id, art), True
+
+    def beenden(self, besprechung_id: str) -> dict:
+        """Queue the Transkript behind all received Abschnitte.
+
+        Failed Abschnitte and those still `wartet` are (re)queued, so one whose
+        job got lost is not stuck; duplicate jobs are skipped by the worker.
+        """
+        with self._lock:
+            status = self._require(besprechung_id)["status"]
+            if status == "abgebrochen":
+                raise BesprechungError(409, "Besprechung wurde abgebrochen.")
+            if status in ("wird_transkribiert", "fertig"):
+                return self._snapshot(besprechung_id)
+            with self._db:
+                retry = self._db.execute(
+                    """SELECT a.id FROM abschnitte a JOIN spuren s ON s.id = a.spur_id
+                       WHERE s.besprechung_id = ? AND a.status IN ('fehler', 'wartet')
+                       ORDER BY a.id""",
+                    (besprechung_id,),
+                ).fetchall()
+                self._db.executemany(
+                    "UPDATE abschnitte SET status = 'wartet', fehlergrund = NULL WHERE id = ?",
+                    [(row["id"],) for row in retry],
+                )
+                self._db.execute(
+                    """UPDATE besprechungen SET status = 'wird_transkribiert', fehlergrund = NULL,
+                       beendet_am = COALESCE(beendet_am, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+                       WHERE id = ?""",
+                    (besprechung_id,),
+                )
+            for row in retry:
+                self._jobs.put(("abschnitt", row["id"]))
+            self._jobs.put(("abschliessen", besprechung_id))
+            self._notify(besprechung_id)
+            return self._snapshot(besprechung_id)
+
+    def abbrechen(self, besprechung_id: str) -> dict:
+        """Discard the Besprechung: no Transkript, all audio deleted.
+
+        Never waits for the worker; a transcription in flight is dropped when it returns.
+        """
+        with self._lock:
+            status = self._require(besprechung_id)["status"]
+            if status == "fertig":
+                raise BesprechungError(409, "Das Transkript liegt bereits vor.")
+            if status != "abgebrochen":
+                with self._db:
+                    self._db.execute(
+                        """UPDATE besprechungen SET status = 'abgebrochen', fehlergrund = NULL,
+                           beendet_am = COALESCE(beendet_am, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+                           WHERE id = ?""",
+                        (besprechung_id,),
+                    )
+                    self._db.execute(
+                        """DELETE FROM abschnitt_segmente WHERE abschnitt_id IN (
+                               SELECT a.id FROM abschnitte a JOIN spuren s ON s.id = a.spur_id
+                               WHERE s.besprechung_id = ?)""",
+                        (besprechung_id,),
+                    )
+                    self._db.execute(
+                        """UPDATE abschnitte SET status = 'verworfen', datei = NULL
+                           WHERE spur_id IN (SELECT id FROM spuren WHERE besprechung_id = ?)""",
+                        (besprechung_id,),
+                    )
+                self._delete_audio(besprechung_id)
+                self._notify(besprechung_id)
+            return self._snapshot(besprechung_id)
+
+    def transkript(self, besprechung_id: str) -> dict:
+        with self._lock:
+            self._require(besprechung_id)
+            transkript = self._db.execute(
+                "SELECT * FROM transkripte WHERE besprechung_id = ?", (besprechung_id,)
+            ).fetchone()
+            if transkript is None:
+                raise BesprechungError(409, "Das Transkript liegt noch nicht vor.")
+            rows = self._db.execute(
+                """SELECT s.art, t.sprecher, t.start, t.end, t.text
+                   FROM transkript_segmente t JOIN spuren s ON s.id = t.spur_id
+                   WHERE t.transkript_id = ? ORDER BY t.position""",
+                (transkript["id"],),
+            ).fetchall()
+        return {
+            "besprechung_id": besprechung_id,
+            "erstellt_am": transkript["erstellt_am"],
+            "segmente": [
+                {
+                    "spur": row["art"],
+                    "sprecher": row["sprecher"],
+                    "start": row["start"],
+                    "end": row["end"],
+                    "text": row["text"],
+                }
+                for row in rows
+            ],
+        }
+
+    def subscribe(self, besprechung_id: str) -> queue.Queue[dict]:
+        """Queue that receives a status snapshot on every change, starting with the current one."""
+        with self._lock:
+            self._require(besprechung_id)
+            events: queue.Queue[dict] = queue.Queue()
+            events.put(self._snapshot(besprechung_id))
+            self._subscribers.setdefault(besprechung_id, []).append(events)
+            return events
+
+    def unsubscribe(self, besprechung_id: str, events: queue.Queue[dict]) -> None:
+        with self._lock:
+            listeners = self._subscribers.get(besprechung_id, [])
+            if events in listeners:
+                listeners.remove(events)
+            if not listeners:
+                self._subscribers.pop(besprechung_id, None)
+
+    # -- worker --------------------------------------------------------------
+
+    def _run(self) -> None:
+        while True:
+            job = self._jobs.get()
+            try:
+                if job is None:
+                    return
+                kind, key = job
+                if kind == "abschnitt":
+                    self._transkribieren(int(key))
+                else:
+                    self._abschliessen(str(key))
+            except Exception:
+                logger.exception("Besprechung job %r failed", job)
+            finally:
+                self._jobs.task_done()
+
+    def _transkribieren(self, abschnitt_id: int) -> None:
+        with self._lock:
+            row = self._db.execute(
+                """SELECT a.*, s.art, s.besprechung_id, b.status AS besprechung_status
+                   FROM abschnitte a JOIN spuren s ON s.id = a.spur_id
+                   JOIN besprechungen b ON b.id = s.besprechung_id WHERE a.id = ?""",
+                (abschnitt_id,),
+            ).fetchone()
+            if (
+                row is None
+                or row["status"] != "wartet"
+                or row["besprechung_status"] not in ("laeuft", "wird_transkribiert")
+            ):
+                return
+            besprechung_id = row["besprechung_id"]
+            try:
+                audio = (self._audio_dir / besprechung_id / row["datei"]).read_bytes()
+            except (OSError, TypeError) as exc:
+                self._abschnitt_fehler(abschnitt_id, besprechung_id, f"Audio fehlt: {exc}")
+                return
+            prompt = fachbegriffe_prompt(read_fachbegriffe(self._db))
+
+        error: str | None = None
+        try:
+            result = self._transcriber.transcribe(
+                audio, row["datei"], language=self._language, prompt=prompt
+            )
+        except TranscriberError as exc:
+            error = f"Spracherkennung fehlgeschlagen: {exc}"
+        except Exception as exc:  # keep the worker alive
+            error = f"{type(exc).__name__}: {exc}"
+
+        with self._lock:
+            status = self._db.execute(
+                "SELECT status FROM besprechungen WHERE id = ?", (besprechung_id,)
+            ).fetchone()
+            if status is None or status["status"] not in ("laeuft", "wird_transkribiert"):
+                return  # abgebrochen meanwhile: drop the result
+            if error is not None:
+                self._abschnitt_fehler(abschnitt_id, besprechung_id, error)
+                return
+            with self._db:
+                self._db.execute(
+                    "DELETE FROM abschnitt_segmente WHERE abschnitt_id = ?", (abschnitt_id,)
+                )
+                self._db.executemany(
+                    """INSERT INTO abschnitt_segmente (abschnitt_id, position, start, end, text)
+                       VALUES (?, ?, ?, ?, ?)""",
+                    [
+                        (abschnitt_id, position, segment.start, segment.end, segment.text)
+                        for position, segment in enumerate(result.segments)
+                        if segment.text.strip()
+                    ],
+                )
+                self._db.execute(
+                    "UPDATE abschnitte SET status = 'transkribiert', fehlergrund = NULL WHERE id = ?",
+                    (abschnitt_id,),
+                )
+            self._notify(besprechung_id)
+
+    def _abschnitt_fehler(self, abschnitt_id: int, besprechung_id: str, grund: str) -> None:
+        with self._db:
+            self._db.execute(
+                "UPDATE abschnitte SET status = 'fehler', fehlergrund = ? WHERE id = ?",
+                (grund, abschnitt_id),
+            )
+        self._notify(besprechung_id)
+
+    def _abschliessen(self, besprechung_id: str) -> None:
+        with self._lock:
+            besprechung = self._db.execute(
+                "SELECT status FROM besprechungen WHERE id = ?", (besprechung_id,)
+            ).fetchone()
+            if besprechung is None or besprechung["status"] != "wird_transkribiert":
+                return
+            failed = self._db.execute(
+                """SELECT a.fehlergrund FROM abschnitte a JOIN spuren s ON s.id = a.spur_id
+                   WHERE s.besprechung_id = ? AND a.status != 'transkribiert'
+                   ORDER BY a.id""",
+                (besprechung_id,),
+            ).fetchall()
+            if failed:
+                # Keep the audio: without a Transkript it would be lost for good.
+                grund = (
+                    f"{len(failed)} Abschnitt(e) nicht transkribiert: "
+                    f"{failed[-1]['fehlergrund'] or 'unbekannt'}"
+                )
+                with self._db:
+                    self._db.execute(
+                        "UPDATE besprechungen SET status = 'fehler', fehlergrund = ? WHERE id = ?",
+                        (grund, besprechung_id),
+                    )
+                self._notify(besprechung_id)
+                return
+
+            segments = self._db.execute(
+                """SELECT s.id AS spur_id, s.art, a.nummer, g.position,
+                          a.start_seconds + g.start AS start,
+                          a.start_seconds + g.end AS end, g.text
+                   FROM abschnitt_segmente g
+                   JOIN abschnitte a ON a.id = g.abschnitt_id
+                   JOIN spuren s ON s.id = a.spur_id
+                   WHERE s.besprechung_id = ?""",
+                (besprechung_id,),
+            ).fetchall()
+            ordered = sorted(
+                segments,
+                key=lambda r: (r["start"], SPUREN.index(r["art"]), r["nummer"], r["position"]),
+            )
+            with self._db:
+                cursor = self._db.execute(
+                    "INSERT INTO transkripte (besprechung_id) VALUES (?)", (besprechung_id,)
+                )
+                self._db.executemany(
+                    """INSERT INTO transkript_segmente
+                       (transkript_id, position, spur_id, sprecher, start, end, text)
+                       VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                    [
+                        (
+                            cursor.lastrowid,
+                            position,
+                            row["spur_id"],
+                            SPRECHER[row["art"]],
+                            round(row["start"], 3),
+                            round(row["end"], 3),
+                            row["text"],
+                        )
+                        for position, row in enumerate(ordered)
+                    ],
+                )
+                self._db.execute(
+                    """UPDATE abschnitte SET datei = NULL
+                       WHERE spur_id IN (SELECT id FROM spuren WHERE besprechung_id = ?)""",
+                    (besprechung_id,),
+                )
+                self._db.execute(
+                    """UPDATE besprechungen SET status = 'fertig',
+                       transkript_fertig_am = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+                       WHERE id = ?""",
+                    (besprechung_id,),
+                )
+            self._delete_audio(besprechung_id)
+            self._notify(besprechung_id)
+
+    # -- helpers (call with the lock held) -----------------------------------
+
+    def _require(self, besprechung_id: str) -> sqlite3.Row:
+        row = self._db.execute(
+            "SELECT * FROM besprechungen WHERE id = ? AND user_id = ?",
+            (besprechung_id, self._user_id),
+        ).fetchone()
+        if row is None:
+            raise BesprechungError(404, "Besprechung nicht gefunden.")
+        return row
+
+    def _delete_audio(self, besprechung_id: str) -> None:
+        directory = self._audio_dir / besprechung_id
+        shutil.rmtree(directory, ignore_errors=True)
+        if directory.exists():
+            logger.warning("Could not delete audio of Besprechung %s", besprechung_id)
+
+    def _notify(self, besprechung_id: str) -> None:
+        listeners = self._subscribers.get(besprechung_id)
+        if listeners:
+            snapshot = self._snapshot(besprechung_id)
+            for events in listeners:
+                events.put(snapshot)
+
+    def _snapshot(self, besprechung_id: str) -> dict:
+        besprechung = self._db.execute(
+            "SELECT * FROM besprechungen WHERE id = ?", (besprechung_id,)
+        ).fetchone()
+        spuren = self._db.execute(
+            """SELECT s.art,
+                      COUNT(a.id) AS eingegangen,
+                      COALESCE(SUM(a.status = 'transkribiert'), 0) AS transkribiert,
+                      COALESCE(SUM(a.status = 'fehler'), 0) AS fehler
+               FROM spuren s LEFT JOIN abschnitte a ON a.spur_id = s.id
+               WHERE s.besprechung_id = ? GROUP BY s.id ORDER BY s.id""",
+            (besprechung_id,),
+        ).fetchall()
+        return {
+            "id": besprechung["id"],
+            "titel": besprechung["titel"],
+            "status": besprechung["status"],
+            "fehlergrund": besprechung["fehlergrund"],
+            "erstellt_am": besprechung["erstellt_am"],
+            "beendet_am": besprechung["beendet_am"],
+            "transkript_fertig_am": besprechung["transkript_fertig_am"],
+            "abschnitte_eingegangen": sum(row["eingegangen"] for row in spuren),
+            "abschnitte_transkribiert": sum(row["transkribiert"] for row in spuren),
+            "abschnitte_fehler": sum(row["fehler"] for row in spuren),
+            "spuren": [
+                {
+                    "spur": row["art"],
+                    "sprecher": SPRECHER[row["art"]],
+                    "abschnitte_eingegangen": row["eingegangen"],
+                    "abschnitte_transkribiert": row["transkribiert"],
+                    "abschnitte_fehler": row["fehler"],
+                }
+                for row in spuren
+            ],
+        }
+
+
+def _abschnitt_json(row: sqlite3.Row, besprechung_id: str, art: str) -> dict:
+    return {
+        "besprechung_id": besprechung_id,
+        "spur": art,
+        "nummer": row["nummer"],
+        "start_seconds": row["start_seconds"],
+        "status": row["status"],
+    }

@@ -18,11 +18,14 @@ class EngineConfig:
     speaches_device: str = "cpu"
     speaches_timeout_seconds: float = 120.0
     database_path: Path = Path("voxa-engine.sqlite3")
+    work_dir: Path | None = None
 
     @property
-    def prompt(self) -> str:
-        """Domain vocabulary passed to the transcription server as `prompt`."""
-        return ", ".join(self.vocabulary)
+    def audio_dir(self) -> Path:
+        """Where Besprechung audio lives until its Transkript is done."""
+        if self.work_dir is not None:
+            return self.work_dir
+        return Path(self.database_path).parent / "audio"
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> EngineConfig:
@@ -40,4 +43,5 @@ class EngineConfig:
             speaches_device=env.get("VOXA_SPEACHES_DEVICE", "cpu"),
             speaches_timeout_seconds=float(env.get("VOXA_SPEACHES_TIMEOUT", "120")),
             database_path=Path(env.get("VOXA_DATABASE_PATH", "voxa-engine.sqlite3")),
+            work_dir=Path(env["VOXA_WORK_DIR"]) if env.get("VOXA_WORK_DIR") else None,
         )
