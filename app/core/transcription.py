@@ -84,6 +84,28 @@ def faster_whisper_available() -> bool:
     return True
 
 
+def _nvidia_package_base_dirs(nvidia_package: object) -> list[Path]:
+    base_dirs: list[Path] = []
+    package_file = getattr(nvidia_package, "__file__", None)
+    if package_file:
+        base_dirs.append(Path(package_file).resolve().parent)
+
+    package_spec = getattr(nvidia_package, "__spec__", None)
+    search_locations = getattr(package_spec, "submodule_search_locations", None)
+    if search_locations:
+        for location in search_locations:
+            if location:
+                base_dirs.append(Path(location).resolve())
+
+    unique_dirs: list[Path] = []
+    seen: set[Path] = set()
+    for path in base_dirs:
+        if path not in seen:
+            seen.add(path)
+            unique_dirs.append(path)
+    return unique_dirs
+
+
 def prepare_cuda_dll_directories() -> None:
     """Expose NVIDIA pip-package DLLs to CTranslate2 on Windows."""
     global _cuda_dll_directories_prepared
@@ -97,13 +119,16 @@ def prepare_cuda_dll_directories() -> None:
     except Exception:
         return
 
-    base_dir = Path(nvidia.__file__).resolve().parent
-    dll_dirs = [
-        base_dir / "cuda_runtime" / "bin",
-        base_dir / "cublas" / "bin",
-        base_dir / "cudnn" / "bin",
-        base_dir / "cuda_nvrtc" / "bin",
-    ]
+    dll_dirs: list[Path] = []
+    for base_dir in _nvidia_package_base_dirs(nvidia):
+        dll_dirs.extend(
+            [
+                base_dir / "cuda_runtime" / "bin",
+                base_dir / "cublas" / "bin",
+                base_dir / "cudnn" / "bin",
+                base_dir / "cuda_nvrtc" / "bin",
+            ]
+        )
     existing_dirs = [path for path in dll_dirs if path.exists()]
     if not existing_dirs:
         return

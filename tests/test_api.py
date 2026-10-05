@@ -6,6 +6,7 @@ from app.api import create_app
 from app.db.database import initialize_database, open_database
 from app.db.models import SessionRecord, TranscriptionJobRecord
 from app.db.repository import SessionRepository
+import app.services as app_services
 from app.services import TranscriptionJobStatus
 
 
@@ -67,6 +68,60 @@ def test_api_exposes_health_status_and_sessions(tmp_path, monkeypatch):
     assert sessions.json()[0]["id"] == "session-1"
     assert session.json()["status"] == "recording"
     assert metrics.json()["total_sessions"] == 1
+
+
+def test_api_starts_when_hotkey_registration_is_unavailable(tmp_path, monkeypatch):
+    config_dir = tmp_path / "work"
+    config_dir.mkdir()
+    (config_dir / "ffmpeg.exe").write_text("stub", encoding="utf-8")
+
+    monkeypatch.setenv("DICTATE_WORKDIR", str(config_dir))
+    monkeypatch.setenv("DICTATE_AUDIO_DEVICE", "Mic")
+    monkeypatch.setenv("DICTATE_FFMPEG", str(config_dir / "ffmpeg.exe"))
+    monkeypatch.setenv("VOXA_REFINE_ENABLED", "0")
+    monkeypatch.setenv("VOXA_RECORDING_OVERLAY", "0")
+
+    instances = []
+
+    class FailingHotkeyService:
+        def __init__(self, _config, *, agent_service):
+            self.agent_service = agent_service
+            self.stopped = False
+            self.joined = False
+            instances.append(self)
+
+        def start(self):
+            raise app_services.HotkeyRegistrationError("hotkey busy")
+
+        def stop(self):
+            self.stopped = True
+
+        def join(self, timeout=None):
+            self.joined = True
+
+    monkeypatch.setattr(app_services, "HotkeyService", FailingHotkeyService)
+
+    app = create_app(
+        database_path=tmp_path / "voxa.sqlite3",
+        device_probe=lambda _config: ["Mic"],
+        enable_hotkey=True,
+    )
+
+    with TestClient(app) as client:
+        response = client.get("/api/health")
+
+    hotkey_check = next(
+        check for check in response.json()["checks"] if check["name"] == "hotkey"
+    )
+    assert response.status_code == 200
+    assert app.state.hotkey_startup_error == "hotkey busy"
+    assert hotkey_check == {
+        "name": "hotkey",
+        "healthy": False,
+        "message": "hotkey busy",
+    }
+    assert instances[0].stopped is True
+    assert instances[0].joined is True
 
 
 def test_api_put_config_persists_override(tmp_path, monkeypatch):

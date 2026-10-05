@@ -174,6 +174,21 @@ def test_clean_whisper_output():
     assert transcription_core.clean_whisper_output(lines) == "Hallo Welt"
 
 
+def test_nvidia_package_base_dirs_supports_namespace_package(tmp_path):
+    namespace_dir = tmp_path / "nvidia"
+    namespace_dir.mkdir()
+    package = types.SimpleNamespace(
+        __file__=None,
+        __spec__=types.SimpleNamespace(
+            submodule_search_locations=[str(namespace_dir), str(namespace_dir)]
+        ),
+    )
+
+    assert transcription_core._nvidia_package_base_dirs(package) == [
+        namespace_dir.resolve()
+    ]
+
+
 def test_build_whisper_cpp_command_uses_balanced_options(tmp_path):
     config = replace(
         make_config(tmp_path),

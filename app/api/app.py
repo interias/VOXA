@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 import json
+import logging
 from dataclasses import asdict
 import shutil
 import tempfile
@@ -30,11 +31,14 @@ from app.db import (
     open_database,
 )
 from app.diagnostics import DiagnosticsService
-from app.services import AgentService, TranscriptionJobService
+from app.services import AgentService, HotkeyRegistrationError, TranscriptionJobService
 from app.services.transcript_refine_service import TranscriptRefineService
 from app.services.config_service import ConfigService
 from app.services.metrics_service import MetricsService
 from app.ui import register_dashboard_routes
+
+
+logger = logging.getLogger(__name__)
 
 
 class ConfigUpdatePayload(BaseModel):
@@ -113,7 +117,12 @@ def create_app(
             except Exception as exc:
                 _app.state.transcription_preload_error = str(exc)
         if hotkey_service is not None:
-            hotkey_service.start()
+            try:
+                hotkey_service.start()
+                _app.state.hotkey_startup_error = None
+            except HotkeyRegistrationError as exc:
+                _app.state.hotkey_startup_error = str(exc)
+                logger.warning("Hotkey service could not start: %s", exc)
         try:
             yield
         finally:
@@ -136,15 +145,29 @@ def create_app(
     app.state.agent_service = agent_service
     app.state.transcription_job_service = transcription_job_service
     app.state.hotkey_service = hotkey_service
+    app.state.hotkey_startup_error = None
     app.state.transcription_preload_error = None
 
     @app.get("/api/health")
     def health() -> dict[str, object]:
         snapshot = diagnostics_service.run()
+        checks = [asdict(check) for check in snapshot.checks]
+        hotkey_error = app.state.hotkey_startup_error
+        if hotkey_service is None:
+            checks.append({"name": "hotkey", "healthy": True, "message": "Deaktiviert"})
+        else:
+            checks.append(
+                {
+                    "name": "hotkey",
+                    "healthy": hotkey_error is None,
+                    "message": hotkey_error or "Aktiv",
+                }
+            )
+        healthy = all(bool(check["healthy"]) for check in checks)
         return {
-            "status": "ok" if snapshot.healthy else "degraded",
-            "healthy": snapshot.healthy,
-            "checks": [asdict(check) for check in snapshot.checks],
+            "status": "ok" if healthy else "degraded",
+            "healthy": healthy,
+            "checks": checks,
         }
 
     @app.get("/api/status")

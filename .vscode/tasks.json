@@ -3,8 +3,8 @@
   "tasks": [
     {
       "label": "VOXA: Start Service",
-      "type": "shell",
-      "command": "python",
+      "type": "process",
+      "command": "${workspaceFolder}\\.venv\\Scripts\\python.exe",
       "args": [
         "-m",
         "app.main"
