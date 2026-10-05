@@ -13,6 +13,7 @@ DEFAULT_WHISPER_PROMPT = (
 VALID_TRANSCRIPTION_BACKENDS = {"whisper_cpp_cli", "faster_whisper"}
 VALID_TRANSCRIPTION_PROFILES = {"fast", "balanced", "quality"}
 VALID_TRANSCRIPTION_RUNTIME_MODES = {"cli", "warm_process", "server"}
+VALID_AUDIO_CAPTURE_MODES = {"microphone", "meeting"}
 VALID_FASTER_WHISPER_DEVICES = {"auto", "cuda", "cpu"}
 VALID_FASTER_WHISPER_COMPUTE_TYPES = {
     "auto",
@@ -41,6 +42,10 @@ class DictationConfig:
     audio_device: str
     language: str
     ffmpeg_exe: str
+    audio_capture_mode: str = "microphone"
+    system_audio_device: str = "default"
+    microphone_gain: float = 1.0
+    system_audio_gain: float = 0.7
     server_mode: bool = False
     transcription_backend: str = "faster_whisper"
     transcription_profile: str = "balanced"
@@ -75,6 +80,14 @@ class DictationConfig:
                 raise ValueError("Whisper-Modell darf nicht leer sein.")
         if not str(self.ffmpeg_exe).strip():
             raise ValueError("ffmpeg darf nicht leer sein.")
+        if self.audio_capture_mode not in VALID_AUDIO_CAPTURE_MODES:
+            raise ValueError("Audio-Capture-Modus muss microphone oder meeting sein.")
+        if not self.system_audio_device.strip():
+            raise ValueError("System-Audio-Geraet darf nicht leer sein.")
+        if self.microphone_gain < 0 or self.system_audio_gain < 0:
+            raise ValueError("Audio-Verstaerkungen duerfen nicht negativ sein.")
+        if self.microphone_gain == 0 and self.system_audio_gain == 0:
+            raise ValueError("Mindestens eine Audioquelle muss hoerbar sein.")
         if self.transcription_backend not in VALID_TRANSCRIPTION_BACKENDS:
             raise ValueError(
                 "Transcription-Backend muss whisper_cpp_cli oder faster_whisper sein."
@@ -276,6 +289,16 @@ def build_config(audio_device: str | None = None) -> DictationConfig:
         or ("server" if server_mode else "default"),
         language=settings.get("DICTATE_LANGUAGE", "de"),
         ffmpeg_exe=resolve_ffmpeg_executable(settings.get("DICTATE_FFMPEG")),
+        audio_capture_mode=settings.get("DICTATE_AUDIO_CAPTURE_MODE", "microphone"),
+        system_audio_device=settings.get("DICTATE_SYSTEM_AUDIO_DEVICE", "default"),
+        microphone_gain=parse_float(
+            settings.get("DICTATE_MICROPHONE_GAIN"),
+            default=1.0,
+        ),
+        system_audio_gain=parse_float(
+            settings.get("DICTATE_SYSTEM_AUDIO_GAIN"),
+            default=0.7,
+        ),
         transcription_backend=settings.get(
             "DICTATE_TRANSCRIPTION_BACKEND", "faster_whisper"
         ),

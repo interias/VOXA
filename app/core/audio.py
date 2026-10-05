@@ -3,6 +3,7 @@ from __future__ import annotations
 import ctypes
 import re
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -102,6 +103,12 @@ def list_audio_devices(config: DictationConfig) -> list[str]:
     return unique_devices
 
 
+def list_system_audio_devices() -> list[str]:
+    from .meeting_recorder import list_system_audio_devices as list_loopbacks
+
+    return list_loopbacks()
+
+
 def wait_for_recording(config: DictationConfig, timeout_seconds: float = 3.0) -> None:
     deadline = time.time() + timeout_seconds
     while time.time() < deadline:
@@ -166,6 +173,36 @@ def start_recording_process(
     target_path = output_path or config.recording_file
     target_path.unlink(missing_ok=True)
     config.transcript_file.unlink(missing_ok=True)
+
+    if config.audio_capture_mode == "meeting":
+        from .meeting_recorder import validate_capture_devices
+
+        validate_capture_devices(config.audio_device, config.system_audio_device)
+        command = [
+            sys.executable,
+            "-m",
+            "app.core.meeting_recorder",
+            "--output",
+            str(target_path),
+            "--microphone",
+            config.audio_device,
+            "--system-audio",
+            config.system_audio_device,
+            "--microphone-gain",
+            str(config.microphone_gain),
+            "--system-audio-gain",
+            str(config.system_audio_gain),
+        ]
+        process = subprocess.Popen(
+            command,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            text=True,
+            creationflags=CREATE_NO_WINDOW,
+        )
+        config.pid_file.write_text(str(process.pid), encoding="ascii")
+        return process
 
     command = [
         config.ffmpeg_exe,
@@ -248,23 +285,36 @@ def reset_recording_state(config: DictationConfig) -> str:
 
 
 def stop_recording_process(
-    process: subprocess.Popen[str], config: DictationConfig, *, timeout_seconds: float = 5.0
+    process: subprocess.Popen[str], config: DictationConfig, *, timeout_seconds: float = 30.0
 ) -> None:
-    if process.poll() is not None:
-        config.pid_file.unlink(missing_ok=True)
-        return
-
     try:
-        if process.stdin:
-            process.stdin.write("q\n")
-            process.stdin.flush()
-            process.stdin.close()
-        process.wait(timeout=timeout_seconds)
-    except Exception:
+        if process.poll() is None:
+            if process.stdin:
+                process.stdin.write("q\n")
+                process.stdin.flush()
+                process.stdin.close()
+            process.wait(timeout=timeout_seconds)
+    except subprocess.TimeoutExpired as exc:
         process.kill()
         process.wait(timeout=timeout_seconds)
+        stderr = process.stderr.read().strip() if process.stderr else ""
+        detail = f" Details: {stderr}" if stderr else ""
+        raise RuntimeError(
+            f"Audioaufnahme konnte nicht innerhalb von {timeout_seconds:g} Sekunden "
+            f"beendet werden.{detail}"
+        ) from exc
+    except Exception:
+        if process.poll() is None:
+            process.kill()
+            process.wait(timeout=timeout_seconds)
+        raise
     finally:
         config.pid_file.unlink(missing_ok=True)
+
+    if process.returncode not in (None, 0):
+        stderr = process.stderr.read().strip() if process.stderr else ""
+        detail = stderr or f"Recorder-Prozess endete mit Code {process.returncode}."
+        raise RuntimeError(f"Audioaufnahme fehlgeschlagen: {detail}")
 
 
 def finalize_recording(config: DictationConfig) -> None:

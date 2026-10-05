@@ -51,6 +51,7 @@ VOXA fuehrt keine Cloud-Aufrufe ein. Aufnahme, Transkription, Zwischenablage, Ei
 - Windows
 - Python 3.11 oder neuer
 - `ffmpeg.exe`
+- `PyAudioWPatch` fuer optionale Meeting-Aufnahmen mit Windows-Systemaudio
 - `faster-whisper` mit CTranslate2
 - optional CUDA Runtime/cuBLAS/cuDNN fuer GPU-Betrieb
 
@@ -113,6 +114,10 @@ Lege daraus eine lokale `.env` an und passe die Werte an.
 Relevante Schluessel:
 
 - `DICTATE_AUDIO_DEVICE`
+- `DICTATE_AUDIO_CAPTURE_MODE` (`microphone` oder `meeting`)
+- `DICTATE_SYSTEM_AUDIO_DEVICE` (`default` oder Name eines WASAPI-Loopback-Ausgangs)
+- `DICTATE_MICROPHONE_GAIN`
+- `DICTATE_SYSTEM_AUDIO_GAIN`
 - `DICTATE_FFMPEG`
 - `DICTATE_LANGUAGE`
 - `DICTATE_TRANSCRIPTION_BACKEND` (`faster_whisper`, Legacy-Fallback `whisper_cpp_cli`)
@@ -178,6 +183,30 @@ Wichtig:
 - Der Hotkey ist global und nicht auf VS Code beschraenkt.
 - Wenn ein anderes Tool denselben Hotkey belegt, kann die Registrierung fehlschlagen.
 - VOXA gibt dezente Sound-Rueckmeldungen fuer Start, Stop, laufende Transkription, Erfolg und Fehler.
+
+### Meeting-Audio aufnehmen
+
+Im Modus `meeting` mischt VOXA das konfigurierte Mikrofon mit dem Ton des
+aktuellen Windows-Standardausgangs. Es ist weder ein aktiviertes "Stereo Mix"-Gerät
+noch ein virtuelles Audiokabel erforderlich.
+
+```dotenv
+DICTATE_AUDIO_DEVICE=Headset Microphone (Jabra Link 390)
+DICTATE_AUDIO_CAPTURE_MODE=meeting
+DICTATE_SYSTEM_AUDIO_DEVICE=default
+DICTATE_MICROPHONE_GAIN=1.0
+DICTATE_SYSTEM_AUDIO_GAIN=0.7
+```
+
+`default` folgt dem beim Start jeder Aufnahme aktiven Windows-Wiedergabegerät. Die
+Ausgabe ist eine gemischte Mono-WAV fuer die Transkription; Mikrofon und Gegenstelle
+werden nicht als getrennte Spuren gespeichert.
+
+Lange Aufnahmen werden blockweise direkt in die WAV-Datei geschrieben; die
+Arbeitsspeichernutzung waechst daher nicht mit der Meetingdauer. Bei 44,1 bis 48 kHz
+Mono/16 Bit benoetigt eine 30-Minuten-Aufnahme ungefaehr 160 bis 175 MB Speicherplatz.
+Der WAV-Header wird waehrend der Aufnahme laufend aktualisiert, damit die bereits
+geschriebenen Audiodaten auch nach einem unerwarteten Abbruch wiederherstellbar sind.
 
 ## Daten Und Persistenz
 
@@ -287,6 +316,7 @@ Fuer Diagnose und Einzeltests bleibt `dictate.py` nutzbar:
 
 ```powershell
 python .\dictate.py list-devices
+python .\dictate.py list-system-devices
 python .\dictate.py hotkey
 python .\dictate.py reset
 python .\dictate.py transcribe --skip-clipboard

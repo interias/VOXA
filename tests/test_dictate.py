@@ -1,5 +1,7 @@
 from pathlib import Path
 from dataclasses import replace
+import io
+import subprocess
 import types
 
 import pytest
@@ -130,6 +132,10 @@ def test_build_config_reads_transcription_options(monkeypatch, tmp_path):
             "DICTATE_AUDIO_DEVICE": "Studio Microphone",
             "DICTATE_LANGUAGE": "de",
             "DICTATE_FFMPEG": r"C:\tools\ffmpeg.exe",
+            "DICTATE_AUDIO_CAPTURE_MODE": "meeting",
+            "DICTATE_SYSTEM_AUDIO_DEVICE": "Speakers (USB)",
+            "DICTATE_MICROPHONE_GAIN": "1.2",
+            "DICTATE_SYSTEM_AUDIO_GAIN": "0.6",
             "DICTATE_TRANSCRIPTION_PROFILE": "quality",
             "DICTATE_WHISPER_THREADS": "8",
             "DICTATE_WHISPER_PROMPT": "VOXA GitHub",
@@ -162,6 +168,10 @@ def test_build_config_reads_transcription_options(monkeypatch, tmp_path):
     assert config.media_batch_size == 12
     assert config.preload_transcription_model is True
     assert config.transcription_runtime_mode == "warm_process"
+    assert config.audio_capture_mode == "meeting"
+    assert config.system_audio_device == "Speakers (USB)"
+    assert config.microphone_gain == 1.2
+    assert config.system_audio_gain == 0.6
 
 
 def test_clean_whisper_output():
@@ -340,6 +350,70 @@ def test_start_recording_writes_pid(monkeypatch, tmp_path):
     assert dictate.start_recording(config) == "started"
     assert config.pid_file.read_text(encoding="ascii") == "4242"
     assert captured["command"][8] == "audio=Test Microphone"
+
+
+def test_start_meeting_recording_uses_wasapi_helper(monkeypatch, tmp_path):
+    import app.core.meeting_recorder as meeting_recorder
+
+    config = replace(
+        make_config(tmp_path),
+        audio_capture_mode="meeting",
+        system_audio_device="Speakers (USB)",
+    )
+    captured = {}
+
+    class FakeProcess:
+        pid = 4243
+
+    monkeypatch.setattr(
+        meeting_recorder,
+        "validate_capture_devices",
+        lambda microphone, system: (microphone, system),
+    )
+
+    def fake_popen(command, **kwargs):
+        captured["command"] = command
+        captured["kwargs"] = kwargs
+        return FakeProcess()
+
+    monkeypatch.setattr(audio_core.subprocess, "Popen", fake_popen)
+
+    process = dictate.start_recording_process(config)
+
+    assert process.pid == 4243
+    assert config.pid_file.read_text(encoding="ascii") == "4243"
+    assert "app.core.meeting_recorder" in captured["command"]
+    assert "Test Microphone" in captured["command"]
+    assert "Speakers (USB)" in captured["command"]
+    assert captured["kwargs"]["stderr"] == audio_core.subprocess.PIPE
+
+
+def test_stop_recording_timeout_is_actionable_and_removes_pid(tmp_path):
+    config = make_config(tmp_path)
+    config.pid_file.write_text("4243", encoding="ascii")
+
+    class FakeProcess:
+        stdin = io.StringIO()
+        stderr = io.StringIO("mixer stuck")
+
+        def __init__(self):
+            self.killed = False
+
+        def poll(self):
+            return None if not self.killed else 1
+
+        def wait(self, timeout):
+            if not self.killed:
+                raise subprocess.TimeoutExpired(["recorder"], timeout)
+            return 1
+
+        def kill(self):
+            self.killed = True
+
+    with pytest.raises(RuntimeError, match="nicht innerhalb von 1 Sekunden"):
+        dictate.stop_recording_process(FakeProcess(), config, timeout_seconds=1.0)
+
+    assert not config.pid_file.exists()
 
 
 def test_stop_recording_removes_pid(monkeypatch, tmp_path):

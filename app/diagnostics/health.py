@@ -92,6 +92,33 @@ class DiagnosticsService:
             )
         return self._check_device()
 
+    def _check_audio_capture_mode(self) -> DiagnosticCheck:
+        if self.config.audio_capture_mode == "microphone":
+            return DiagnosticCheck(
+                "audio_capture",
+                True,
+                "Nur Mikrofon (DirectShow)",
+            )
+
+        try:
+            from app.core.meeting_recorder import validate_capture_devices
+
+            microphone, loopback = validate_capture_devices(
+                self.config.audio_device,
+                self.config.system_audio_device,
+            )
+        except Exception as exc:
+            return DiagnosticCheck(
+                "audio_capture",
+                False,
+                f"Meeting-Aufnahme nicht bereit: {exc}",
+            )
+        return DiagnosticCheck(
+            "audio_capture",
+            True,
+            f"Meeting: {microphone} + {loopback}",
+        )
+
     def _check_transcription_backend(self) -> DiagnosticCheck:
         device = resolve_faster_whisper_device(self.config)
         compute_type = resolve_faster_whisper_compute_type(self.config, device=device)
@@ -240,6 +267,7 @@ class DiagnosticsService:
                 self._check_cuda_runtime(),
                 self._check_realtime_factor(),
                 self._check_microphone(),
+                self._check_audio_capture_mode(),
             )
         )
         return DiagnosticsSnapshot(checks=tuple(checks))

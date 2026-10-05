@@ -18,6 +18,7 @@ from .audio import (
     ffmpeg_audio_input,
     finalize_recording,
     list_audio_devices,
+    list_system_audio_devices,
     recording_in_progress,
     reset_recording_state,
     run_ffmpeg_probe,

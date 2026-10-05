@@ -150,6 +150,8 @@ def _build_overview_body(app: FastAPI) -> str:
       <article class="panel">
         <h3>Aktuelle Konfiguration</h3>
         {_kv("Mikrofon", config.audio_device)}
+        {_kv("Aufnahmemodus", config.audio_capture_mode)}
+        {_kv("Systemaudio", config.system_audio_device if config.audio_capture_mode == "meeting" else "aus")}
         {_kv("Sprache", config.language)}
         {_kv("Backend", config.transcription_backend)}
         {_kv("Transkriptionsmodell", _active_transcription_model(config))}
@@ -247,6 +249,9 @@ def _build_settings_body(app: FastAPI) -> str:
       <h3>Settings</h3>
       <div class="settings-grid">
         {_kv("Mikrofon", config.audio_device)}
+        {_kv("Aufnahmemodus", config.audio_capture_mode)}
+        {_kv("Systemaudio", config.system_audio_device if config.audio_capture_mode == "meeting" else "aus")}
+        {_kv("Audio-Mix", f"Mikrofon {config.microphone_gain:g} / System {config.system_audio_gain:g}")}
         {_kv("Sprache", config.language)}
         {_kv("Backend", config.transcription_backend)}
         {_kv("Transkriptionsmodell", _active_transcription_model(config))}

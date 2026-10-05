@@ -11,6 +11,10 @@ from app.db import ConfigRepository
 class ConfigView:
     work_dir: str
     audio_device: str
+    audio_capture_mode: str
+    system_audio_device: str
+    microphone_gain: float
+    system_audio_gain: float
     language: str
     ffmpeg_exe: str
     whisper_exe: str
@@ -34,6 +38,10 @@ class ConfigView:
 
 CONFIG_KEYS = {
     "audio_device",
+    "audio_capture_mode",
+    "system_audio_device",
+    "microphone_gain",
+    "system_audio_gain",
     "language",
     "ffmpeg_exe",
     "whisper_exe",
@@ -82,6 +90,10 @@ class ConfigService:
         merged = {
             "work_dir": str(config.work_dir),
             "audio_device": config.audio_device,
+            "audio_capture_mode": config.audio_capture_mode,
+            "system_audio_device": config.system_audio_device,
+            "microphone_gain": str(config.microphone_gain),
+            "system_audio_gain": str(config.system_audio_gain),
             "language": config.language,
             "ffmpeg_exe": config.ffmpeg_exe,
             "whisper_exe": str(config.whisper_exe),
@@ -113,6 +125,14 @@ class ConfigService:
         return ConfigView(
             work_dir=merged["work_dir"],
             audio_device=merged["audio_device"],
+            audio_capture_mode=merged["audio_capture_mode"],
+            system_audio_device=merged["system_audio_device"],
+            microphone_gain=_to_float(
+                merged["microphone_gain"], config.microphone_gain
+            ),
+            system_audio_gain=_to_float(
+                merged["system_audio_gain"], config.system_audio_gain
+            ),
             language=merged["language"],
             ffmpeg_exe=merged["ffmpeg_exe"],
             whisper_exe=merged["whisper_exe"],
