@@ -57,8 +57,8 @@ def test_tray_menu_entries():
     from voxa_client.app import ClientApp
 
     app = ClientApp.__new__(ClientApp)
-    labels = [entry.label for entry in ClientApp.menu_entries(app)]
-    assert labels == ["Einstellungen", "Web-UI öffnen", "Beenden"]
+    labels = [entry.text() for entry in ClientApp.menu_entries(app)]
+    assert labels == ["Einstellungen", "Web-UI öffnen", "Besprechung starten…", "Beenden"]
 
 
 def test_hotkey_from_tk_events():

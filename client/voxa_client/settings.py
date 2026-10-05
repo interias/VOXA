@@ -38,6 +38,10 @@ class ClientSettings:
     exclusions: tuple[str, ...] = ()
     dictation_microphone: DeviceChoice = field(default_factory=DeviceChoice)
     engine_url: str = DEFAULT_ENGINE_URL
+    # Last choice in the Einwilligungsdialog; None means „wie Diktat-Mikrofon“.
+    meeting_microphone: DeviceChoice | None = None
+    # Last Wiedergabegerät chosen as Gegenüber-Quelle (both empty = Windows-Standard).
+    meeting_playback: DeviceChoice = field(default_factory=DeviceChoice)
 
     def with_changes(self, **changes) -> ClientSettings:
         return replace(self, **changes)
@@ -106,17 +110,25 @@ def _read_device(value) -> DeviceChoice:
     return DeviceChoice(device_id or None, name or None)
 
 
+def _read_optional_device(value) -> DeviceChoice | None:
+    return None if value is None else _read_device(value)
+
+
 _FIELD_READERS: dict[str, Callable] = {
     "hotkey": _read_hotkey,
     "exclusions": _read_exclusions,
     "dictation_microphone": _read_device,
     "engine_url": normalize_engine_url,
+    "meeting_microphone": _read_optional_device,
+    "meeting_playback": _read_device,
 }
 _FIELD_LABELS = {
     "hotkey": "Diktat-Hotkey",
     "exclusions": "Ausnahmen",
     "dictation_microphone": "Diktat-Mikrofon",
     "engine_url": "Engine-URL",
+    "meeting_microphone": "Besprechungs-Mikrofon",
+    "meeting_playback": "Wiedergabegerät",
 }
 
 

@@ -1,9 +1,10 @@
-"""HTTP client for the VOXA engine (`/api/diktat`, `/api/health`)."""
+"""HTTP client for the VOXA engine (`/api/diktat`, `/api/health`, `/api/besprechungen`)."""
 
 from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
+from pathlib import Path
 
 import httpx
 
@@ -14,6 +15,18 @@ DIKTAT_TIMEOUT_SECONDS = 120.0
 
 class EngineError(RuntimeError):
     """Engine call failed; the message is short and shown in the overlay."""
+
+
+class EngineUnavailable(EngineError):
+    """Engine not reachable or failing (connection error, timeout, 5xx): try again later."""
+
+
+class EngineRejected(EngineError):
+    """The engine refused the request (4xx); repeating it does not help."""
+
+    def __init__(self, status: int, message: str) -> None:
+        super().__init__(message)
+        self.status = status
 
 
 @dataclass(frozen=True)
@@ -78,3 +91,71 @@ class EngineClient:
             return response.json()
         except (httpx.HTTPError, ValueError):
             return None
+
+    # -- Besprechung ----------------------------------------------------------
+
+    def besprechung_url(self, besprechung_id: str) -> str:
+        return f"{self.base_url}/besprechungen/{besprechung_id}"
+
+    def besprechung_anlegen(self, titel: str | None = None) -> str:
+        """Create a recorded Besprechung (Eigene + Gegenüber-Spur) and return its id."""
+        body: dict = {"spuren": ["eigene", "gegenueber"]}
+        if titel:
+            body["titel"] = titel
+        response = self._besprechung_call("POST", "/api/besprechungen", json=body)
+        try:
+            return str(response.json()["id"])
+        except (ValueError, KeyError, TypeError) as exc:
+            raise EngineError("Unerwartete Antwort der Engine") from exc
+
+    def besprechung_abrufen(self, besprechung_id: str) -> dict:
+        response = self._besprechung_call("GET", f"/api/besprechungen/{besprechung_id}")
+        try:
+            return response.json()
+        except ValueError as exc:
+            raise EngineError("Unerwartete Antwort der Engine") from exc
+
+    def abschnitt_hochladen(
+        self, besprechung_id: str, spur: str, nummer: int, file: Path, start_seconds: float
+    ) -> bool:
+        """Upload one Abschnitt; True when new (202), False when the engine had it (200)."""
+        with open(file, "rb") as handle:
+            response = self._besprechung_call(
+                "PUT",
+                f"/api/besprechungen/{besprechung_id}/spuren/{spur}/abschnitte/{nummer}",
+                files={"file": (Path(file).name, handle, "audio/wav")},
+                data={"start_seconds": repr(float(start_seconds))},
+            )
+        return response.status_code == 202
+
+    def besprechung_beenden(self, besprechung_id: str) -> None:
+        self._besprechung_call("POST", f"/api/besprechungen/{besprechung_id}/beenden")
+
+    def besprechung_abbrechen(self, besprechung_id: str) -> None:
+        self._besprechung_call("POST", f"/api/besprechungen/{besprechung_id}/abbrechen")
+
+    def _besprechung_call(self, method: str, url: str, **kwargs) -> httpx.Response:
+        """2xx response; EngineUnavailable for network errors and 5xx, EngineRejected otherwise.
+
+        Redirects are not followed: a 3xx means a wrong engine URL, so it is a rejection too.
+        """
+        try:
+            response = self._client.request(method, url, **kwargs)
+        except httpx.TimeoutException as exc:
+            raise EngineUnavailable("Engine antwortet nicht") from exc
+        except httpx.HTTPError as exc:
+            raise EngineUnavailable("Engine nicht erreichbar") from exc
+        if response.status_code >= 500:
+            logger.warning("Engine-Fehler %s: %s", response.status_code, response.text[:300])
+            raise EngineUnavailable(f"Engine-Fehler (HTTP {response.status_code})")
+        if response.status_code >= 400:
+            try:
+                detail = str(response.json()["detail"])
+            except (ValueError, KeyError, TypeError):
+                detail = f"Engine-Fehler (HTTP {response.status_code})"
+            raise EngineRejected(response.status_code, detail)
+        if not 200 <= response.status_code < 300:
+            raise EngineRejected(
+                response.status_code, f"Unerwartete Antwort der Engine (HTTP {response.status_code})"
+            )
+        return response
