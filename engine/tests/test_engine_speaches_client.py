@@ -3,7 +3,16 @@ from __future__ import annotations
 import httpx
 import pytest
 
-from voxa_engine.transcriber import Segment, SpeachesTranscriber, TranscriberError
+import socket
+import threading
+import time
+
+from voxa_engine.transcriber import (
+    MODEL_MISSING,
+    Segment,
+    SpeachesTranscriber,
+    TranscriberError,
+)
 
 BASE_URL = "http://speaches:8000"
 
@@ -115,3 +124,97 @@ def test_health_reports_whether_model_is_available():
     assert health.reachable is True
     assert health.model_available is True
     assert health.detail is None
+
+
+def test_health_names_the_missing_model():
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"data": [{"id": "other-model"}]})
+
+    health = make_transcriber(handler).health()
+
+    assert health.reachable is True and health.model_available is False
+    assert health.detail == MODEL_MISSING == "Modell fehlt oder wird noch geladen (erster Start)"
+
+
+def test_transcribe_404_means_the_model_is_missing():
+    def missing(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(404, json={"detail": "Model 'x' is not installed locally."})
+
+    with pytest.raises(TranscriberError) as failed:
+        make_transcriber(missing).transcribe(b"x", "a.wav", language="de", prompt="")
+    assert failed.value.model_missing is True and failed.value.unavailable is False
+    assert str(failed.value) == MODEL_MISSING
+
+
+class HangingServer:
+    """Accepts connections on 127.0.0.1 and never answers (speaches hangs)."""
+
+    def __init__(self) -> None:
+        self.listener = socket.create_server(("127.0.0.1", 0))
+        self.url = f"http://127.0.0.1:{self.listener.getsockname()[1]}"
+        self.connections: list[socket.socket] = []
+        threading.Thread(target=self._accept, daemon=True).start()
+
+    def _accept(self) -> None:
+        while True:
+            try:
+                self.connections.append(self.listener.accept()[0])
+            except OSError:
+                return
+
+    def close(self) -> None:
+        self.listener.close()
+        for connection in self.connections:
+            connection.close()
+
+
+def health_within(transcriber, seconds: float):
+    """Health in a thread: a missing timeout fails the test instead of hanging it."""
+    result: list = []
+    started = time.monotonic()
+    thread = threading.Thread(target=lambda: result.append(transcriber.health()), daemon=True)
+    thread.start()
+    thread.join(seconds)
+    return result, time.monotonic() - started
+
+
+def test_health_gives_up_after_its_own_timeout_when_speaches_hangs():
+    server = HangingServer()
+    try:
+        # The transcription timeout stays long; health must not wait for it.
+        transcriber = SpeachesTranscriber(server.url, "some-model", timeout_seconds=120)
+        result, elapsed = health_within(transcriber, 6.0)
+    finally:
+        server.close()
+
+    assert result, "health did not answer"
+    assert elapsed < 4.0
+    assert result[0].reachable is False and result[0].model_available is False
+
+
+def test_api_health_answers_within_4_seconds_when_speaches_hangs(tmp_path):
+    from fastapi.testclient import TestClient
+
+    from voxa_engine.app import create_app
+    from voxa_engine.config import EngineConfig
+
+    server = HangingServer()
+    config = EngineConfig(database_path=tmp_path / "engine.sqlite3", speaches_url=server.url)
+    result: list = []
+    try:
+        with TestClient(create_app(config), base_url="http://127.0.0.1") as client:
+            started = time.monotonic()
+            thread = threading.Thread(
+                target=lambda: result.append(client.get("/api/health")), daemon=True
+            )
+            thread.start()
+            thread.join(6.0)
+            elapsed = time.monotonic() - started
+            server.close()  # ends a request still hanging before the app shuts down
+    finally:
+        server.close()
+
+    assert result, "/api/health did not answer"
+    assert elapsed < 4.0
+    body = result[0].json()
+    assert body["status"] == "degraded" and body["speaches"]["reachable"] is False

@@ -8,6 +8,10 @@ from typing import Protocol
 
 import httpx
 
+# The health check must answer quickly even when speaches hangs.
+HEALTH_TIMEOUT_SECONDS = 3.0
+MODEL_MISSING = "Modell fehlt oder wird noch geladen (erster Start)"
+
 
 @dataclass(frozen=True, slots=True)
 class Segment:
@@ -36,12 +40,16 @@ class TranscriberHealth:
 class TranscriberError(Exception):
     """Raised when the transcription server fails.
 
-    `unavailable` is True when the server could not be reached at all.
+    `unavailable` is True when the server could not be reached at all,
+    `model_missing` when it does not have the model (yet).
     """
 
-    def __init__(self, message: str, *, unavailable: bool = False) -> None:
+    def __init__(
+        self, message: str, *, unavailable: bool = False, model_missing: bool = False
+    ) -> None:
         super().__init__(message)
         self.unavailable = unavailable
+        self.model_missing = model_missing
 
 
 class Transcriber(Protocol):
@@ -103,6 +111,9 @@ class SpeachesTranscriber:
             raise TranscriberError(
                 f"speaches not reachable: {exc}", unavailable=True
             ) from exc
+        if response.status_code == 404:
+            # speaches: "Model '...' is not installed locally."
+            raise TranscriberError(MODEL_MISSING, model_missing=True)
         if response.status_code != 200:
             raise TranscriberError(
                 f"speaches returned {response.status_code}: {response.text[:300]}"
@@ -115,8 +126,8 @@ class SpeachesTranscriber:
 
     def health(self) -> TranscriberHealth:
         try:
-            self._client.get("/health").raise_for_status()
-            models = self._client.get("/v1/models")
+            # One request: /v1/models answers only when speaches is up.
+            models = self._client.get("/v1/models", timeout=HEALTH_TIMEOUT_SECONDS)
             models.raise_for_status()
             model_ids = {item.get("id") for item in models.json().get("data", [])}
         except (httpx.HTTPError, ValueError, AttributeError) as exc:
@@ -127,11 +138,13 @@ class SpeachesTranscriber:
                 device=self._device,
                 detail=str(exc) or type(exc).__name__,
             )
+        available = self._model in model_ids
         return TranscriberHealth(
             reachable=True,
             model=self._model,
-            model_available=self._model in model_ids,
+            model_available=available,
             device=self._device,
+            detail=None if available else MODEL_MISSING,
         )
 
 
@@ -168,6 +181,7 @@ class FakeTranscriber:
     text: str = "Das ist ein Test."
     segments: tuple[Segment, ...] = (Segment(0.0, 1.5, "Das ist ein Test."),)
     reachable: bool = True
+    model_available: bool = True
     model: str = "fake-model"
     device: str = "fake"
     calls: list[TranscriptionCall] = field(default_factory=list)
@@ -185,6 +199,8 @@ class FakeTranscriber:
         self.calls.append(TranscriptionCall(audio, filename, language, prompt))
         if not self.reachable:
             raise TranscriberError("fake transcriber offline", unavailable=True)
+        if not self.model_available:
+            raise TranscriberError(MODEL_MISSING, model_missing=True)
         text, segments = self.text, self.segments
         if self.segments_for is not None:
             segments = tuple(self.segments_for(filename))
@@ -195,10 +211,16 @@ class FakeTranscriber:
         )
 
     def health(self) -> TranscriberHealth:
+        if not self.reachable:
+            detail = "fake transcriber offline"
+        elif not self.model_available:
+            detail = MODEL_MISSING
+        else:
+            detail = None
         return TranscriberHealth(
             reachable=self.reachable,
             model=self.model,
-            model_available=self.reachable,
+            model_available=self.reachable and self.model_available,
             device=self.device,
-            detail=None if self.reachable else "fake transcriber offline",
+            detail=detail,
         )

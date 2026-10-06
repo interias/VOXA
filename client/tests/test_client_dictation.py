@@ -625,7 +625,7 @@ def test_lock_while_the_insert_waits_for_released_modifiers_leaves_no_text(locke
 
 
 def engine_status_for(s, changes):
-    status = EngineStatus(lambda: s.engine, lambda reachable, previous: changes.append(reachable),
+    status = EngineStatus(lambda: s.engine, lambda reachable, previous, *_: changes.append(reachable),
                           run=lambda job: job(), schedule=lambda delay, callback: _NoCancel())
     s.controller._engine_ready = status.ready
     return status
@@ -1201,3 +1201,24 @@ def test_discarded_epochs_are_not_kept_forever():
     s.devices.speak()
     s.controller.cancel()
     assert s.controller._cancelled == set()
+
+
+def test_missing_model_starts_the_diktat_shows_modell_fehlt_and_keeps_the_recording():
+    def engine(request):
+        if request.url.path == "/api/health":
+            return httpx.Response(200, json={
+                "status": "degraded", "speaches": {"reachable": True, "model_available": False}})
+        return httpx.Response(503, json={"detail": "Modell fehlt oder wird noch geladen (erster Start)"})
+
+    s = Setup(engine)
+    status = engine_status_for(s, [])
+    status.restart()
+    s.controller.start()
+    assert s.devices.opened == [1]  # the engine is reachable: no refusal
+    s.devices.speak(1.0)
+    s.controller.stop()
+    assert s.overlay.states[-1] == ("error", "Nicht eingefügt", "Modell fehlt")
+    assert s.controller.can_retry  # sent again once the model is there
+    switch_engine(s, ok("Jetzt geht es."))
+    s.controller.retry()
+    assert s.clipboard.text == "Jetzt geht es."

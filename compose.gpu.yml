@@ -2,7 +2,9 @@
 #   docker compose -f compose.yml -f compose.gpu.yml up -d
 services:
   speaches:
-    image: ghcr.io/speaches-ai/speaches:latest-cuda
+    # CUDA 12.6 build of 0.8.3 (NVIDIA_REQUIRE_CUDA=cuda>=12.6); plain 0.8.3-cuda needs
+    # CUDA 12.9 and thus a newer driver, see docs/setup-wsl2.md.
+    image: ghcr.io/speaches-ai/speaches:0.8.3-cuda-12.6.3
     deploy:
       resources:
         reservations:
@@ -10,6 +12,10 @@ services:
             - driver: nvidia
               count: all
               capabilities: [gpu]
+
+  # Same image as speaches, so only one image is pulled.
+  model-init:
+    image: ghcr.io/speaches-ai/speaches:0.8.3-cuda-12.6.3
 
   engine:
     environment:

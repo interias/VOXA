@@ -688,3 +688,23 @@ def test_abbrechen_succeeds_when_the_besprechung_is_deleted_while_ffmpeg_stops(t
     assert "fehler" not in ergebnisse, ergebnisse.get("fehler")
     assert ergebnisse["abbrechen"]["status"] == "abgebrochen"
     assert client.get(f"/api/besprechungen/{besprechung_id}").status_code == 404
+
+
+def test_missing_model_sets_fehler_with_a_plain_reason_and_beenden_retries(tmp_path):
+    fake = FakeTranscriber(segments_for=SEGMENTS.__getitem__, model_available=False)
+    client, app = make_client(tmp_path, fake)
+    besprechung_id = client.post("/api/besprechungen").json()["id"]
+    upload_fixture(client, besprechung_id)
+    client.post(f"/api/besprechungen/{besprechung_id}/beenden")
+    app.state.besprechungen.wait_idle()
+
+    state = client.get(f"/api/besprechungen/{besprechung_id}").json()
+    assert state["status"] == "fehler"
+    assert state["fehlergrund"] == (
+        "4 Abschnitt(e) nicht transkribiert: Modell fehlt oder wird noch geladen (erster Start)"
+    )
+
+    fake.model_available = True
+    assert client.post(f"/api/besprechungen/{besprechung_id}/beenden").status_code == 202
+    app.state.besprechungen.wait_idle()
+    assert client.get(f"/api/besprechungen/{besprechung_id}").json()["status"] == "fertig"

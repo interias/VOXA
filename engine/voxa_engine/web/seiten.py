@@ -561,6 +561,14 @@ def diagnose(
     meldung = (
         f"<dt>Meldung</dt><dd>{e(speaches['detail'])}</dd>" if speaches.get("detail") else ""
     )
+    if speaches["reachable"] and not speaches["model_available"]:
+        meldung += (
+            '<dt>Was tun</dt><dd>Beim ersten Start lädt der Dienst model-init das Modell '
+            "(ca. 1,6 GB). Fortschritt und Fehler: <code>docker compose logs model-init</code>. "
+            "Ist model-init mit Fehler beendet, die Engine erneut starten "
+            "(<code>docker compose up -d</code>, mit GPU zusätzlich "
+            "<code>-f compose.yml -f compose.gpu.yml</code>).</dd>"
+        )
     return f"""<h1>Diagnose</h1>
 <div class="karten">
 <section class="karte">

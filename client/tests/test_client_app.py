@@ -13,6 +13,7 @@ from voxa_client import app as app_module
 from voxa_client.app import (
     ALREADY_RUNNING,
     ENGINE_AWAY_NOTE,
+    TITLE_MODEL_MISSING,
     TITLE_REACHABLE,
     TITLE_UNREACHABLE,
     ClientApp,
@@ -71,7 +72,7 @@ class FakeTray:
 
 def status_with(health, timers, changes):
     engine = health.client()
-    return EngineStatus(lambda: engine, lambda reachable, previous: changes.append((reachable, previous)),
+    return EngineStatus(lambda: engine, lambda reachable, previous, *_: changes.append((reachable, previous)),
                         run=lambda job: job(), schedule=timers)
 
 
@@ -105,7 +106,7 @@ def test_new_engine_url_checks_again_and_drops_the_old_result():
 def test_a_check_still_running_for_the_old_url_does_not_overwrite_the_new_state():
     health, timers, changes, jobs = Health(up=False), Timers(), [], []
     engine = health.client()
-    status = EngineStatus(lambda: engine, lambda reachable, previous: changes.append((reachable, previous)),
+    status = EngineStatus(lambda: engine, lambda reachable, previous, *_: changes.append((reachable, previous)),
                           run=jobs.append, schedule=timers)
     status.restart()
     status.restart()  # new engine URL while the first check still runs
@@ -287,3 +288,39 @@ def test_settings_dialog_reads_portaudio_only_through_the_diktat_flow(helper):
     devices = app._load_devices()
     assert calls == ["audio worker"]
     assert devices == [InputDevice("{id}" if helper else None, "Webcam", True)]
+
+
+MODEL_MISSING_HEALTH = {
+    "status": "degraded",
+    "speaches": {"reachable": True, "model_available": False,
+                 "detail": "Modell fehlt oder wird noch geladen (erster Start)"},
+}
+
+
+def test_status_reports_a_missing_model_while_the_engine_is_reachable():
+    documents = [MODEL_MISSING_HEALTH]
+    engine = EngineClient("http://engine:8080", transport=httpx.MockTransport(
+        lambda request: httpx.Response(200, json=documents[-1])))
+    timers, changes = Timers(), []
+    status = EngineStatus(lambda: engine, lambda *change: changes.append(change),
+                          run=lambda job: job(), schedule=timers)
+    status.restart()
+    assert status.reachable is True and changes == [(True, None, True)]
+    assert status.ready()  # the Diktat start is not refused
+    documents.append({"status": "ok", "speaches": {"reachable": True, "model_available": True}})
+    timers.fire()  # model loaded: same reachability, new tooltip
+    assert changes[-1] == (True, True, False)
+    documents.append({"status": "degraded", "speaches": {"reachable": False, "model_available": False}})
+    timers.fire()  # speaches away: not a missing model
+    assert len(changes) == 2
+
+
+def test_tray_says_the_model_is_missing():
+    app = ClientApp.__new__(ClientApp)
+    app.ui = type("Ui", (), {"call": staticmethod(lambda job: job())})()
+    app.tray = FakeTray()
+    app._engine_status_changed(True, None, True)
+    assert app.tray.titles == [TITLE_MODEL_MISSING] == ["VOXA – Engine erreichbar, Modell fehlt"]
+    assert app.tray.notes == []
+    app._engine_status_changed(True, True, False)
+    assert app.tray.titles[-1] == TITLE_REACHABLE

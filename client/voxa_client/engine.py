@@ -13,6 +13,8 @@ logger = logging.getLogger(__name__)
 DIKTAT_TIMEOUT_SECONDS = 120.0
 HEALTH_TIMEOUT_SECONDS = 3.0
 UNREACHABLE = "Engine nicht erreichbar"
+# Start of the engine's 503 text while speaches lacks the model (first start).
+MODEL_MISSING = "Modell fehlt"
 
 
 class EngineError(RuntimeError):
@@ -75,6 +77,8 @@ class EngineClient:
             raise EngineError(UNREACHABLE) from exc
         if response.status_code != 200:
             logger.warning("Engine-Fehler %s: %s", response.status_code, response.text[:300])
+            if response.status_code == 503 and _detail(response).startswith(MODEL_MISSING):
+                raise EngineUnavailable(MODEL_MISSING)  # kept: it works once the model is there
             message = _STATUS_MESSAGES.get(response.status_code)
             raise EngineError(message or f"Engine-Fehler (HTTP {response.status_code})")
         try:
@@ -154,13 +158,18 @@ class EngineClient:
             logger.warning("Engine-Fehler %s: %s", response.status_code, response.text[:300])
             raise EngineUnavailable(f"Engine-Fehler (HTTP {response.status_code})")
         if response.status_code >= 400:
-            try:
-                detail = str(response.json()["detail"])
-            except (ValueError, KeyError, TypeError):
-                detail = f"Engine-Fehler (HTTP {response.status_code})"
+            detail = _detail(response) or f"Engine-Fehler (HTTP {response.status_code})"
             raise EngineRejected(response.status_code, detail)
         if not 200 <= response.status_code < 300:
             raise EngineRejected(
                 response.status_code, f"Unerwartete Antwort der Engine (HTTP {response.status_code})"
             )
         return response
+
+
+def _detail(response: httpx.Response) -> str:
+    """`detail` of an engine error response, or ""."""
+    try:
+        return str(response.json()["detail"])
+    except (ValueError, KeyError, TypeError):
+        return ""
