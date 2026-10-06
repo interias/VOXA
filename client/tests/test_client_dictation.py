@@ -11,6 +11,7 @@ import pytest
 from voxa_client.audio import WINDOWS_DEFAULT, EndpointDirectory, InputDevice, Recorder, SdInput
 from voxa_client.dictation import DISCARDED, DictationController, InlineWorker
 from voxa_client.engine import EngineClient
+from voxa_client.engine_status import EngineStatus
 from voxa_client.hotkey import HotkeyMachine, parse_hotkey
 from voxa_client.inject import WINDOW_CHANGED, Inserter
 from voxa_client.overlay import (
@@ -188,7 +189,7 @@ def test_full_diktat_inserts_text_and_shows_states():
     s.devices.speak(1.2)
     s.controller.stop()
     assert s.overlay.states == [
-        ("listening", "Hört zu", "Ctrl+D loslassen zum Einfügen"),
+        ("listening", "Hört zu", "Strg+D loslassen zum Einfügen"),
         ("transcribing", "Transkribiert", "0:01"),
         ("inserted", "Eingefügt", "OUTLOOK · 4 Wörter"),
     ]
@@ -228,7 +229,7 @@ def test_latched_diktat_shows_tap_hint():
     s = Setup(ok())
     s.controller.start()
     s.controller.latched()
-    assert s.overlay.states[-1] == ("listening", "Hört zu", "Ctrl+D antippen zum Einfügen")
+    assert s.overlay.states[-1] == ("listening", "Hört zu", "Strg+D antippen zum Einfügen")
 
 
 def test_chosen_device_by_id():
@@ -506,7 +507,7 @@ def test_unplugged_microphone_without_audio_sends_nothing(stream_stops, seconds)
     s.devices.unplug(stream_stops)
     s.wait(seconds)
     assert s.overlay.states == [
-        ("listening", "Hört zu", "Ctrl+D loslassen zum Einfügen"),
+        ("listening", "Hört zu", "Strg+D loslassen zum Einfügen"),
         ("error", "Nicht eingefügt", "Mikrofon getrennt"),
     ]
     assert s.requests == [] and s.lost == 1
@@ -564,3 +565,68 @@ def test_lock_while_the_insert_waits_for_released_modifiers_leaves_no_text(locke
         assert s.clipboard.text is None and s.keyboard.sent == []  # not even on the clipboard
     else:
         assert s.overlay.states[-1][0] == "inserted"
+
+
+# -- engine not reachable at the start of a Diktat ------------------------------
+
+
+def engine_status_for(s, changes):
+    status = EngineStatus(lambda: s.engine, lambda reachable, previous: changes.append(reachable),
+                          run=lambda job: job(), schedule=lambda delay, callback: _NoCancel())
+    s.controller._engine_ready = status.ready
+    return status
+
+
+def down(request):
+    raise httpx.ConnectError("down", request=request)
+
+
+def test_engine_known_unreachable_opens_no_microphone_and_shows_the_error_at_once():
+    s = Setup(down)
+    status = engine_status_for(s, [])
+    status.restart()
+    assert status.reachable is False
+    s.requests.clear()
+    timers = []
+    machine = HotkeyMachine(
+        parse_hotkey("Ctrl+D"), clock=lambda: 0.0,
+        schedule=lambda delay, callback: timers.append(callback) or _NoCancel(),
+        on_start=s.controller.start, on_stop=s.controller.stop,
+        on_latched=s.controller.latched, pass_through=lambda missing: None,
+    )
+    s.controller._on_engine_unreachable = machine.abandon
+    machine.key_event(LCTRL, True)
+    machine.key_event(D, True)
+    timers.pop()()
+    assert s.devices.opened == []  # nobody speaks in vain
+    assert s.overlay.states == [("error", "Nicht eingefügt", "Engine nicht erreichbar")]
+    assert [request.url.path for request in s.requests] == ["/api/health"]  # checked once more
+    machine.key_event(D, False)
+    machine.key_event(LCTRL, False)
+    assert len(s.overlay.shown) == 1 and machine.state.name == "IDLE"
+    assert [request.url.path for request in s.requests] == ["/api/health"]  # no Diktat sent
+
+
+def test_engine_known_reachable_starts_without_a_check():
+    s = Setup(ok())
+    status = engine_status_for(s, [])
+    status.restart()
+    assert status.reachable is True
+    s.requests.clear()
+    s.controller.start()
+    assert s.devices.opened == [1]
+    assert s.requests == []  # no delay: the last known state is enough
+    assert s.overlay.states[-1][0] == "listening"
+
+
+def test_engine_back_again_is_found_by_the_check_at_the_start():
+    s = Setup(down)
+    changes: list = []
+    status = engine_status_for(s, changes)
+    status.restart()
+    s.engine = EngineClient("http://engine:8080", transport=httpx.MockTransport(ok()))
+    s.controller.start()
+    assert s.devices.opened == [1]
+    assert s.overlay.states[-1][0] == "listening"
+    assert changes == [False, True]
+

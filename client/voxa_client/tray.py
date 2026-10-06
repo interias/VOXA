@@ -74,6 +74,13 @@ class Tray:
     def run_detached(self) -> None:
         self._icon.run_detached()
 
+    def set_title(self, title: str) -> None:
+        """Tooltip of the icon."""
+        try:
+            self._icon.title = title
+        except Exception:
+            pass  # the icon may not run yet
+
     def notify(self, message: str) -> None:
         try:
             self._icon.notify(message, "VOXA")

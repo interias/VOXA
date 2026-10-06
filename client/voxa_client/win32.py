@@ -302,3 +302,34 @@ def list_processes() -> list[tuple[int, int, str]]:
     finally:
         kernel32.CloseHandle(snapshot)
     return result
+
+
+# -- single instance -------------------------------------------------------------
+
+ERROR_ALREADY_EXISTS = 183
+MB_ICONINFORMATION = 0x00000040
+MB_SETFOREGROUND = 0x00010000
+_instance_mutexes: list[int] = []  # held until the process ends
+
+
+def claim_single_instance(name: str) -> bool:
+    """Take the named mutex; False when another process (or an earlier call) holds it."""
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateMutexW.argtypes = (wintypes.LPVOID, wintypes.BOOL, wintypes.LPCWSTR)
+    kernel32.CreateMutexW.restype = wintypes.HANDLE
+    kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    handle = kernel32.CreateMutexW(None, False, name)
+    if not handle:
+        return True  # no mutex, no guard: better a second instance than none
+    if ctypes.get_last_error() == ERROR_ALREADY_EXISTS:
+        kernel32.CloseHandle(handle)
+        return False
+    _instance_mutexes.append(handle)
+    return True
+
+
+def show_message(text: str) -> None:
+    """Small Windows message box; blocks only the calling thread."""
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    user32.MessageBoxW.argtypes = (wintypes.HWND, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.UINT)
+    user32.MessageBoxW(None, text, "VOXA", MB_ICONINFORMATION | MB_SETFOREGROUND)

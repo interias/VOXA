@@ -8,6 +8,7 @@ from voxa_client.hotkey import (
     HotkeyError,
     HotkeyMachine,
     State,
+    display_hotkey,
     modifier_of,
     parse_hotkey,
     pass_through_events,
@@ -272,6 +273,29 @@ def test_parse_hotkey_normalizes(text, expected):
 def test_parse_hotkey_rejects_invalid(text):
     with pytest.raises(HotkeyError):
         parse_hotkey(text)
+
+
+@pytest.mark.parametrize(
+    "stored, shown",
+    [
+        ("Ctrl+D", "Strg+D"),
+        ("Ctrl+Shift+Space", "Strg+Umschalt+Space"),
+        ("Alt+Win+F9", "Alt+Win+F9"),
+        ("Strg+D", "Strg+D"),
+    ],
+)
+def test_hotkey_is_shown_with_german_modifier_names_and_stored_as_before(stored, shown):
+    assert display_hotkey(stored) == shown
+    assert parse_hotkey(shown) == parse_hotkey(stored)  # what is shown parses back
+    assert str(parse_hotkey(shown)) == str(parse_hotkey(stored))
+
+
+def test_hotkey_messages_use_german_modifier_names():
+    assert display_hotkey("Ctrl+Foo") == "Ctrl+Foo"  # invalid text is shown as typed
+    for text in ("", "D", "Shift+D"):
+        with pytest.raises(HotkeyError) as error:
+            parse_hotkey(text)
+        assert "Ctrl" not in str(error.value) and "Shift" not in str(error.value)
 
 
 def test_lost_alt_key_up_does_not_block_the_hotkey():

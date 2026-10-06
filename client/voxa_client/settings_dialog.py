@@ -10,9 +10,8 @@ import threading
 from collections.abc import Callable
 
 from .audio import WINDOWS_DEFAULT, InputDevice
-from .hotkey import MODIFIER_LABELS, MODIFIER_ORDER, HotkeyError, parse_hotkey
+from .hotkey import MODIFIER_DISPLAY, MODIFIER_ORDER, HotkeyError, display_hotkey, parse_hotkey
 from .settings import (
-    EXCLUSION_SUGGESTION,
     ClientSettings,
     DeviceChoice,
     normalize_engine_url,
@@ -36,7 +35,7 @@ MISSING_SUFFIX = " (nicht verbunden)"
 
 
 def hotkey_from_tk(keysym: str, state: int) -> str | None:
-    """Hotkey text for a Tk key event; None while only modifiers are pressed."""
+    """Hotkey text as shown (`Strg+D`) for a Tk key event; None while only modifiers are pressed."""
     if keysym in _TK_MODIFIER_KEYSYMS:
         return None
     if len(keysym) == 1 and keysym.isalnum():
@@ -47,7 +46,7 @@ def hotkey_from_tk(keysym: str, state: int) -> str | None:
         key = keysym
     else:
         return None
-    mods = [MODIFIER_LABELS[name] for name in MODIFIER_ORDER
+    mods = [MODIFIER_DISPLAY[name] for name in MODIFIER_ORDER
             if name in _TK_MODIFIER_STATE and state & _TK_MODIFIER_STATE[name]]
     return "+".join([*mods, key])
 
@@ -129,7 +128,7 @@ class SettingsDialog:
         self._keycaps.pack(side="left")
         self._capture_button = self._button(row, "Tasten erfassen", self._toggle_capture)
         self._capture_button.pack(side="right")
-        self._hotkey_var = tk.StringVar(value=self._settings.hotkey)
+        self._hotkey_var = tk.StringVar(value=display_hotkey(self._settings.hotkey))
         self._hotkey_var.trace_add("write", lambda *_: self._render_keycaps())
         entry = self._entry(body, self._hotkey_var)
         entry.pack(fill="x", pady=(8, 0))
@@ -148,7 +147,7 @@ class SettingsDialog:
         exclusion_entry.bind("<Return>", lambda _e: self._add_exclusion(self._exclusion_var.get()))
         self._button(add_row, "+", lambda: self._add_exclusion(self._exclusion_var.get()),
                      width=3).pack(side="left", padx=(8, 0))
-        tk.Label(body, text="Prozessname (z. B. stefan.exe) oder Teil des Fenstertitels",
+        tk.Label(body, text="Prozessname (mit oder ohne .exe) oder Teil des Fenstertitels",
                  font=self._meta_font, bg=c["card"], fg=c["muted"]).pack(anchor="w", pady=(4, 0))
         self._render_chips()
 
@@ -204,7 +203,7 @@ class SettingsDialog:
         for child in self._keycaps.winfo_children():
             child.destroy()
         try:
-            parts = str(parse_hotkey(self._hotkey_var.get())).split("+")
+            parts = parse_hotkey(self._hotkey_var.get()).display.split("+")
         except HotkeyError:
             parts = ["?"]
         for part in parts:
@@ -226,11 +225,6 @@ class SettingsDialog:
             tk.Button(chip, text="×", font=self._font, bg=c["chip"], fg=c["muted"], relief="flat",
                       bd=0, cursor="hand2", activebackground=c["chip"],
                       command=lambda value=item: self._remove_exclusion(value)).pack(side="left", padx=(4, 0))
-        if EXCLUSION_SUGGESTION.lower() not in (item.lower() for item in self._exclusions):
-            tk.Button(self._chips, text=f"+ {EXCLUSION_SUGGESTION} (Vorschlag)", font=self._meta_font,
-                      bg=c["card"], fg=c["primary"], relief="flat", bd=0, cursor="hand2",
-                      activebackground=c["card"],
-                      command=lambda: self._add_exclusion(EXCLUSION_SUGGESTION)).pack(side="left", pady=2)
 
     def _render_devices(self) -> None:
         menu = self._device_menu["menu"]

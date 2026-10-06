@@ -15,6 +15,7 @@ from collections.abc import Callable
 from ctypes import wintypes
 from dataclasses import dataclass
 
+from .hotkey import display_hotkey
 from .theme import font_families, palette
 from .win32 import apps_use_light_theme
 
@@ -52,7 +53,7 @@ def format_duration(seconds: float) -> str:
 
 def listening_content(hotkey: str, latched: bool, hint: str | None) -> OverlayContent:
     action = "antippen" if latched else "loslassen"
-    return OverlayContent(LISTENING, "Hört zu", hint or f"{hotkey} {action} zum Einfügen")
+    return OverlayContent(LISTENING, "Hört zu", hint or f"{display_hotkey(hotkey)} {action} zum Einfügen")
 
 
 def transcribing_content(seconds: float) -> OverlayContent:

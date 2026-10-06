@@ -1,0 +1,221 @@
+"""Client start: engine status in the tray, single instance, log file (no window, no hook)."""
+
+from __future__ import annotations
+
+import logging
+import sys
+import uuid
+
+import httpx
+import pytest
+
+from voxa_client import app as app_module
+from voxa_client.app import (
+    ALREADY_RUNNING,
+    ENGINE_AWAY_NOTE,
+    TITLE_REACHABLE,
+    TITLE_UNREACHABLE,
+    ClientApp,
+    setup_logging,
+)
+from voxa_client.engine import EngineClient
+from voxa_client.engine_status import CHECK_TIMEOUT_SECONDS, EngineStatus
+from voxa_client.win32 import claim_single_instance
+
+
+class Health:
+    """Fake engine for /api/health; `up` switches it on and off."""
+
+    def __init__(self, up=True):
+        self.up = up
+        self.calls: list[float | None] = []
+
+    def __call__(self, request):
+        self.calls.append(request.extensions.get("timeout", {}).get("read"))
+        if not self.up:
+            raise httpx.ConnectError("down", request=request)
+        return httpx.Response(200, json={"status": "ok"})
+
+    def client(self, url="http://engine:8080"):
+        return EngineClient(url, transport=httpx.MockTransport(self))
+
+
+class Timers:
+    def __init__(self):
+        self.pending: list = []
+
+    def __call__(self, delay, callback):
+        self.pending.append((delay, callback))
+        return self
+
+    def cancel(self):
+        self.pending.clear()
+
+    def fire(self):
+        (_delay, callback), = self.pending
+        self.pending.clear()
+        callback()
+
+
+class FakeTray:
+    def __init__(self):
+        self.titles: list[str] = []
+        self.notes: list[str] = []
+
+    def set_title(self, title):
+        self.titles.append(title)
+
+    def notify(self, message):
+        self.notes.append(message)
+
+
+def status_with(health, timers, changes):
+    engine = health.client()
+    return EngineStatus(lambda: engine, lambda reachable, previous: changes.append((reachable, previous)),
+                        run=lambda job: job(), schedule=timers)
+
+
+# -- engine status ---------------------------------------------------------------
+
+
+def test_status_checks_at_start_and_every_minute_briefly():
+    health, timers, changes = Health(), Timers(), []
+    status = status_with(health, timers, changes)
+    status.restart()
+    assert status.reachable is True and changes == [(True, None)]
+    assert health.calls == [CHECK_TIMEOUT_SECONDS] and CHECK_TIMEOUT_SECONDS <= 3
+    assert timers.pending[0][0] == 60.0
+    health.up = False
+    timers.fire()
+    assert status.reachable is False and changes[-1] == (False, True)
+    timers.fire()
+    assert len(changes) == 2  # no change, no second message
+
+
+def test_new_engine_url_checks_again_and_drops_the_old_result():
+    health, timers, changes = Health(up=False), Timers(), []
+    status = status_with(health, timers, changes)
+    status.restart()
+    assert changes == [(False, None)]
+    status.restart()  # new URL: forget, check again, report again
+    assert changes == [(False, None), (False, None)]
+    assert len(timers.pending) == 1  # the timer of the old round is gone
+
+
+def test_a_check_still_running_for_the_old_url_does_not_overwrite_the_new_state():
+    health, timers, changes, jobs = Health(up=False), Timers(), [], []
+    engine = health.client()
+    status = EngineStatus(lambda: engine, lambda reachable, previous: changes.append((reachable, previous)),
+                          run=jobs.append, schedule=timers)
+    status.restart()
+    status.restart()  # new engine URL while the first check still runs
+    jobs[0]()  # the old check ends: the engine is away
+    assert status.reachable is None and changes == [] and timers.pending == []
+    health.up = True
+    jobs[1]()
+    assert status.reachable is True and changes == [(True, None)]
+
+
+def test_tray_shows_the_engine_state_and_a_message_when_it_is_away():
+    app = ClientApp.__new__(ClientApp)
+    app.ui = type("Ui", (), {"call": staticmethod(lambda job: job())})()
+    app.tray = FakeTray()
+    app._engine_status_changed(True, None)
+    assert app.tray.titles == [TITLE_REACHABLE] and app.tray.notes == []
+    app._engine_status_changed(False, True)
+    assert app.tray.titles[-1] == TITLE_UNREACHABLE == "VOXA – Engine nicht erreichbar"
+    assert app.tray.notes == [ENGINE_AWAY_NOTE]
+    app._engine_status_changed(False, None)  # at start or after a new engine URL
+    assert app.tray.notes == [ENGINE_AWAY_NOTE, ENGINE_AWAY_NOTE]
+
+
+def test_changed_engine_url_restarts_the_check(tmp_path):
+    app = ClientApp(tmp_path / "client.json")
+    app.engine = EngineClient(app.settings.engine_url)
+    app.root = type("Root", (), {"after": staticmethod(lambda delay, job: None)})()
+    restarts: list[str] = []
+    app.engine_status = type("Status", (), {"restart": lambda self: restarts.append(app.engine.base_url)})()
+    app.apply_settings(app.settings.with_changes(exclusions=("code.exe",)))
+    assert restarts == []
+    app.apply_settings(app.settings.with_changes(engine_url="http://127.0.0.1:9090"))
+    assert restarts == ["http://127.0.0.1:9090"]  # checked against the new engine
+
+
+# -- single instance -------------------------------------------------------------
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Win32 mutex")
+def test_second_claim_of_the_mutex_finds_the_first_instance():
+    name = f"Local\\VOXA-Test-{uuid.uuid4()}"
+    assert claim_single_instance(name) is True
+    assert claim_single_instance(name) is False
+    assert claim_single_instance(f"Local\\VOXA-Test-{uuid.uuid4()}") is True
+
+
+def test_second_start_says_so_and_ends(monkeypatch):
+    shown: list[str] = []
+    monkeypatch.setattr(app_module, "claim_single_instance", lambda name: False)
+    monkeypatch.setattr(app_module, "show_message", shown.append)
+    monkeypatch.setattr(app_module, "ClientApp", lambda: pytest.fail("second instance started"))
+    assert app_module.main() == 0
+    assert shown == [ALREADY_RUNNING] == ["VOXA läuft bereits (Symbol im Infobereich der Taskleiste)."]
+
+
+# -- log file ----------------------------------------------------------------------
+
+
+@pytest.fixture
+def log_handlers():
+    added: list[logging.Handler] = []
+    root = logging.getLogger()
+    levels = root.level, logging.getLogger("httpx").level
+    yield added
+    root.setLevel(levels[0])
+    logging.getLogger("httpx").setLevel(levels[1])
+    for handler in added:
+        root.removeHandler(handler)
+        handler.close()
+
+
+def test_log_file_is_written_without_stderr_and_rotates(tmp_path, monkeypatch, log_handlers):
+    monkeypatch.setattr(sys, "stderr", None)  # pythonw
+    monkeypatch.setattr(app_module, "LOG_MAX_BYTES", 2000)
+    log_handlers += setup_logging(tmp_path / "VOXA")
+    assert len(log_handlers) == 1  # file only
+    logger = logging.getLogger("voxa_client.test")
+    for number in range(100):
+        logger.warning("Zeile %d mit etwas Text, damit die Datei wächst", number)
+    log_handlers[0].flush()
+    files = sorted(path.name for path in (tmp_path / "VOXA").iterdir())
+    assert files == ["client.log", "client.log.1", "client.log.2", "client.log.3"]
+    assert "Zeile 99" in (tmp_path / "VOXA" / "client.log").read_text(encoding="utf-8")
+
+
+def test_log_directory_follows_localappdata(tmp_path, monkeypatch):
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    assert app_module.log_directory() == tmp_path / "VOXA"
+
+
+def test_diktat_text_never_reaches_the_log(tmp_path, log_handlers):
+    from test_client_dictation import Setup, ok
+
+    log_handlers += setup_logging(tmp_path / "VOXA")
+    secret = "Geheimer Diktattext Zebra"
+    s = Setup(ok(secret))
+    s.controller.start()
+    s.devices.speak(0.5)
+    s.controller.stop()
+    assert s.clipboard.text == secret  # the Diktat really ran
+
+    def fails(request):
+        return httpx.Response(502, json={"detail": "Spracherkennung fehlgeschlagen"})
+
+    s = Setup(fails)
+    s.controller.start()
+    s.devices.speak(0.5)
+    s.controller.stop()
+    for handler in log_handlers:
+        handler.flush()
+    log = (tmp_path / "VOXA" / "client.log").read_text(encoding="utf-8")
+    assert "Engine-Fehler 502" in log  # the log works ...
+    assert "Zebra" not in log  # ... but holds no Diktat

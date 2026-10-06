@@ -17,7 +17,6 @@ from urllib.parse import urlparse
 from .hotkey import DEFAULT_HOTKEY, HotkeyError, parse_hotkey
 
 DEFAULT_ENGINE_URL = "http://127.0.0.1:8080"
-EXCLUSION_SUGGESTION = "STEFAN"
 
 
 @dataclass(frozen=True)
