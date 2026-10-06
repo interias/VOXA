@@ -1,14 +1,12 @@
 """Tests for the native capture helper (client/capture).
 
 Covers what runs without real audio: the csc build, the read-only device
-list, the WAV header repair on synthetic files, argument errors, the
-recording loop with device-less silent tracks (SilentTracksDriver.cs), and
-the harness join script. No device is recorded and nothing is played.
+list, the WAV header repair on synthetic files, argument errors and the
+recording loop with device-less silent tracks (SilentTracksDriver.cs). No device is recorded and nothing is played.
 """
 
 from __future__ import annotations
 
-import importlib.util
 import json
 import random
 import shutil
@@ -191,41 +189,6 @@ def test_unusable_output_directory(exe: Path, tmp_path: Path) -> None:
     code, lines = run(exe, "record", "--out", str(blocker), "--gegenueber", "device")
     assert code == 4
     assert lines[0]["event"] == "fehler" and lines[0]["code"] == "ausgabe"
-
-
-# ----------------------------------------------------------- harness join
-
-def test_harness_join_concatenates_sections(tmp_path: Path) -> None:
-    spec = importlib.util.spec_from_file_location("harness_join", CAPTURE / "harness_join.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-
-    events = [{"event": "gestartet", "t0_qpc": 1234.5}]
-    expected = {}
-    for track, rate in (("eigene", 16000), ("gegenueber", 48000)):
-        chunks = []
-        for index, seconds in enumerate((2, 1)):
-            path = tmp_path / f"{track}-{index:05d}.wav"
-            data = bytes([index + 1, 0]) * (rate * seconds)
-            with wave.open(str(path), "wb") as w:
-                w.setnchannels(1)
-                w.setsampwidth(2)
-                w.setframerate(rate)
-                w.writeframes(data)
-            chunks.append(data)
-            events.append({"event": "abschnitt", "track": track, "index": index, "file": str(path),
-                           "start_seconds": 2.0 * index, "duration_seconds": float(seconds), "sample_rate": rate})
-        expected[track] = (rate, b"".join(chunks))
-    events.append({"event": "beendet", "wall_seconds": 3.0})
-    log = tmp_path / "log.txt"
-    log.write_text("\n".join(json.dumps(e) for e in events) + "\n{\n \"exit_code\": 0\n}\n", encoding="utf-8")
-
-    meta = module.join(tmp_path, log)
-
-    assert meta == {"candidate": "VoxaCapture", "t0_qpc": 1234.5, "wall_seconds": 3.0}
-    assert read_wav(tmp_path / "mic.wav") == expected["eigene"]
-    assert read_wav(tmp_path / "loopback.wav") == expected["gegenueber"]
-    assert json.loads((tmp_path / "meta.json").read_text(encoding="utf-8")) == meta
 
 
 # ------------------------------------------- recording loop without devices

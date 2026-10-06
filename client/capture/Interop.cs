@@ -1,5 +1,5 @@
 // WASAPI / MMDevice COM interop for VoxaCapture (C# 5, no NuGet).
-// Taken from the spike prototype (spikes/audio-capture/c-dotnet-wasapi) and
+// Taken from the spike prototype (spikes/audio-capture/c-dotnet-wasapi, commit 2189dbc) and
 // extended with device lookup by ID, device notifications and audio sessions.
 using System;
 using System.Runtime.InteropServices;

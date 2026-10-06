@@ -1,6 +1,6 @@
 // Writes one track (Spur) as a series of mono 16-bit WAV sections on the
 // common QPC timeline. Timeline logic as in the spike prototype and
-// spikes/audio-capture/common/trackwriter.py: sample index = (ts - t0) * rate,
+// spikes/audio-capture/common/trackwriter.py (commit 2189dbc): sample index = (ts - t0) * rate,
 // exact re-sync on the first packet / after a delivery gap or a discontinuity,
 // tolerance while flowing: 200 ms for endpoint devices (their QPC stamps can
 // step by ~40 ms without any sample loss, measured with a C920), 5 ms for

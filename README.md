@@ -38,7 +38,7 @@ Im Repository-Root in PowerShell:
 .\scripts\install-voxa.ps1 -Autostart  # zusätzlich Verknüpfung im Autostart-Ordner
 ```
 
-Weitere Schalter: `-ForceRecreateVenv` legt `.venv` neu an, `-VerbosePip` zeigt die volle pip-Ausgabe. `.\scripts\validate-install-voxa.ps1` prüft den Installer per Parser und Dry-Run.
+Weitere Schalter: `-ForceRecreateVenv` legt `.venv` neu an, `-VerbosePip` zeigt die volle pip-Ausgabe.
 
 Client starten (Arbeitsverzeichnis `client\`; den Helfer erwartet der Client unter `client\capture\bin\VoxaCapture.exe`):
 
@@ -95,4 +95,4 @@ powershell -NoProfile -ExecutionPolicy Bypass -File client\capture\build.ps1
 | `client/capture/` | Aufnahme-Helfer `VoxaCapture.exe` (C#) |
 | `engine/voxa_engine/` | Engine: API, Besprechungs-Pipeline, Hochladen, Web-UI |
 | `docs/adr/` | Architekturentscheidungen |
-| `docs/spikes/`, `spikes/` | Spike 0001 zur Besprechungs-Aufnahme mit Messwerten ([Bericht](docs/spikes/0001-besprechungs-aufnahme.md)) |
+| `docs/spikes/` | Spike 0001 zur Besprechungs-Aufnahme mit Messwerten ([Bericht](docs/spikes/0001-besprechungs-aufnahme.md)); die Prototypen liegen in Commit `2189dbc` unter `spikes/` |

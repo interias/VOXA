@@ -1,6 +1,6 @@
 # Aufnahme-Helfer (VoxaCapture)
 
-Kleines C#-Konsolenprogramm, das eine **Besprechung** als zwei getrennte **Spuren** aufnimmt: die **Eigene Spur** vom **Besprechungs-Mikrofon** und die **Gegenüber-Spur** aus einer **Besprechungs-App** oder einem **Wiedergabegerät** (ADR 0004). Grundlage ist der gemessene Prototyp aus Spike 0001 (`spikes/audio-capture/c-dotnet-wasapi`). Der Python-Client startet den Helfer als Unterprozess, steuert ihn über stdin und liest JSON-Zeilen von stdout.
+Kleines C#-Konsolenprogramm, das eine **Besprechung** als zwei getrennte **Spuren** aufnimmt: die **Eigene Spur** vom **Besprechungs-Mikrofon** und die **Gegenüber-Spur** aus einer **Besprechungs-App** oder einem **Wiedergabegerät** (ADR 0004). Grundlage ist der gemessene Prototyp aus Spike 0001 (`spikes/audio-capture/c-dotnet-wasapi`, Commit `2189dbc`). Der Python-Client startet den Helfer als Unterprozess, steuert ihn über stdin und liest JSON-Zeilen von stdout.
 
 Läuft auf dem .NET Framework 4.8, das in Windows 10/11 enthalten ist. Die Gegenüber-Spur aus einer Besprechungs-App braucht Windows 10 2004 (Build 19041) oder neuer.
 
@@ -113,7 +113,7 @@ Gibt eine JSON-Zeile aus: aktive Eingabe- und Wiedergabegeräte mit Mix-Format, 
 
 ## `repair`
 
-`VoxaCapture.exe repair DATEI [DATEI ...]` setzt RIFF- und data-Größe aus der Dateigröße (Spike-Designregel 4, wie `spikes/audio-capture/common/trackwriter.py:repair_wav`, aber mit Chunk-Suche und Rundung auf ganze Frames). Geschrieben werden nur die beiden Größenfelder, die Audiodaten bleiben unverändert; ein zweiter Aufruf ändert nichts. Funktioniert auch mit `.part`-Dateien; der Name bleibt, umbenennen entscheidet der Client. Je Datei eine Zeile:
+`VoxaCapture.exe repair DATEI [DATEI ...]` setzt RIFF- und data-Größe aus der Dateigröße (Spike-Designregel 4, wie `spikes/audio-capture/common/trackwriter.py:repair_wav` in Commit `2189dbc`, aber mit Chunk-Suche und Rundung auf ganze Frames). Geschrieben werden nur die beiden Größenfelder, die Audiodaten bleiben unverändert; ein zweiter Aufruf ändert nichts. Funktioniert auch mit `.part`-Dateien; der Name bleibt, umbenennen entscheidet der Client. Je Datei eine Zeile:
 
 ```json
 {"event": "repariert", "file": "C:\\...\\b-42\\eigene-00003.wav.part", "old_data_bytes": 1824000, "data_bytes": 1920000, "seconds": 20.0, "changed": true}
@@ -132,32 +132,17 @@ Gibt eine JSON-Zeile aus: aktive Eingabe- und Wiedergabegeräte mit Mix-Format, 
 
 ## Tests
 
-`client/capture/tests/test_capture_helper.py` baut per `build.ps1`, prüft `devices` (nur lesend), `repair` an synthetischen WAVs, Argumentfehler und `harness_join.py`. Außerdem baut er mit `tests/SilentTracksDriver.cs` (per `csc /main:`, nur für den Test) eine Variante, die die echte Aufnahmeschleife (`Program.RunRecording`) mit zwei Spuren ohne Gerät fährt: Der Watchdog schreibt nur Stille. Damit sind Abschnittsraster, Stopp und Schreibfehler (Exit 4) automatisch geprüft. Es wird kein Gerät aufgenommen und nichts abgespielt. Die Spurlogik (Lücken, Länge = Wanduhr, Gerätewechsel) ist nur mit echtem Audio prüfbar: Mess-Harness und Testprotokoll unten.
+`client/capture/tests/test_capture_helper.py` baut per `build.ps1`, prüft `devices` (nur lesend), `repair` an synthetischen WAVs und Argumentfehler. Außerdem baut er mit `tests/SilentTracksDriver.cs` (per `csc /main:`, nur für den Test) eine Variante, die die echte Aufnahmeschleife (`Program.RunRecording`) mit zwei Spuren ohne Gerät fährt: Der Watchdog schreibt nur Stille. Damit sind Abschnittsraster, Stopp und Schreibfehler (Exit 4) automatisch geprüft. Es wird kein Gerät aufgenommen und nichts abgespielt. Die Spurlogik (Lücken, Länge = Wanduhr, Gerätewechsel) ist nur mit echtem Audio prüfbar: Mess-Harness und Testprotokoll unten.
 
 ## Mess-Harness (manuell)
 
-Das Harness aus `spikes/audio-capture/harness` spielt ein Testsignal ab und misst Spurlänge, Platzierung und Ausrichtung. Es braucht die Harness-Umgebung aus dem Spike (`harness/.venv` mit numpy, soundfile, psutil, pyaudiowpatch) und einen hörbaren Lautsprecher. `harness_join.py` fügt die Abschnitte zu den vom Spike-Harness erwarteten Dateinamen `mic.wav`/`loopback.wav` zusammen und schreibt `meta.json`, wie `analyze.py` sie erwartet. In Git Bash, im Verzeichnis `spikes/audio-capture`:
+Das Harness aus Spike 0001 spielt ein Testsignal ab und misst Spurlänge, Platzierung und Ausrichtung. Es ist zusammen mit `harness_join.py` nicht mehr im Repository. Für eine Messung beides aus Commit `2189dbc` holen und der Anleitung im Abschnitt „Mess-Harness" der dortigen Fassung dieser Datei folgen:
 
 ```bash
-H=harness/.venv/Scripts/python.exe
-V=../../client/capture/bin/VoxaCapture.exe
-J=../../client/capture/harness_join.py
-mkdir -p out
-
-# Wiedergabegerät (ID des ungenutzten Lautsprechers aus "$V devices")
-$H harness/run.py --out out/V-long --seconds 150 --device Realtek -- $V record --gegenueber device --device "{0.0.0.00000000}.{...}" > out/V-long.log
-$H $J out/V-long out/V-long.log && $H harness/analyze.py out/V-long
-
-# Besprechungs-App: run.py hängt die PID des Players an
-$H harness/run.py --out out/V-app --seconds 150 --device Realtek --pass-pid -- $V record --gegenueber app > out/V-app.log
-$H $J out/V-app out/V-app.log && $H harness/analyze.py out/V-app
-
-# Absturz: harter Kill nach 20 s, danach Header-Reparatur
-$H harness/run.py --out out/V-kill --seconds 150 --kill-after 20 --device Realtek --schedule short -- $V record --gegenueber device --device "{0.0.0.00000000}.{...}" > out/V-kill.log
-$V repair out/V-kill/*.part
+git restore --source 2189dbc -- spikes/audio-capture client/capture/harness_join.py
 ```
 
-Erwartung wie im Spike (Kandidat C/D): `length_minus_wall_ms` nahe 0, `loopback_vs_playcall` Streuung wenige ms, `mic_minus_loopback` Streuung ≤ 1–2 ms, keine `mic_zero_runs` außer am Start. Beim Kill-Test liegen die reparierten `.part`-Dateien bei rund 20 s (`seconds` im `repariert`-Ereignis). `run.py` hängt `--out` (und mit `--pass-pid` `--pid`) hinten an; die Optionsreihenfolge ist dem Helfer egal.
+Danach beides wieder entfernen (`git restore --staged --worktree spikes client/capture/harness_join.py`).
 
 ## Manuelles Testprotokoll
 

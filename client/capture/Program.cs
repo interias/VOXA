@@ -451,7 +451,7 @@ namespace VoxaCapture
         }
 
         // Rewrites the RIFF and data sizes from the real file size (spike design
-        // rule 4, like spikes/audio-capture/common/trackwriter.py:repair_wav).
+        // rule 4, like spikes/audio-capture/common/trackwriter.py:repair_wav, commit 2189dbc).
         // Only the two size fields are written; idempotent.
         static int RepairOne(string path)
         {
