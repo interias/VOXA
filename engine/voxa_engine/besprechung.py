@@ -228,6 +228,9 @@ class BesprechungPipeline:
                 raise BesprechungError(409, "Besprechung wurde abgebrochen.")
             if status in ("wird_transkribiert", "fertig"):
                 return self._snapshot(besprechung_id)
+            if status == "fehler" and not self._wiederholbar(besprechung_id):
+                # e.g. a failed upload: no audio left, a retry would give an empty Transkript
+                raise BesprechungError(409, "Es gibt kein Audio mehr, das transkribiert werden kann.")
             umwandlung = self._umwandlungen.get(besprechung_id)
             if umwandlung is not None and umwandlung.aktiv:
                 raise BesprechungError(409, "Die hochgeladene Datei wird noch umgewandelt.")
@@ -289,6 +292,28 @@ class BesprechungPipeline:
                 self._delete_audio(besprechung_id)
                 self._notify(besprechung_id)
             return self._snapshot(besprechung_id)
+
+    def loeschen(self, besprechung_id: str) -> None:
+        """Delete the Besprechung for good: rows, Transkript, envelopes and remaining audio.
+
+        A running Umwandlung or transcription is stopped first via `abbrechen`.
+        """
+        with self._lock:
+            status = self._require(besprechung_id)["status"]
+            if status not in TERMINAL_STATUS:
+                self.abbrechen(besprechung_id)
+            with self._db:
+                # Spuren, Abschnitte, segments, envelopes and the Transkript go by ON DELETE CASCADE.
+                self._db.execute("DELETE FROM besprechungen WHERE id = ?", (besprechung_id,))
+            self._umwandlungen.pop(besprechung_id, None)
+            self._subscribers.pop(besprechung_id, None)
+            self._delete_audio(besprechung_id)
+
+    def erneut_transkribierbar(self, besprechung_id: str) -> bool:
+        """`fehler` with audio left: `beenden` transcribes it again."""
+        with self._lock:
+            status = self._require(besprechung_id)["status"]
+            return status == "fehler" and self._wiederholbar(besprechung_id)
 
     def transkript(self, besprechung_id: str) -> dict:
         with self._lock:
@@ -625,6 +650,17 @@ class BesprechungPipeline:
         if row is None:
             raise BesprechungError(404, "Besprechung nicht gefunden.")
         return row
+
+    def _wiederholbar(self, besprechung_id: str) -> bool:
+        """Some Abschnitt still has its audio (not `verworfen`)."""
+        return (
+            self._db.execute(
+                """SELECT 1 FROM abschnitte a JOIN spuren s ON s.id = a.spur_id
+                   WHERE s.besprechung_id = ? AND a.status != 'verworfen' LIMIT 1""",
+                (besprechung_id,),
+            ).fetchone()
+            is not None
+        )
 
     def _delete_audio(self, besprechung_id: str) -> None:
         directory = self._audio_dir / besprechung_id

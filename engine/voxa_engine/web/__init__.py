@@ -6,8 +6,10 @@ from dataclasses import asdict
 from pathlib import Path
 
 from fastapi import APIRouter, FastAPI, HTTPException, Request
+from fastapi.exception_handlers import http_exception_handler
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from .. import __version__
 from ..besprechung import BesprechungError, BesprechungPipeline
@@ -79,7 +81,11 @@ def besprechung_seite(request: Request, besprechung_id: str, q: str = "") -> HTM
     if besprechung["status"] == "fertig":
         transkript = pipeline.transkript(besprechung_id)
     inhalt = seiten.besprechung_detail(
-        besprechung, transkript, pipeline.wellenform(besprechung_id), q.strip()
+        besprechung,
+        transkript,
+        pipeline.wellenform(besprechung_id),
+        q.strip(),
+        pipeline.erneut_transkribierbar(besprechung_id),
     )
     return _html(
         seiten.seite(titel_text(besprechung), "besprechungen", inhalt, seitenleiste=leiste)
@@ -147,6 +153,17 @@ def wellenform(request: Request, besprechung_id: str) -> dict:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
 
+async def nicht_gefunden(request: Request, exc: StarletteHTTPException) -> Response:
+    """A VOXA page for an unknown page URL; the API and static files keep their JSON."""
+    if exc.status_code != 404 or request.url.path.split("/")[1] in ("api", "static"):
+        return await http_exception_handler(request, exc)
+    return _html(
+        seiten.seite("Nicht gefunden", "", seiten.nicht_gefunden("Diese Seite gibt es nicht.")),
+        404,
+    )
+
+
 def install(app: FastAPI) -> None:
     app.include_router(router)
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+    app.add_exception_handler(StarletteHTTPException, nicht_gefunden)
