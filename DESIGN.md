@@ -98,7 +98,7 @@ Fünf Klangsäulen links neben der Wortmarke: Höhen 10, 18, 26, 18 und 12 px, j
 
   | Zustand | Zeichen | Titel | Untertitel |
   |---|---|---|---|
-  | hört zu | Wellenform in Spektrumfarben | „Hört zu“ | „Ctrl+D loslassen zum Einfügen“ |
+  | hört zu | Wellenform in Spektrumfarben | „Hört zu“ | „Strg+D loslassen zum Einfügen“ (im Dauerdiktat „Strg+D antippen zum Einfügen“) |
   | transkribiert | drei Punkte | „Transkribiert“ | Dauer |
   | eingefügt | Haken auf `ok` | „Eingefügt“ | Ziel-App und Wortzahl |
   | Fehler | | „Nicht eingefügt“ | kurze Ursache, `rec` als Akzent |
@@ -110,7 +110,7 @@ Fünf Klangsäulen links neben der Wortmarke: Höhen 10, 18, 26, 18 und 12 px, j
   - Die Fußzeile zeigt den Stand des Uploads bzw. einen Hinweis bei einem Gerätewechsel.
 - **Einwilligungsdialog „Besprechung starten“:** Karte.
   - Geräteauswahl für das Besprechungs-Mikrofon (Hinweis „wie Diktat-Mikrofon“) und die Gegenüber-Quelle (Besprechungs-App oder Wiedergabegerät).
-  - Checkbox „Alle Teilnehmenden wissen, dass ich aufnehme.“
+  - Checkbox „Alle Teilnehmenden sind mit der Aufnahme einverstanden.“
   - Knöpfe: Abbrechen (sekundär) und „Aufnahme starten“ (`rec`, weißer Punkt).
 - **Einstellungen:** Karte.
   - Diktat-Hotkey als Tastenkappen (Mono, Innenschatten unten) mit dem Hinweis „halten diktiert · antippen reicht weiter“.
