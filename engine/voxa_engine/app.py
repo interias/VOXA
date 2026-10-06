@@ -200,6 +200,9 @@ def create_app(
                 prompt=prompt,
             )
         except TranscriberError as exc:
+            if exc.model_missing:
+                # The text starts with "Modell fehlt"; the client shows that.
+                raise HTTPException(status_code=503, detail=str(exc)) from exc
             if exc.unavailable:
                 raise HTTPException(
                     status_code=503, detail=f"Spracherkennung nicht erreichbar: {exc}"

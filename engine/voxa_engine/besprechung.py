@@ -558,7 +558,7 @@ class BesprechungPipeline:
                 audio, row["datei"], language=self._language, prompt=prompt
             )
         except TranscriberError as exc:
-            error = f"Spracherkennung fehlgeschlagen: {exc}"
+            error = str(exc) if exc.model_missing else f"Spracherkennung fehlgeschlagen: {exc}"
         except Exception as exc:  # keep the worker alive
             error = f"{type(exc).__name__}: {exc}"
 

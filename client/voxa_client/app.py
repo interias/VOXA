@@ -68,6 +68,7 @@ LOG_MAX_BYTES = 1_000_000
 LOG_BACKUPS = 3
 TITLE_REACHABLE = "VOXA – Engine erreichbar"
 TITLE_UNREACHABLE = "VOXA – Engine nicht erreichbar"
+TITLE_MODEL_MISSING = "VOXA – Engine erreichbar, Modell fehlt"
 ENGINE_AWAY_NOTE = (
     "Engine nicht erreichbar – Diktat geht erst, wenn sie läuft; "
     "eine Besprechung wird lokal aufgenommen und später übergeben."
@@ -261,8 +262,14 @@ class ClientApp:
 
     # -- engine status (status thread) -------------------------------------------
 
-    def _engine_status_changed(self, reachable: bool, previous: bool | None) -> None:
-        self.ui.call(lambda: self.tray.set_title(TITLE_REACHABLE if reachable else TITLE_UNREACHABLE))
+    def _engine_status_changed(
+        self, reachable: bool, previous: bool | None, model_missing: bool = False
+    ) -> None:
+        if not reachable:
+            title = TITLE_UNREACHABLE
+        else:
+            title = TITLE_MODEL_MISSING if model_missing else TITLE_REACHABLE
+        self.ui.call(lambda: self.tray.set_title(title))
         if not reachable:
             self.tray.notify(ENGINE_AWAY_NOTE)
 

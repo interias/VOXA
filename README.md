@@ -76,7 +76,7 @@ Nach dem Beenden meldet der Client „Transkript fertig“ bzw. „Transkript fe
 
 Transkripte bleiben in der Engine, bis du die Besprechung löschst. Gelöscht wird mit dem Löschknopf in der Detailansicht der Besprechung; das Löschen ist endgültig und entfernt Transkript, Wellenform und noch vorhandenes Audio.
 
-Der Tooltip des Tray-Symbols zeigt, ob die Engine erreichbar ist („VOXA – Engine erreichbar“ bzw. „VOXA – Engine nicht erreichbar“).
+Der Tooltip des Tray-Symbols zeigt, ob die Engine erreichbar ist („VOXA – Engine erreichbar“ bzw. „VOXA – Engine nicht erreichbar“). „VOXA – Engine erreichbar, Modell fehlt“ heißt: speaches lädt das Modell noch (erster Start, siehe [docs/setup-wsl2.md](docs/setup-wsl2.md#4-engine-starten)).
 
 ## Einstellungen und Daten
 
@@ -99,11 +99,11 @@ git pull
 docker compose -f compose.yml -f compose.gpu.yml up -d --build
 ```
 
-`--build` baut das Engine-Image neu; die Daten in den Volumes bleiben erhalten. Danach den Client über **Beenden** im Tray-Menü schließen, `powershell -ExecutionPolicy Bypass -File .\scripts\install-voxa.ps1` erneut ausführen (neue Abhängigkeiten, Aufnahme-Helfer) und den Client wieder starten.
+`--build` baut das Engine-Image neu; die Daten in den Volumes bleiben erhalten. speaches ist auf eine feste Version gepinnt (`0.8.3-cpu` in `compose.yml`, `0.8.3-cuda-12.6.3` in `compose.gpu.yml`); eine neue Version kommt erst, wenn der Tag dort angehoben wird. Danach den Client über **Beenden** im Tray-Menü schließen, `powershell -ExecutionPolicy Bypass -File .\scripts\install-voxa.ps1` erneut ausführen (neue Abhängigkeiten, Aufnahme-Helfer) und den Client wieder starten.
 
 ### Backup
 
-Zu sichern ist nur das Volume `voxa_voxa-data` (Datenbank mit allen Transkripten); das Modell in `voxa_hf-hub-cache` lädt speaches beim nächsten Start neu herunter. Die Engine dafür kurz anhalten, damit die Datenbank in sich stimmig ist:
+Zu sichern ist nur das Volume `voxa_voxa-data` (Datenbank mit allen Transkripten); das Modell in `voxa_hf-hub-cache` lädt der Dienst `model-init` beim nächsten Start neu herunter. Die Engine dafür kurz anhalten, damit die Datenbank in sich stimmig ist:
 
 ```bash
 docker compose stop engine

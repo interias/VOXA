@@ -12,17 +12,41 @@ x-logging: &logging
 
 services:
   speaches:
-    image: ghcr.io/speaches-ai/speaches:latest-cpu
+    # Pinned: latest-* lags behind the releases (latest-cuda was 0.8.1).
+    image: ghcr.io/speaches-ai/speaches:0.8.3-cpu
     restart: unless-stopped
     logging: *logging
     environment:
       # Keep the model loaded once used (-1 = never unload).
       STT_MODEL_TTL: "-1"
-      # Downloads the model into the cache volume at startup.
-      PRELOAD_MODELS: '["${VOXA_STT_MODEL:-deepdml/faster-whisper-large-v3-turbo-ct2}"]'
+      # No PRELOAD_MODELS: speaches 0.8.3 does not know it. From speaches 0.9 on it
+      # can replace the model-init service.
     volumes:
       - hf-hub-cache:/home/ubuntu/.cache/huggingface/hub
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://localhost:8000/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      # The CUDA image takes a while to start.
+      start_period: 120s
     # No host port: the engine reaches speaches over the compose network.
+
+  # Downloads the model into the cache volume once speaches is up, then exits.
+  # The POST blocks until the download is done; on later starts it answers at once.
+  model-init:
+    image: ghcr.io/speaches-ai/speaches:0.8.3-cpu
+    restart: "no"
+    logging: *logging
+    depends_on:
+      speaches:
+        condition: service_healthy
+    entrypoint:
+      - curl
+      - -fsS
+      - -X
+      - POST
+      - http://speaches:8000/v1/models/${VOXA_STT_MODEL:-deepdml/faster-whisper-large-v3-turbo-ct2}
 
   engine:
     build: ./engine

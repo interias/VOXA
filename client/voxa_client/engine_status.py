@@ -1,11 +1,13 @@
 """Whether the engine is reachable: checked in the background, read without waiting.
 
 `restart` checks at once on a background thread (client start, new engine
-URL) and then every 60 s. `on_change(reachable, previous)` runs on that
-thread whenever the state changes; `previous` is None for the first result
-after a restart. A Diktat start asks `ready()`: when the engine was last seen
-reachable (or not checked yet) it answers at once, otherwise it checks again
-briefly on the caller's thread.
+URL) and then every 60 s. `on_change(reachable, previous, model_missing)` runs
+on that thread whenever the state changes; `previous` is None for the first
+result after a restart, `model_missing` is True while the engine is reachable
+but speaches lacks the model (first start). A Diktat start asks `ready()`: when
+the engine was last seen reachable (or not checked yet) it answers at once,
+otherwise it checks again briefly on the caller's thread. A missing model does
+not refuse the start: the Diktat is kept and can be sent again.
 """
 
 from __future__ import annotations
@@ -29,7 +31,7 @@ class EngineStatus:
     def __init__(
         self,
         engine: Callable[[], EngineClient],
-        on_change: Callable[[bool, bool | None], None],
+        on_change: Callable[[bool, bool | None, bool], None],
         *,
         run: Callable[[Callable[[], None]], None] = _background,
         schedule: Schedule = thread_timer,
@@ -42,6 +44,7 @@ class EngineStatus:
         self._interval = interval
         self._lock = threading.Lock()
         self._reachable: bool | None = None
+        self._model_missing = False
         self._round = 0  # counts restarts; checks of an older round are dropped
         self._timer = None
 
@@ -55,6 +58,7 @@ class EngineStatus:
         with self._lock:
             self._round += 1
             self._reachable = None
+            self._model_missing = False
             if self._timer is not None:
                 self._timer.cancel()
                 self._timer = None
@@ -83,11 +87,25 @@ class EngineStatus:
                 self._timer = self._schedule(self._interval, lambda: self._periodic(current))
 
     def _check(self, current: int, timeout: float) -> bool:
-        reachable = self._engine().health(timeout=timeout) is not None
+        health = self._engine().health(timeout=timeout)
+        reachable = health is not None
+        model_missing = reachable and _model_missing(health)
         with self._lock:
             if current != self._round:
                 return reachable  # the engine URL changed meanwhile
             previous, self._reachable = self._reachable, reachable
-        if previous != reachable:
-            self._on_change(reachable, previous)
+            was_missing, self._model_missing = self._model_missing, model_missing
+        if previous != reachable or was_missing != model_missing:
+            self._on_change(reachable, previous, model_missing)
         return reachable
+
+
+def _model_missing(health: dict) -> bool:
+    """`degraded` because speaches is up but does not have the model."""
+    speaches = health.get("speaches")
+    return (
+        health.get("status") == "degraded"
+        and isinstance(speaches, dict)
+        and speaches.get("reachable") is True
+        and speaches.get("model_available") is False
+    )

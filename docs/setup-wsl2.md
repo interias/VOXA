@@ -2,9 +2,10 @@
 
 Die VOXA-Engine läuft unter der Docker Engine in einer WSL2-Distribution (Ubuntu), nicht unter Docker Desktop. Docker Desktop ist für Firmen ab 250 Mitarbeitern oder 10 Mio. $ Umsatz lizenzpflichtig (ADR 0002). Die GPU wird über das NVIDIA Container Toolkit durchgereicht.
 
-Die Engine besteht aus zwei Diensten:
+Die Engine besteht aus drei Diensten:
 
-- `speaches`: Spracherkennung mit faster-whisper `large-v3-turbo`, ohne Host-Port.
+- `speaches`: Spracherkennung mit faster-whisper `large-v3-turbo`, ohne Host-Port. Das Image ist auf eine feste Version gepinnt (`0.8.3-cpu`, mit GPU `0.8.3-cuda-12.6.3`).
+- `model-init`: lädt beim Start einmal das Modell in speaches und beendet sich.
 - `engine`: VOXA-Engine-API, nur auf `127.0.0.1:8080` erreichbar, ohne Anmeldung.
 
 ## 1. WSL2 und Ubuntu
@@ -75,7 +76,7 @@ GPU im Container prüfen:
 docker run --rm --gpus all ubuntu nvidia-smi
 ```
 
-Die Ausgabe muss dieselbe GPU zeigen wie `nvidia-smi` unter Windows.
+Die Ausgabe muss dieselbe GPU zeigen wie `nvidia-smi` unter Windows. Das Image `speaches:0.8.3-cuda-12.6.3` baut auf CUDA 12.6 auf (`NVIDIA_REQUIRE_CUDA=cuda>=12.6`): `nvidia-smi` sollte rechts oben `CUDA Version: 12.6` oder höher zeigen; bei einem älteren Treiber kann das NVIDIA Container Toolkit den Start mit `unsatisfied condition: cuda>=12.6` ablehnen. Dann den NVIDIA-Treiber unter Windows aktualisieren.
 
 ## 4. Engine starten
 
@@ -83,10 +84,16 @@ Im Repository (in WSL z. B. unter `/mnt/c/Users/<name>/git/VOXA`):
 
 ```bash
 docker compose -f compose.yml -f compose.gpu.yml up -d
-docker compose logs -f speaches   # erster Start lädt das Modell (ca. 1,6 GB) in das Volume voxa_hf-hub-cache
+docker compose logs -f model-init   # erster Start: lädt das Modell (ca. 1,6 GB)
 ```
 
 Ohne GPU genügt `docker compose up -d` (speaches läuft dann auf der CPU, deutlich langsamer).
+
+Ablauf beim Start: speaches meldet sich über seinen Healthcheck gesund (`/health` alle 10 s; Fehlversuche in den ersten 120 s zählen nicht). Erst dann startet `model-init` und ruft einmal `POST /v1/models/<Modell>` an speaches auf, mit dem Modell aus `VOXA_STT_MODEL` (dieselbe Einstellung wie für die Engine). Beim ersten Start lädt speaches dabei das Modell von Hugging Face in das Volume `voxa_hf-hub-cache`: für das Standardmodell ca. 1,6 GB, bei 100 Mbit/s gut zwei Minuten. Der Aufruf kehrt erst nach dem Download zurück; das Log von `model-init` zeigt dann `Model '…' downloaded`, bei späteren Starts sofort `Model '…' already exists`. Danach ist `model-init` beendet (`docker compose ps -a` zeigt `Exited (0)`).
+
+Bis das Modell da ist, meldet `/api/health` `"degraded"` mit `speaches.detail` „Modell fehlt oder wird noch geladen (erster Start)“, und ein Diktat bekommt 503 „Modell fehlt“. Der Client zeigt „Modell fehlt“, behält die Aufnahme (**Letztes Diktat erneut senden** im Tray-Menü), und der Tooltip zeigt „VOXA – Engine erreichbar, Modell fehlt“.
+
+Endet `model-init` mit einem Exit-Code ungleich 0, steht der Grund in `docker compose logs model-init` (z. B. kein Internet oder ein unbekanntes Modell, dann 404). Danach die Engine erneut starten (`docker compose -f compose.yml -f compose.gpu.yml up -d`); das startet `model-init` noch einmal. speaches fragt beim Aufruf immer Hugging Face nach der Modellliste; ohne Internet endet `model-init` deshalb auch dann mit einem Fehler, wenn das Modell schon im Volume liegt. Maßgeblich ist `/api/health`.
 
 Einstellungen über Umgebungsvariablen oder eine `.env` neben `compose.yml`:
 
@@ -112,7 +119,7 @@ Zustand von Engine und speaches:
 curl -s http://127.0.0.1:8080/api/health
 ```
 
-`"status": "ok"` heißt: speaches ist erreichbar und das Modell liegt bereit. `"degraded"` nennt den Grund unter `speaches.detail`.
+`"status": "ok"` heißt: speaches ist erreichbar und das Modell liegt bereit. `"degraded"` nennt den Grund unter `speaches.detail`. `/api/health` antwortet spätestens nach etwa 3 s, auch wenn speaches hängt. Dieselben Angaben zeigt die Web-UI unter **Diagnose**.
 
 Ein Diktat schicken (eine beliebige kurze Aufnahme `recording.wav`). Der erste Aufruf lädt das Modell auf die GPU und ist langsamer; gemessen wird ab dem zweiten:
 
@@ -131,7 +138,7 @@ Mit systemd (Abschnitt 2) startet die Docker Engine zusammen mit der Distributio
 sudo systemctl enable docker.service containerd.service
 ```
 
-Die Dienste `speaches` und `engine` startet die Docker Engine dann selbst wieder (`restart: unless-stopped` in `compose.yml`), außer sie wurden mit `docker compose stop` angehalten.
+Die Dienste `speaches` und `engine` startet die Docker Engine dann selbst wieder (`restart: unless-stopped` in `compose.yml`), außer sie wurden mit `docker compose stop` angehalten. `model-init` startet sie nicht wieder (`restart: "no"`); das Modell liegt dann schon im Volume.
 
 Die Distribution selbst startet erst, wenn sie aufgerufen wird. Damit die Engine nach der Anmeldung an Windows bereitsteht, in der Aufgabenplanung eine Aufgabe anlegen: Trigger „Bei Anmeldung“, Aktion „Programm starten“ mit `wsl.exe` und den Argumenten `-d Ubuntu --exec sleep infinity`. Der Aufruf läuft weiter und hält die Distribution in Betrieb. Er öffnet dabei ein Konsolenfenster; wer es schließt, beendet ihn, und die Distribution kann sich im Leerlauf beenden. Nach der nächsten Anmeldung zeigt der Tooltip des VOXA-Tray-Symbols „VOXA – Engine erreichbar“.
 

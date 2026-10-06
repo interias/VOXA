@@ -92,6 +92,7 @@ def test_health_degrades_when_model_is_missing(tmp_path):
     assert body["status"] == "degraded"
     assert body["speaches"]["reachable"] is True
     assert body["speaches"]["model_available"] is False
+    assert body["speaches"]["detail"] == "Modell fehlt oder wird noch geladen (erster Start)"
 
 
 def test_diktat_returns_text_and_passes_language_and_vocabulary(tmp_path):
@@ -266,3 +267,18 @@ def test_anlegen_trims_the_title_and_keeps_an_empty_one_untitled(tmp_path):
     assert client.post("/api/besprechungen", json={"titel": " Planung "}).json()["titel"] == "Planung"
     assert client.post("/api/besprechungen", json={"titel": "  "}).json()["titel"] is None
     assert client.post("/api/besprechungen", json={"titel": "x" * 201}).status_code == 422
+
+
+def test_diktat_without_model_is_503_modell_fehlt(tmp_path):
+    client = TestClient(
+        create_app(make_config(tmp_path), FakeTranscriber(model_available=False)),
+        base_url="http://127.0.0.1",
+    )
+
+    response = client.post("/api/diktat", files={"file": ("diktat.wav", synthetic_wav(), "audio/wav")})
+
+    assert response.status_code == 503
+    assert response.json()["detail"].startswith("Modell fehlt")
+    health = client.get("/api/health").json()
+    assert health["status"] == "degraded"
+    assert health["speaches"]["detail"] == "Modell fehlt oder wird noch geladen (erster Start)"

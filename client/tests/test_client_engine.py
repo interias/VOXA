@@ -9,7 +9,7 @@ import httpx
 import pytest
 
 from voxa_client.audio import wav_bytes
-from voxa_client.engine import EngineClient, EngineError
+from voxa_client.engine import EngineClient, EngineError, EngineUnavailable
 
 WAV = wav_bytes(b"\x00\x00" * 1600, 16000)
 
@@ -100,4 +100,28 @@ def test_contract_with_real_engine_app(tmp_path):
             client.diktat(b"")
         transcriber.reachable = False
         with pytest.raises(EngineError, match="Spracherkennung nicht erreichbar"):
+            client.diktat(WAV)
+
+
+def test_missing_model_is_unavailable_with_a_short_message():
+    client = client_for(lambda request: httpx.Response(
+        503, json={"detail": "Modell fehlt oder wird noch geladen (erster Start)"}))
+    with pytest.raises(EngineUnavailable) as missing:
+        client.diktat(WAV)
+    assert str(missing.value) == "Modell fehlt"
+
+
+def test_missing_model_with_the_real_engine_app(tmp_path):
+    engine_dir = str(Path(__file__).resolve().parents[2] / "engine")
+    if engine_dir not in sys.path:
+        sys.path.insert(0, engine_dir)
+    from fastapi.testclient import TestClient
+    from voxa_engine.app import create_app
+    from voxa_engine.config import EngineConfig
+    from voxa_engine.transcriber import FakeTranscriber
+
+    config = EngineConfig(database_path=tmp_path / "engine.sqlite3")
+    with TestClient(create_app(config, FakeTranscriber(model_available=False))) as test_client:
+        client = EngineClient("http://127.0.0.1", transport=test_client._transport)
+        with pytest.raises(EngineUnavailable, match="^Modell fehlt$"):
             client.diktat(WAV)

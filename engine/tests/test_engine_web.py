@@ -635,3 +635,15 @@ def test_api_docs_pages_are_off(tmp_path):
     for pfad in ("/docs", "/redoc"):
         assert client.get(pfad).status_code == 404
     assert client.get("/openapi.json").status_code == 200
+
+
+def test_diagnose_page_says_what_to_do_when_the_model_is_missing(tmp_path):
+    client, app = make_client(tmp_path)
+    assert "model-init" not in client.get("/diagnose").text
+
+    app.state.transcriber.model_available = False
+    page = client.get("/diagnose").text
+    assert "<dt>Modell vorhanden</dt><dd>Nein</dd>" in page
+    assert "Modell fehlt oder wird noch geladen (erster Start)" in page
+    assert "<code>docker compose logs model-init</code>" in page
+    assert "erneut starten" in page
