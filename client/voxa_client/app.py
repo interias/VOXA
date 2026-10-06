@@ -6,8 +6,10 @@ Threads:
 - voxa-hook: WH_KEYBOARD_LL hook with its own message loop, feeds the
   hotkey machine; the 300 ms hold timer is a threading.Timer.
 - voxa-audio: opens and closes the Diktat-Mikrofon (PortAudio calls back on
-  its own thread with the samples).
+  its own thread with the samples); a timer watches the running recording.
 - voxa-insert: engine call and insert, in order.
+- voxa-session: hidden window for screen lock, session switch and suspend;
+  they discard a running Diktat and reset the hotkey machine.
 - pystray: tray icon with its own message loop; menu actions go to Tk.
 - Besprechung (meeting.py): start worker, helper reader, upload thread and
   the recovery of leftovers at start; they reach Tk via `MeetingScreens`.
@@ -38,6 +40,7 @@ from .settings import DeviceChoice
 from .hook import KeyboardHook
 from .hotkey import HotkeyMachine, parse_hotkey, pass_through_events, thread_timer
 from .inject import Inserter
+from .session import SessionWatcher
 from .settings import ClientSettings, load_settings, matches_exclusion, save_settings
 from .tray import MenuEntry, Tray
 from .win32 import ForegroundWindow, Win32Clipboard, Win32Keyboard, system_uses_light_theme
@@ -89,6 +92,8 @@ class ClientApp:
             foreground=self.foreground.info,
             microphone=lambda: self.settings.dictation_microphone,
             hotkey_text=lambda: self.settings.hotkey,
+            window=self.foreground.handle,
+            on_microphone_lost=lambda: self.machine.abandon(),
             notify=self.tray.notify,
         )
         self.machine = HotkeyMachine(
@@ -108,6 +113,13 @@ class ClientApp:
         except OSError as exc:
             messagebox.showerror("VOXA", f"Diktat-Hotkey nicht verfügbar: {exc}")
             return 1
+        self.session = SessionWatcher(
+            on_ended=self._session_ended, on_desktop=self._session_resumed, on_woke=self.machine.reset
+        )
+        try:
+            self.session.start()
+        except OSError as exc:
+            logger.warning("%s", exc)
         self.tray.run_detached()
         if self._settings_hint:
             self.root.after(1500, lambda: self.tray.notify(self._settings_hint))
@@ -116,6 +128,7 @@ class ClientApp:
             self.root.mainloop()
         finally:
             self.meeting.shutdown()
+            self.session.stop()
             self.hook.stop()
             self.tray.stop()
             self.engine.close()
@@ -141,6 +154,16 @@ class ClientApp:
 
     def _pass_through(self, missing: list[str]) -> None:
         self.keyboard.send(pass_through_events(self.machine.hotkey, missing))
+
+    # -- session callbacks (session thread) ------------------------------------
+
+    def _session_ended(self) -> None:
+        self.machine.reset()
+        self.dictation.discard()
+
+    def _session_resumed(self) -> None:
+        self.machine.reset()  # key-ups during the lock never reached the hook
+        self.dictation.resumed()
 
     # -- settings (Tk thread) ----------------------------------------------------
 

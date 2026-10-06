@@ -223,6 +223,10 @@ class ForegroundWindow:
         self._user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
         return self._process_name(pid.value), title.value
 
+    def handle(self) -> int:
+        """HWND of the foreground window (0 if none), to recognise the Diktat's target."""
+        return self._user32.GetForegroundWindow() or 0
+
     def _process_name(self, pid: int) -> str:
         handle = self._kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
         if not handle:

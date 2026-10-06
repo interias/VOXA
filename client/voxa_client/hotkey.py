@@ -220,6 +220,28 @@ class HotkeyMachine:
             self._main_down = False
             self._own_main = False
 
+    def reset(self) -> None:
+        """Back to IDLE without any callback (screen locked, session switch, suspend).
+
+        Key-ups during the lock never reach the hook; without the reset the
+        next press would count as autorepeat or end a latched Diktat.
+        """
+        with self._lock:
+            self._cancel_timer()
+            self._state = State.IDLE
+            self._held_vks.clear()
+            self._main_down = False
+            self._own_main = False
+
+    def abandon(self) -> None:
+        """The Diktat ended on its own (microphone lost): forget it without `on_stop`.
+
+        A press still held is swallowed to its end; the next press starts as usual.
+        """
+        with self._lock:
+            if self._state in (State.HOLDING, State.LATCHED):
+                self._state = State.DRAIN if self._main_down else State.IDLE
+
     def key_event(self, vk: int, down: bool) -> bool:
         """Feed one key event; True means the hook must swallow it."""
         with self._lock:

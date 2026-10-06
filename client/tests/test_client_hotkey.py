@@ -287,3 +287,70 @@ def test_physically_held_extra_modifier_still_blocks_the_hotkey():
     h = Harness()
     h.key(LALT, True)
     assert h.press_combo() is False  # Ctrl+Alt+D belongs to the application
+
+
+@pytest.mark.parametrize("locked", [True, False])
+def test_first_press_after_unlock_starts_a_new_diktat(locked):
+    """Ctrl+D held, Win+L, unlock, Ctrl+D: the key-ups during the lock never reached the hook."""
+    h = Harness()
+    h.press_combo()
+    h.advance(0.31)
+    assert h.calls == ["start"]
+    h.lose_key_up(LCTRL)  # D went up unseen as well
+    if locked:
+        h.machine.reset()  # session watcher: screen locked
+        assert h.machine.state == State.IDLE
+    assert h.press_combo() is True
+    h.advance(0.31)
+    if locked:
+        assert h.calls == ["start", "start"]  # no stop: the Diktat flow discards the old one
+        assert h.machine.state == State.HOLDING
+    else:
+        assert h.calls == ["start"]  # swallowed as autorepeat
+
+
+def test_reset_leaves_a_latched_diktat_without_stop():
+    h = Harness()
+    h.press_combo()
+    h.advance(0.31)
+    h.advance(61.0)
+    h.key(D, False)
+    assert h.machine.state == State.LATCHED
+    h.machine.reset()
+    assert h.machine.state == State.IDLE
+    h.key(LCTRL, False)
+    assert h.press_combo() is True
+    h.advance(0.31)
+    assert h.calls == ["start", "latched", "start"]  # the next press starts, it does not stop
+
+
+@pytest.mark.parametrize("abandoned", [True, False])
+def test_microphone_loss_while_held_swallows_the_rest_of_the_press(abandoned):
+    h = Harness()
+    h.press_combo()
+    h.advance(0.31)
+    if abandoned:
+        h.machine.abandon()  # the Diktat flow ended the Diktat itself
+    assert all(h.repeat(0.5))  # autorepeat stays swallowed
+    assert h.key(D, False) is True
+    h.key(LCTRL, False)
+    assert h.calls == (["start"] if abandoned else ["start", "stop"])
+    assert h.machine.state == State.IDLE
+
+
+@pytest.mark.parametrize("abandoned", [True, False])
+def test_microphone_loss_while_latched_lets_the_next_tap_through(abandoned):
+    h = Harness()
+    h.press_combo()
+    h.advance(0.31)
+    h.advance(61.0)
+    h.key(D, False)
+    h.key(LCTRL, False)
+    if abandoned:
+        h.machine.abandon()
+        assert h.machine.state == State.IDLE
+    h.press_combo()
+    h.advance(0.1)
+    h.key(D, False)
+    expected = ("pass", ()) if abandoned else "stop"  # a tap no longer stops a Diktat that is gone
+    assert h.calls == ["start", "latched", expected]

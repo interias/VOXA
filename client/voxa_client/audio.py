@@ -20,6 +20,7 @@ import json
 import logging
 import subprocess
 import threading
+import time
 import wave
 from array import array
 from collections.abc import Callable
@@ -31,6 +32,11 @@ from .settings import DeviceChoice
 logger = logging.getLogger(__name__)
 
 SAMPLE_RATE = 16000
+# WASAPI calls back every few milliseconds, also in silence; a longer gap means
+# the device is gone (sounddevice's stop() and close() ignore that error).
+SILENT_STREAM_SECONDS = 1.0
+# Before the first block a device may still be waking up (Bluetooth profile switch).
+FIRST_AUDIO_SECONDS = 3.0
 WINDOWS_DEFAULT = "Windows-Standard"
 HELPER = Path(__file__).resolve().parent.parent / "capture" / "bin" / "VoxaCapture.exe"
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -275,11 +281,13 @@ class SoundDeviceBackend:
 class Recorder:
     """One Diktat at a time, kept in memory only."""
 
-    def __init__(self, backend) -> None:
+    def __init__(self, backend, clock: Callable[[], float] = time.monotonic) -> None:
         self._backend = backend
+        self._clock = clock
         self._chunks: list[bytes] = []
         self._stream = None
         self._rate = SAMPLE_RATE
+        self._last_audio = 0.0
         self.level = 0.0
 
     @property
@@ -291,11 +299,26 @@ class Recorder:
             raise AudioError("Kein Mikrofon gefunden.")
         self._chunks = []
         self.level = 0.0
+        self._last_audio = self._clock()
         self._stream, self._rate = self._backend.open(index, self._on_audio)
 
     def _on_audio(self, pcm: bytes) -> None:
         self._chunks.append(pcm)
         self.level = pcm_level(pcm)
+        self._last_audio = self._clock()
+
+    def lost(self) -> bool:
+        """True when the running stream stopped delivering audio (device unplugged)."""
+        stream = self._stream
+        if stream is None:
+            return False
+        try:
+            if not getattr(stream, "active", True):
+                return True
+        except Exception:  # PortAudioError while asking the stream
+            return True
+        limit = SILENT_STREAM_SECONDS if self._chunks else FIRST_AUDIO_SECONDS
+        return self._clock() - self._last_audio > limit
 
     @property
     def seconds(self) -> float:
