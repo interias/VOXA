@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from voxa_client.inject import CTRL_V, WINDOW_CHANGED, Inserter, InsertError
+from voxa_client.inject import ADMIN_WINDOW, CTRL_V, WINDOW_CHANGED, Inserter, InsertError
 
 
 class FakeKeyboard:
@@ -33,6 +33,9 @@ class FakeClipboard:
 
     def get_text(self):
         return self.text
+
+    def has_data(self):
+        return self.text is not None
 
     def set_text(self, text):
         self.text = text
@@ -141,3 +144,69 @@ def test_text_is_pasted_only_into_the_start_window(same):
     assert keyboard.sent == []
     assert clipboard.log == [("set", "Hallo")]  # stays there, previous text not restored
     assert polls == [0]  # checked after the modifiers were released
+
+
+@pytest.mark.parametrize("elevated", [True, False])
+def test_admin_window_gets_no_ctrl_v_and_the_text_stays_on_the_clipboard(elevated):
+    keyboard = FakeKeyboard()
+    clipboard = FakeClipboard()
+    inserter, _ = make(keyboard, clipboard, elevated=lambda: elevated)
+    if not elevated:
+        inserter.insert("Hallo")
+        assert keyboard.sent == [CTRL_V]
+        return
+    with pytest.raises(InsertError) as error:
+        inserter.insert("Hallo")
+    assert str(error.value) == ADMIN_WINDOW
+    assert keyboard.sent == []
+    assert clipboard.log == [("set", "Hallo")]  # not restored: the user pastes it
+
+
+class OtherClipboard(FakeClipboard):
+    """Holds an image or files: no text, but not empty."""
+
+    def __init__(self, other):
+        super().__init__(text=None)
+        self.other = other
+
+    def has_data(self):
+        return self.other or self.text is not None
+
+
+@pytest.mark.parametrize("clipboard, replaced", [
+    (OtherClipboard(other=True), True),
+    (OtherClipboard(other=False), False),  # empty: nothing lost
+    (FakeClipboard(text="vorher"), False),  # text: restored afterwards
+])
+def test_insert_reports_when_it_overwrote_something_other_than_text(clipboard, replaced):
+    inserter, _ = make(FakeKeyboard(), clipboard)
+    assert inserter.insert("Diktat") is replaced
+
+
+def test_copy_only_sets_the_clipboard():
+    keyboard = FakeKeyboard(held_polls=10_000)
+    clipboard = FakeClipboard()
+    inserter, _ = make(keyboard, clipboard, modifier_timeout=1.0)
+    inserter.copy("Hallo")
+    assert clipboard.log == [("set", "Hallo")]
+    assert keyboard.sent == [] and keyboard.held_polls == 10_000  # no waiting, no Ctrl+V
+
+
+@pytest.mark.parametrize("blocked", [True, False])
+def test_pasted_is_reported_right_after_ctrl_v_before_the_restore(blocked):
+    log: list = []
+    keyboard = FakeKeyboard(log=log)
+    if blocked:
+        def refuse(events):
+            raise OSError(5, "SendInput blockiert")
+        keyboard.send = refuse
+    clipboard = FakeClipboard()
+    clipboard.log = log
+    inserter, _ = make(keyboard, clipboard)
+    if blocked:
+        with pytest.raises(InsertError):
+            inserter.insert("Diktat", pasted=lambda: log.append("pasted"))
+        assert "pasted" not in log
+        return
+    inserter.insert("Diktat", pasted=lambda: log.append("pasted"))
+    assert log == [("set", "Diktat"), ("send", tuple(CTRL_V)), "pasted", ("set", "vorher")]

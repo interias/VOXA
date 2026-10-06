@@ -17,8 +17,8 @@ from voxa_client.audio import (
     Recorder,
     SdInput,
     helper_inputs,
-    list_input_devices,
     pcm_level,
+    pcm_rms,
     resolve_input_device,
 )
 from voxa_client.settings import DeviceChoice
@@ -154,16 +154,6 @@ def test_endpoint_directory_caches_names():
     assert len(calls) == 1
 
 
-def test_device_list_prefers_helper_ids_and_falls_back_to_sounddevice_names():
-    with_helper = EndpointDirectory(lambda: [InputDevice("{id}", "Webcam", True)])
-    assert list_input_devices(with_helper, None) == [InputDevice("{id}", "Webcam", True)]
-
-    class Backend:
-        def device_list(self):
-            return [InputDevice(None, "Webcam", True)]
-
-    without_helper = EndpointDirectory(lambda: None)
-    assert list_input_devices(without_helper, Backend()) == [InputDevice(None, "Webcam", True)]
 
 
 @pytest.mark.parametrize("stream_stops", [True, False])
@@ -195,3 +185,30 @@ def test_recorder_gives_the_first_block_more_time():
     assert not recorder.lost()
     now[0] = 3.1
     assert recorder.lost()
+
+
+def test_pcm_rms():
+    assert pcm_rms(b"") == 0.0
+    assert pcm_rms(b"\x00\x10" * 100) == 4096.0
+
+
+@pytest.mark.parametrize(
+    "blocks, heard",
+    [
+        ([b"\x00\x10" * 8000], True),  # 0.5 s of speech
+        ([b"\x00\x10" * 7999], False),  # just under 0.5 s
+        ([b"\x00\x00" * 32000], False),  # 2 s of silence
+        ([b"\x50\x00" * 32000], False),  # 2 s of quiet noise (RMS 80)
+        ([b"\x00\x00" * 16000, b"\x00\x01" * 1600], True),  # quiet, then one block above the level
+    ],
+)
+def test_recorder_hears_only_long_and_loud_enough_audio(blocks, heard):
+    backend = FakeBackend()
+    recorder = Recorder(backend)
+    recorder.start(14)
+    for block in blocks:
+        backend.callback(block)
+    assert recorder.heard is heard
+    recorder.stop()
+    recorder.start(14)
+    assert recorder.heard is False  # a new recording starts from nothing

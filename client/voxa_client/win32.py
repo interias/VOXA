@@ -21,6 +21,8 @@ KEYEVENTF_KEYUP = 0x0002
 CF_UNICODETEXT = 13
 GMEM_MOVEABLE = 0x0002
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+TOKEN_QUERY = 0x0008
+TOKEN_INTEGRITY_LEVEL = 25  # TOKEN_INFORMATION_CLASS.TokenIntegrityLevel
 MODIFIER_POLL_VKS = (0x10, 0x11, 0x12, 0x5B, 0x5C)  # Shift, Ctrl, Alt, LWin, RWin
 MODIFIER_STATE_VKS = {"ctrl": (0x11,), "shift": (0x10,), "alt": (0x12,), "win": (0x5B, 0x5C)}
 # A Diktat must not stay in the Win+V history or reach the cloud clipboard.
@@ -74,6 +76,7 @@ def _user32():
     user32.IsClipboardFormatAvailable.argtypes = (wintypes.UINT,)
     user32.IsClipboardFormatAvailable.restype = wintypes.BOOL
     user32.GetClipboardSequenceNumber.restype = wintypes.DWORD
+    user32.CountClipboardFormats.restype = ctypes.c_int
     user32.RegisterClipboardFormatW.argtypes = (wintypes.LPCWSTR,)
     user32.RegisterClipboardFormatW.restype = wintypes.UINT
     user32.GetForegroundWindow.restype = wintypes.HWND
@@ -99,7 +102,26 @@ def _kernel32():
     kernel32.QueryFullProcessImageNameW.argtypes = (
         wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)
     )
+    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
     return kernel32
+
+
+def _advapi32():
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    advapi32.OpenProcessToken.argtypes = (
+        wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)
+    )
+    advapi32.OpenProcessToken.restype = wintypes.BOOL
+    advapi32.GetTokenInformation.argtypes = (
+        wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD,
+        ctypes.POINTER(wintypes.DWORD),
+    )
+    advapi32.GetTokenInformation.restype = wintypes.BOOL
+    advapi32.GetSidSubAuthorityCount.argtypes = (ctypes.c_void_p,)
+    advapi32.GetSidSubAuthorityCount.restype = ctypes.POINTER(ctypes.c_ubyte)
+    advapi32.GetSidSubAuthority.argtypes = (ctypes.c_void_p, wintypes.DWORD)
+    advapi32.GetSidSubAuthority.restype = ctypes.POINTER(wintypes.DWORD)
+    return advapi32
 
 
 class Win32Keyboard:
@@ -150,6 +172,10 @@ class Win32Clipboard:
 
     def sequence(self) -> int:
         return self._user32.GetClipboardSequenceNumber()
+
+    def has_data(self) -> bool:
+        """True when the clipboard holds anything (text or other formats)."""
+        return self._user32.CountClipboardFormats() > 0
 
     def get_text(self) -> str | None:
         self._open()
@@ -205,12 +231,34 @@ class Win32Clipboard:
         return self.sequence()
 
 
+def integrity_level(process, advapi32, kernel32) -> int | None:
+    """Mandatory integrity RID of a process (0x2000 medium, 0x3000 high), None if unreadable."""
+    token = wintypes.HANDLE()
+    if not advapi32.OpenProcessToken(process, TOKEN_QUERY, ctypes.byref(token)):
+        return None
+    try:
+        buffer = ctypes.create_string_buffer(64)  # TOKEN_MANDATORY_LABEL plus the SID
+        size = wintypes.DWORD()
+        if not advapi32.GetTokenInformation(
+            token, TOKEN_INTEGRITY_LEVEL, buffer, ctypes.sizeof(buffer), ctypes.byref(size)
+        ):
+            return None
+        sid = ctypes.c_void_p.from_buffer(buffer).value  # Label.Sid
+        count = advapi32.GetSidSubAuthorityCount(sid)[0]
+        if not count:
+            return None
+        return advapi32.GetSidSubAuthority(sid, count - 1)[0]
+    finally:
+        kernel32.CloseHandle(token)
+
+
 class ForegroundWindow:
-    """Process name and title of the foreground window."""
+    """Process name, title and integrity level of the foreground window."""
 
     def __init__(self) -> None:
         self._user32 = _user32()
         self._kernel32 = _kernel32()
+        self._advapi32 = _advapi32()
 
     def info(self) -> tuple[str, str]:
         hwnd = self._user32.GetForegroundWindow()
@@ -226,6 +274,27 @@ class ForegroundWindow:
     def handle(self) -> int:
         """HWND of the foreground window (0 if none), to recognise the Diktat's target."""
         return self._user32.GetForegroundWindow() or 0
+
+    def elevated(self) -> bool:
+        """True when the foreground window runs at a higher integrity level than VOXA.
+
+        Such a window drops simulated input (UIPI). When a level cannot be read,
+        the answer is False: better a normal insert attempt than a false alarm.
+        """
+        hwnd = self._user32.GetForegroundWindow()
+        if not hwnd:
+            return False
+        pid = wintypes.DWORD()
+        self._user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        handle = self._kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid.value)
+        if not handle:
+            return False
+        try:
+            target = integrity_level(handle, self._advapi32, self._kernel32)
+        finally:
+            self._kernel32.CloseHandle(handle)
+        own = integrity_level(self._kernel32.GetCurrentProcess(), self._advapi32, self._kernel32)
+        return target is not None and own is not None and target > own
 
     def _process_name(self, pid: int) -> str:
         handle = self._kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)

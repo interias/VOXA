@@ -11,6 +11,8 @@ layer (`hook.py`) feeds it every key event and swallows the event when
   (`on_latched`) until the next press of the combination, which ends it
   (`on_stop`) instead of being passed through.
 - In an excluded foreground window the machine does not intercept at all.
+- Esc while a Diktat runs (held, latched, or still being transcribed) discards
+  it (`on_cancel`) and is swallowed; otherwise Esc reaches the application.
 """
 
 from __future__ import annotations
@@ -22,6 +24,7 @@ from enum import Enum
 
 HOLD_SECONDS = 0.3
 LATCH_SECONDS = 60.0
+VK_ESCAPE = 0x1B
 
 MODIFIER_ORDER = ("ctrl", "shift", "alt", "win")
 MODIFIER_LABELS = {"ctrl": "Ctrl", "shift": "Shift", "alt": "Alt", "win": "Win"}
@@ -192,6 +195,8 @@ class HotkeyMachine:
         on_stop: Callable[[], None],
         pass_through: Callable[[list[str]], None],
         on_latched: Callable[[], None] = lambda: None,
+        on_cancel: Callable[[], None] = lambda: None,
+        busy: Callable[[], bool] = lambda: False,
         is_excluded: Callable[[], bool] = lambda: False,
         modifiers_held: Callable[[], frozenset[str]] | None = None,
         hold_seconds: float = HOLD_SECONDS,
@@ -204,6 +209,8 @@ class HotkeyMachine:
         self._on_stop = on_stop
         self._pass_through = pass_through
         self._on_latched = on_latched
+        self._on_cancel = on_cancel
+        self._busy = busy
         self._is_excluded = is_excluded
         self._modifiers_held = modifiers_held
         self._hold_seconds = hold_seconds
@@ -213,6 +220,7 @@ class HotkeyMachine:
         self._held_vks: set[int] = set()
         self._main_down = False
         self._own_main = False
+        self._escape: str | None = None  # current Esc press: "own" (swallowed) or "passed"
         self._pressed_at = 0.0
         self._token = 0
         self._timer: Cancelable | None = None
@@ -248,6 +256,7 @@ class HotkeyMachine:
             self._held_vks.clear()
             self._main_down = False
             self._own_main = False
+            self._escape = None  # its key-up was lost as well
 
     def abandon(self) -> None:
         """The Diktat ended on its own (microphone lost): forget it without `on_stop`.
@@ -265,6 +274,8 @@ class HotkeyMachine:
             if modifier is not None:
                 self._modifier_event(vk, modifier, down)
                 return False
+            if vk == VK_ESCAPE:
+                return self._escape_event(down)
             if vk != self._hotkey.vk:
                 return False
             if down:
@@ -314,6 +325,22 @@ class HotkeyMachine:
         elif self._state == State.DRAIN:
             self._state = State.IDLE
         return owned
+
+    def _escape_event(self, down: bool) -> bool:
+        """A press keeps its first decision: autorepeat and key-up follow the key-down."""
+        if not down:
+            press, self._escape = self._escape, None
+            return press == "own"
+        if self._escape is not None:  # autorepeat
+            return self._escape == "own"
+        if self._state not in (State.HOLDING, State.LATCHED) and not self._busy():
+            self._escape = "passed"
+            return False
+        self._escape = "own"
+        if self._state in (State.HOLDING, State.LATCHED):
+            self._state = State.DRAIN if self._main_down else State.IDLE
+        self._on_cancel()
+        return True
 
     def _hold_elapsed(self, token: int) -> None:
         with self._lock:

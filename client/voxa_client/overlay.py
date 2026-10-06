@@ -1,15 +1,19 @@
 """Diktat-Overlay (DESIGN.md, Client-Oberflächen): a floating pill, bottom centre.
 
-States: hört zu, transkribiert, eingefügt, Fehler. The window never takes the
-focus (WS_EX_NOACTIVATE, tool window, click-through), so the insert lands in
-the target application. Hidden means fully transparent and off screen; Tk
-never maps or unmaps it again after creation, which could activate it.
+States: hört zu, transkribiert, eingefügt, Hinweis, Fehler. The window never
+takes the focus (WS_EX_NOACTIVATE, tool window), so the insert lands in the
+target application. It lets clicks through, except while an error is shown:
+an error stays until it is clicked or the next Diktat starts. While the
+engine transcribes, the waiting time counts up. Hidden means fully
+transparent and off screen; Tk never maps or unmaps it again after creation,
+which could activate it.
 Public methods are thread-safe (they go through the Tk dispatcher).
 """
 
 from __future__ import annotations
 
 import ctypes
+import time
 from collections import deque
 from collections.abc import Callable
 from ctypes import wintypes
@@ -19,9 +23,13 @@ from .hotkey import display_hotkey
 from .theme import font_families, palette
 from .win32 import apps_use_light_theme
 
-LISTENING, TRANSCRIBING, INSERTED, ERROR = "listening", "transcribing", "inserted", "error"
+LISTENING, TRANSCRIBING, INSERTED, NOTICE, ERROR = (
+    "listening", "transcribing", "inserted", "notice", "error"
+)
 INSERTED_HIDE_MS = 1500
-ERROR_HIDE_MS = 4000
+REPLACED_HIDE_MS = 4000  # "eingefügt" with the note that the clipboard was overwritten
+NOTICE_HIDE_MS = 2500
+SLOW_SECONDS = 5.0  # from then on the overlay says the engine is slow
 LEVEL_MS = 50
 BARS = 7
 
@@ -56,8 +64,13 @@ def listening_content(hotkey: str, latched: bool, hint: str | None) -> OverlayCo
     return OverlayContent(LISTENING, "Hört zu", hint or f"{display_hotkey(hotkey)} {action} zum Einfügen")
 
 
-def transcribing_content(seconds: float) -> OverlayContent:
-    return OverlayContent(TRANSCRIBING, "Transkribiert", format_duration(seconds))
+def transcribing_content(seconds: float, waited: float = 0.0) -> OverlayContent:
+    """`seconds` recorded, `waited` for the engine so far."""
+    if waited >= SLOW_SECONDS:
+        subtitle = f"Wartezeit {format_duration(waited)} · Engine langsam – Modell wird ggf. geladen"
+    else:
+        subtitle = f"Aufnahme {format_duration(seconds)} · Wartezeit {format_duration(waited)}"
+    return OverlayContent(TRANSCRIBING, "Transkribiert", subtitle)
 
 
 def microphone_lost_content() -> OverlayContent:
@@ -65,14 +78,37 @@ def microphone_lost_content() -> OverlayContent:
     return OverlayContent(TRANSCRIBING, "Mikrofon getrennt", "Das bisher Gesprochene wird eingefügt")
 
 
-def inserted_content(app: str, words: int) -> OverlayContent:
-    count = f"{words} Wort" if words == 1 else f"{words} Wörter"
+def _word_count(words: int) -> str:
+    return f"{words} Wort" if words == 1 else f"{words} Wörter"
+
+
+def inserted_content(app: str, words: int, replaced: bool = False) -> OverlayContent:
+    """`replaced`: the clipboard held no text before (image, files) and was overwritten."""
+    count = _word_count(words)
     subtitle = f"{app} · {count}" if app else count
+    if replaced:
+        return OverlayContent(INSERTED, "Eingefügt", f"{subtitle} · Zwischenablage überschrieben",
+                              REPLACED_HIDE_MS)
     return OverlayContent(INSERTED, "Eingefügt", subtitle, INSERTED_HIDE_MS)
 
 
+def copied_content(words: int) -> OverlayContent:
+    """Result of „Letztes Diktat erneut senden“: only on the clipboard."""
+    return OverlayContent(INSERTED, "In der Zwischenablage", _word_count(words), INSERTED_HIDE_MS)
+
+
+def cancelled_content() -> OverlayContent:
+    return OverlayContent(NOTICE, "Diktat verworfen", "Mit Esc abgebrochen", NOTICE_HIDE_MS)
+
+
+def nothing_heard_content() -> OverlayContent:
+    return OverlayContent(NOTICE, "Nichts gehört", "Zu kurz oder zu leise – nichts gesendet",
+                          NOTICE_HIDE_MS)
+
+
 def error_content(message: str) -> OverlayContent:
-    return OverlayContent(ERROR, "Nicht eingefügt", message, ERROR_HIDE_MS)
+    """Stays until it is clicked or the next Diktat starts."""
+    return OverlayContent(ERROR, "Nicht eingefügt", message)
 
 
 def _round_rect(canvas, x1, y1, x2, y2, radius, **options):
@@ -108,6 +144,8 @@ class Overlay:
         self._colours = palette(True)
         self._hide_job = None
         self._level_job = None
+        self._waiting: tuple[float, float] | None = None  # (recorded seconds, start of waiting)
+        self._clickable = False
         self._size = (self._px(MIN_WIDTH), self._px(HEIGHT))
 
         self._user32 = ctypes.WinDLL("user32")
@@ -131,11 +169,12 @@ class Overlay:
             wintypes.UINT,
         )
         self._hwnd = int(self._window.wm_frame(), 16)
-        style = self._user32.GetWindowLongW(self._hwnd, GWL_EXSTYLE)
-        self._user32.SetWindowLongW(
-            self._hwnd, GWL_EXSTYLE,
-            style | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT | WS_EX_TOPMOST,
+        self._style = (
+            self._user32.GetWindowLongW(self._hwnd, GWL_EXSTYLE)
+            | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST
         )
+        self._user32.SetWindowLongW(self._hwnd, GWL_EXSTYLE, self._style | WS_EX_TRANSPARENT)
+        self._canvas.bind("<Button-1>", self._clicked)
         # Creating the window activated it once; hand the focus back.
         if previous and self._user32.GetForegroundWindow() == self._hwnd:
             self._user32.SetForegroundWindow(previous)
@@ -146,13 +185,22 @@ class Overlay:
         self._dispatcher.call(lambda: self.show(listening_content(hotkey, latched, hint)))
 
     def transcribing(self, seconds: float) -> None:
-        self._dispatcher.call(lambda: self.show(transcribing_content(seconds)))
+        self._dispatcher.call(lambda: self._show_waiting(seconds))
 
     def microphone_lost(self) -> None:
         self._dispatcher.call(lambda: self.show(microphone_lost_content()))
 
-    def inserted(self, app: str, words: int) -> None:
-        self._dispatcher.call(lambda: self.show(inserted_content(app, words)))
+    def inserted(self, app: str, words: int, replaced: bool = False) -> None:
+        self._dispatcher.call(lambda: self.show(inserted_content(app, words, replaced)))
+
+    def copied(self, words: int) -> None:
+        self._dispatcher.call(lambda: self.show(copied_content(words)))
+
+    def cancelled(self) -> None:
+        self._dispatcher.call(lambda: self.show(cancelled_content()))
+
+    def nothing_heard(self) -> None:
+        self._dispatcher.call(lambda: self.show(nothing_heard_content()))
 
     def error(self, message: str) -> None:
         self._dispatcher.call(lambda: self.show(error_content(message)))
@@ -163,6 +211,14 @@ class Overlay:
         return round(value * self._scale)
 
     def show(self, content: OverlayContent) -> None:
+        self._waiting = None
+        self._render(content)
+
+    def _show_waiting(self, seconds: float) -> None:
+        self.show(transcribing_content(seconds))
+        self._waiting = (seconds, time.monotonic())
+
+    def _render(self, content: OverlayContent) -> None:
         self._cancel(self._hide_job)
         self._hide_job = None
         self._colours = palette(self._light_theme())
@@ -180,10 +236,11 @@ class Overlay:
         y = bottom - height - self._px(BOTTOM_MARGIN)
         self._window.geometry(f"{width}x{height}+{x}+{y}")
         self._window.attributes("-alpha", 1.0)
+        self._set_clickable(content.state == ERROR)
         self._user32.SetWindowPos(
             self._hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE
         )
-        if content.state == LISTENING and self._level_job is None:
+        if content.state in (LISTENING, TRANSCRIBING) and self._level_job is None:
             self._level_job = self._root.after(LEVEL_MS, self._tick)
         if content.hide_after_ms:
             self._hide_job = self._root.after(content.hide_after_ms, self.hide)
@@ -192,15 +249,38 @@ class Overlay:
         self._cancel(self._hide_job)
         self._hide_job = None
         self._content = None
+        self._waiting = None
+        self._set_clickable(False)
         self._window.attributes("-alpha", 0.0)
         self._window.geometry(f"+{-10000}+{-10000}")
+
+    def _set_clickable(self, clickable: bool) -> None:
+        """Only an error takes clicks (to dismiss it); WS_EX_NOACTIVATE keeps the focus away."""
+        if clickable == self._clickable:
+            return
+        self._clickable = clickable
+        style = self._style if clickable else self._style | WS_EX_TRANSPARENT
+        self._user32.SetWindowLongW(self._hwnd, GWL_EXSTYLE, style)
+
+    def _clicked(self, _event) -> None:
+        if self._content is not None and self._content.state == ERROR:
+            self.hide()
 
     def _cancel(self, job) -> None:
         if job is not None:
             self._root.after_cancel(job)
 
     def _tick(self) -> None:
-        if self._content is None or self._content.state != LISTENING:
+        """Overlay clock: level meter while listening, waiting time while transcribing."""
+        content = self._content
+        if content is not None and content.state == TRANSCRIBING and self._waiting is not None:
+            seconds, since = self._waiting
+            waited = transcribing_content(seconds, time.monotonic() - since)
+            if waited != content:
+                self._render(waited)
+            self._level_job = self._root.after(LEVEL_MS, self._tick)
+            return
+        if content is None or content.state != LISTENING:
             self._level_job = None
             self._levels.extend([0.0] * BARS)
             return
@@ -244,12 +324,12 @@ class Overlay:
                 cx + self._px(5), middle - self._px(4),
                 fill="#FFFFFF", width=self._px(2), capstyle="round", joinstyle="round",
             )
-        elif content.state == ERROR:
+        elif content.state in (ERROR, NOTICE):
             bar = self._px(3)
             canvas.create_rectangle(
                 sign_x + self._px(SIGN / 2) - bar / 2, middle - self._px(11),
                 sign_x + self._px(SIGN / 2) + bar / 2, middle + self._px(11),
-                fill=colours["rec"], outline="",
+                fill=colours["rec" if content.state == ERROR else "overlay_sub"], outline="",
             )
         text_x = sign_x + self._px(SIGN + GAP)
         max_text = width - text_x - self._px(PAD)

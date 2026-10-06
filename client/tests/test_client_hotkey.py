@@ -14,7 +14,7 @@ from voxa_client.hotkey import (
     pass_through_events,
 )
 
-LCTRL, RCTRL, LSHIFT, LALT, D, K = 0xA2, 0xA3, 0xA0, 0xA4, 0x44, 0x4B
+LCTRL, RCTRL, LSHIFT, LALT, D, K, ESC = 0xA2, 0xA3, 0xA0, 0xA4, 0x44, 0x4B, 0x1B
 
 
 class FakeTimer:
@@ -33,6 +33,7 @@ class Harness:
         self.timers: list[FakeTimer] = []
         self.calls: list = []
         self.excluded = excluded
+        self.busy = False  # the Diktat flow still transcribes
         self.physical: set[str] = set()  # physical modifier state (GetAsyncKeyState in the app)
         self.machine = HotkeyMachine(
             parse_hotkey(hotkey),
@@ -41,6 +42,8 @@ class Harness:
             on_start=lambda: self.calls.append("start"),
             on_stop=lambda: self.calls.append("stop"),
             on_latched=lambda: self.calls.append("latched"),
+            on_cancel=lambda: self.calls.append("cancel"),
+            busy=lambda: self.busy,
             pass_through=lambda missing: self.calls.append(("pass", tuple(missing))),
             is_excluded=lambda: self.excluded,
             modifiers_held=lambda: frozenset(self.physical),
@@ -378,3 +381,97 @@ def test_microphone_loss_while_latched_lets_the_next_tap_through(abandoned):
     h.key(D, False)
     expected = ("pass", ()) if abandoned else "stop"  # a tap no longer stops a Diktat that is gone
     assert h.calls == ["start", "latched", expected]
+
+
+# -- Esc discards a running Diktat ------------------------------------------------
+
+
+@pytest.mark.parametrize("escape", [True, False])
+def test_escape_while_held_discards_and_swallows_the_rest_of_the_press(escape):
+    h = Harness()
+    h.press_combo()
+    h.advance(0.31)
+    if escape:
+        assert h.key(ESC, True) is True  # the application does not see Esc
+        assert h.key(ESC, False) is True
+        assert h.machine.state == State.DRAIN
+    assert all(h.repeat(0.3))  # autorepeat of D stays swallowed
+    assert h.key(D, False) is True
+    h.key(LCTRL, False)
+    assert h.calls == (["start", "cancel"] if escape else ["start", "stop"])  # no stop after Esc
+    assert h.machine.state == State.IDLE
+
+
+def test_escape_while_latched_discards_and_the_next_press_starts_anew():
+    h = Harness()
+    h.press_combo()
+    h.advance(61.0)
+    h.key(D, False)
+    h.key(LCTRL, False)
+    assert h.machine.state == State.LATCHED
+    assert h.key(ESC, True) is True
+    assert h.key(ESC, False) is True
+    assert h.machine.state == State.IDLE
+    h.press_combo()
+    h.advance(0.31)
+    assert h.calls == ["start", "latched", "cancel", "start"]
+
+
+@pytest.mark.parametrize("busy", [True, False])
+def test_escape_while_transcribing_discards_only_when_a_diktat_is_under_way(busy):
+    h = Harness()
+    h.busy = busy
+    assert h.key(ESC, True) is busy
+    assert h.key(ESC, False) is busy
+    assert h.calls == (["cancel"] if busy else [])
+    assert h.machine.state == State.IDLE
+
+
+def test_escape_without_a_diktat_reaches_the_application():
+    h = Harness()
+    assert h.key(ESC, True) is False
+    assert h.key(ESC, False) is False
+    h.press_combo()  # still pending: no Diktat yet
+    assert h.key(ESC, True) is False
+    assert h.key(ESC, False) is False
+    h.advance(0.31)
+    assert h.calls == ["start"]
+
+
+def test_escape_autorepeat_cancels_once_and_its_release_is_swallowed():
+    h = Harness()
+    h.press_combo()
+    h.advance(0.31)
+    assert [h.key(ESC, True) for _ in range(4)] == [True] * 4
+    h.key(D, False)
+    h.key(LCTRL, False)
+    h.busy = False
+    assert h.key(ESC, False) is True  # the up of a swallowed press
+    assert h.calls == ["start", "cancel"]
+    assert h.key(ESC, True) is False  # the next Esc belongs to the application
+
+
+@pytest.mark.parametrize("locked", [True, False])
+def test_escape_held_into_a_lock_does_not_swallow_the_next_escape(locked):
+    """Esc pressed during a Diktat, Win+L: its key-up never reaches the hook."""
+    h = Harness()
+    h.press_combo()
+    h.advance(0.31)
+    assert h.key(ESC, True) is True
+    if locked:
+        h.machine.reset()
+    assert h.key(ESC, True) is (not locked)  # after the lock: a new press for the application
+    assert h.key(ESC, False) is (not locked)
+    assert h.calls == ["start", "cancel"]
+
+
+def test_escape_passed_through_stays_passed_through_when_a_diktat_becomes_busy():
+    h = Harness()
+    assert h.key(ESC, True) is False  # held for the application
+    h.busy = True  # meanwhile a Diktat is being transcribed
+    assert h.key(ESC, True) is False  # autorepeat goes on to the application
+    assert h.key(ESC, False) is False  # and so does the key-up
+    assert h.calls == []
+    assert h.key(ESC, True) is True  # the next press discards the Diktat
+    assert h.key(ESC, False) is True
+    assert h.calls == ["cancel"]

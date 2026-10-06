@@ -102,11 +102,13 @@ Fünf Klangsäulen links neben der Wortmarke: Höhen 10, 18, 26, 18 und 12 px, j
   | Zustand | Zeichen | Titel | Untertitel |
   |---|---|---|---|
   | hört zu | Wellenform in Spektrumfarben | „Hört zu“ | „Strg+D loslassen zum Einfügen“ (im Dauerdiktat „Strg+D antippen zum Einfügen“) |
-  | transkribiert | drei Punkte | „Transkribiert“ | Dauer |
-  | eingefügt | Haken auf `ok` | „Eingefügt“ | Ziel-App und Wortzahl |
-  | Fehler | | „Nicht eingefügt“ | kurze Ursache, `rec` als Akzent |
+  | transkribiert | drei Punkte | „Transkribiert“ | Dauer und hochzählende Wartezeit („Aufnahme 0:04 · Wartezeit 0:02“); ab 5 s „Wartezeit 0:05 · Engine langsam – Modell wird ggf. geladen“ |
+  | eingefügt | Haken auf `ok` | „Eingefügt“ | Ziel-App und Wortzahl; lag vorher kein Text in der Zwischenablage, dazu „Zwischenablage überschrieben“ |
+  | erneut gesendet | Haken auf `ok` | „In der Zwischenablage“ | Wortzahl |
+  | Hinweis | Strich in `overlay-sub` | „Diktat verworfen“ (Esc) oder „Nichts gehört“ | „Mit Esc abgebrochen“ bzw. „Zu kurz oder zu leise – nichts gesendet“ |
+  | Fehler | Strich in `rec` | „Nicht eingefügt“ | kurze Ursache, `rec` als Akzent, z. B. „Admin-Fenster – Text liegt in der Zwischenablage“ |
 
-  Das Overlay verschwindet 1,5 s nach „eingefügt“.
+  Das Overlay verschwindet 1,5 s nach „eingefügt“ (4 s mit „Zwischenablage überschrieben“) und 2,5 s nach einem Hinweis. Ein Fehler bleibt stehen, bis man ihn anklickt oder das nächste Diktat startet; nur dann nimmt das Overlay Klicks an, ohne den Fokus zu nehmen.
 - **Besprechungs-Overlay:** Karte in `overlay`, Radius 12 px.
   - Oben ein Punkt in `rec` mit Halo, „Besprechung läuft“, die Dauer in Mono und ein Beenden-Knopf (Symbol Stopp auf `rec`).
   - Darunter eine Pegelzeile je Spur, „Ich“ in `overlay-me` und „Gegenüber“ in `overlay-them`.
