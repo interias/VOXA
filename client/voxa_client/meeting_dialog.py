@@ -16,7 +16,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from .audio import WINDOWS_DEFAULT, InputDevice
-from .meeting import TEAMS_EXES, CounterpartSource, MeetingApp, MeetingRequest
+from .meeting import TEAMS_EXES, TITLE_MAX_LENGTH, CounterpartSource, MeetingApp, MeetingRequest
 from .settings import ClientSettings, DeviceChoice
 from .settings_dialog import MISSING_SUFFIX
 from .theme import font_families, palette
@@ -27,7 +27,6 @@ APP_PREFIX = "Besprechungs-App: "
 DEVICE_PREFIX = "Wiedergabegerät: "
 CONSENT_TEXT = "Alle Teilnehmenden sind mit der Aufnahme einverstanden."
 TITLE_HINT = "Leer bleibt der Standardtitel „Besprechung vom …“."
-TITLE_MAX_LENGTH = 200  # as the engine allows
 
 
 @dataclass(frozen=True)
