@@ -545,3 +545,146 @@ def test_beenden_from_fehler_with_abschnitte_transcribes_again(tmp_path):
 
     assert client.get(f"/api/besprechungen/{besprechung_id}").json()["status"] == "fertig"
     assert not pipeline.erneut_transkribierbar(besprechung_id)
+
+
+def test_beenden_without_any_abschnitt_is_refused(tmp_path):
+    # #18: a running Besprechung without Abschnitte must not become an empty "fertig".
+    client, app = make_client(tmp_path)
+    pipeline = app.state.besprechungen
+    leer_id = client.post("/api/besprechungen").json()["id"]
+
+    response = client.post(f"/api/besprechungen/{leer_id}/beenden")
+    pipeline.wait_idle()
+
+    assert response.status_code == 409
+    assert response.json()["detail"] == "Die Besprechung hat keine Abschnitte – verwerfen statt beenden."
+    assert client.get(f"/api/besprechungen/{leer_id}").json()["status"] == "laeuft"
+    assert client.post(f"/api/besprechungen/{leer_id}/abbrechen").json()["status"] == "abgebrochen"
+
+    # Counter-check: one Abschnitt is enough to end it.
+    besprechung_id = client.post("/api/besprechungen").json()["id"]
+    upload(client, besprechung_id, "eigene", 0, 0.0, EIGENE[0])
+    assert client.post(f"/api/besprechungen/{besprechung_id}/beenden").status_code == 202
+    pipeline.wait_idle()
+    assert client.get(f"/api/besprechungen/{besprechung_id}").json()["status"] == "fertig"
+
+
+def test_start_removes_audio_left_by_a_failed_deletion(tmp_path):
+    fake = FakeTranscriber(segments_for=SEGMENTS.__getitem__, reachable=False)
+    client, app = make_client(tmp_path, fake)
+    pipeline = app.state.besprechungen
+    audio_dir = tmp_path / "data" / "audio"
+
+    fehler_id = client.post("/api/besprechungen").json()["id"]
+    upload_fixture(client, fehler_id)
+    client.post(f"/api/besprechungen/{fehler_id}/beenden")
+    pipeline.wait_idle()
+    fake.reachable = True
+    fertig_id = client.post("/api/besprechungen").json()["id"]
+    upload_fixture(client, fertig_id)
+    client.post(f"/api/besprechungen/{fertig_id}/beenden")
+    laeuft_id = client.post("/api/besprechungen").json()["id"]
+    upload(client, laeuft_id, "eigene", 0, 0.0, EIGENE[0])
+    abgebrochen_id = client.post("/api/besprechungen").json()["id"]
+    client.post(f"/api/besprechungen/{abgebrochen_id}/abbrechen")
+    geloescht_id = client.post("/api/besprechungen").json()["id"]
+    client.delete(f"/api/besprechungen/{geloescht_id}")
+    pipeline.wait_idle()
+    states = {b["id"]: b["status"] for b in client.get("/api/besprechungen").json()["besprechungen"]}
+    assert states == {
+        fehler_id: "fehler", fertig_id: "fertig", laeuft_id: "laeuft", abgebrochen_id: "abgebrochen",
+    }
+    # Deleting failed for these (e.g. a file was still open): their audio is still there.
+    for besprechung_id in (fertig_id, abgebrochen_id, geloescht_id):
+        (audio_dir / besprechung_id).mkdir()
+        (audio_dir / besprechung_id / "eigene-00000.wav").write_bytes(EIGENE[0])
+    (audio_dir / "notizen").mkdir()  # not a Besprechung: the work directory is configurable
+    pipeline.close()
+    app.state.database.close()
+
+    _, restarted = make_client(tmp_path, fake)
+    restarted.state.besprechungen.wait_idle()
+
+    for besprechung_id in (fertig_id, abgebrochen_id, geloescht_id):
+        assert not (audio_dir / besprechung_id).exists()
+    assert len(list((audio_dir / fehler_id).iterdir())) == 4
+    assert (audio_dir / laeuft_id / "eigene-00000.wav").exists()
+    assert (audio_dir / "notizen").is_dir()
+
+
+class LangsamerAbbruch:
+    """Umwandlung whose ffmpeg takes its time to stop after the kill."""
+
+    def __init__(self):
+        self.status = "laeuft"
+        self.kill_begonnen = threading.Event()
+        self.kill_fertig = threading.Event()
+
+    @property
+    def aktiv(self):
+        return self.status in ("wartet", "laeuft")
+
+    def zustand(self):
+        return {"status": self.status, "sekunden_verarbeitet": 0.0, "sekunden_gesamt": None}
+
+    def abbrechen(self):
+        self.status = "abgebrochen"
+        self.kill_begonnen.set()
+        assert self.kill_fertig.wait(10), "test never let ffmpeg stop"
+
+
+def test_abbrechen_does_not_hold_the_lock_while_ffmpeg_stops(tmp_path):
+    client, app = make_client(tmp_path)
+    pipeline = app.state.besprechungen
+    besprechung_id = client.post("/api/besprechungen", json={"spuren": ["gemischt"]}).json()["id"]
+    umwandlung = LangsamerAbbruch()
+    pipeline.umwandlung_anmelden(besprechung_id, umwandlung)
+    ergebnisse = {}
+    abbrechen = threading.Thread(
+        target=lambda: ergebnisse.setdefault("abbrechen", pipeline.abbrechen(besprechung_id))
+    )
+    liste = threading.Thread(
+        target=lambda: ergebnisse.setdefault("liste", client.get("/api/besprechungen").json())
+    )
+    try:
+        abbrechen.start()
+        assert umwandlung.kill_begonnen.wait(10)
+        liste.start()
+        liste.join(2)
+        assert not liste.is_alive(), "GET /api/besprechungen waited for ffmpeg"
+        # The status was set before the kill.
+        assert ergebnisse["liste"]["besprechungen"][0]["status"] == "abgebrochen"
+    finally:
+        umwandlung.kill_fertig.set()
+        abbrechen.join(10)
+        liste.join(10)
+    assert ergebnisse["abbrechen"]["status"] == "abgebrochen"
+    assert ergebnisse["abbrechen"]["umwandlung"]["status"] == "abgebrochen"
+    assert not (tmp_path / "data" / "audio" / besprechung_id).exists()
+
+
+def test_abbrechen_succeeds_when_the_besprechung_is_deleted_while_ffmpeg_stops(tmp_path):
+    client, app = make_client(tmp_path)
+    pipeline = app.state.besprechungen
+    besprechung_id = client.post("/api/besprechungen", json={"spuren": ["gemischt"]}).json()["id"]
+    umwandlung = LangsamerAbbruch()
+    pipeline.umwandlung_anmelden(besprechung_id, umwandlung)
+    ergebnisse = {}
+
+    def abbrechen():
+        try:
+            ergebnisse["abbrechen"] = pipeline.abbrechen(besprechung_id)
+        except Exception as exc:  # e.g. a 404 BesprechungError
+            ergebnisse["fehler"] = exc
+
+    thread = threading.Thread(target=abbrechen)
+    try:
+        thread.start()
+        assert umwandlung.kill_begonnen.wait(10)
+        assert client.delete(f"/api/besprechungen/{besprechung_id}").status_code == 204
+    finally:
+        umwandlung.kill_fertig.set()
+        thread.join(10)
+    assert "fehler" not in ergebnisse, ergebnisse.get("fehler")
+    assert ergebnisse["abbrechen"]["status"] == "abgebrochen"
+    assert client.get(f"/api/besprechungen/{besprechung_id}").status_code == 404

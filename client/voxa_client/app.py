@@ -243,8 +243,15 @@ class ClientApp:
             self.machine.set_hotkey(parse_hotkey(settings.hotkey))
         if settings.engine_url != previous.engine_url:
             old, self.engine = self.engine, EngineClient(settings.engine_url)
-            self.root.after(150_000, old.close)  # a running Diktat may still use it
+            self.root.after(150_000, lambda: self._close_engine(old))  # a running Diktat may still use it
             self.engine_status.restart()
+
+    def _close_engine(self, engine: EngineClient) -> None:
+        """Close a replaced engine client, but not while the running Besprechung sends to it."""
+        if self.meeting is not None and self.meeting.uses(engine):
+            self.root.after(60_000, lambda: self._close_engine(engine))
+            return
+        engine.close()
 
     # -- engine status (status thread) -------------------------------------------
 
@@ -325,12 +332,19 @@ class ClientApp:
         self._meeting_dialog = None
 
     def _recover_meetings(self) -> None:
+        created: list[EngineClient] = []
+
         def engine_for(url: str) -> EngineClient:
             if not url or url == self.engine.base_url:
                 return self.engine
-            return EngineClient(url)
+            created.append(EngineClient(url))
+            return created[-1]
 
-        recover_meetings(root=meetings_root(), engine_for=engine_for, notify=self.tray.notify)
+        try:
+            recover_meetings(root=meetings_root(), engine_for=engine_for, notify=self.tray.notify)
+        finally:
+            for engine in created:
+                engine.close()
 
 
 def _enable_dpi_awareness() -> None:

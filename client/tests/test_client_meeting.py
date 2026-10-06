@@ -8,6 +8,7 @@ events of `VoxaCapture.exe record`.
 from __future__ import annotations
 
 import json
+import os
 import queue
 import subprocess
 import sys
@@ -337,7 +338,10 @@ def test_engine_away_buffers_and_delivers_later_in_order(engine, tmp_path):
     events = [process.section("eigene", 0, 0.0), process.section("gegenueber", 0, 0.0),
               process.section("eigene", 1, 0.1)]
     assert view.offline.wait(5)
-    time.sleep(0.1)
+    # `offline` may come before the reader handled all three Abschnitte: wait until it
+    # handled an event sent after them (no polling of the journal, which it rewrites).
+    process.emit({"event": "pegel", "eigene": {"rms": 0.0}, "gegenueber": {"rms": 0.0}})
+    wait_until(lambda: view.named("levels"))
     assert all(Path(event["file"]).exists() for event in events)  # kept locally
     assert controller.state == RECORDING  # the recording goes on
     journal = json.loads((process.out_dir / "besprechung.json").read_text(encoding="utf-8"))
@@ -366,6 +370,38 @@ def test_engine_away_at_stop_delivers_rest_before_beenden(engine, tmp_path):
     assert view.done.wait(5)
     methods = [method for method, _path in engine.transport.delivered]
     assert methods[-2:] == ["PUT", "POST"] and not process.out_dir.exists()
+
+
+def test_new_engine_url_meanwhile_keeps_the_meeting_on_its_engine(engine, tmp_path):
+    class Elsewhere(SpyEngine):
+        base_url = "http://elsewhere:8000"
+
+    starter, view, elsewhere = Starter(), View(), Elsewhere()
+    current = [engine]
+    controller = MeetingController(
+        engine=lambda: current[0], view=view, start_process=starter,
+        root=lambda: tmp_path / "besprechungen", backoff=lambda attempt: 0.02,
+        repair=lambda files: set(),
+    )
+    process = start_recording(controller, starter, view)
+    journal = json.loads((process.out_dir / "besprechung.json").read_text(encoding="utf-8"))
+    assert journal["engine_url"] == engine.base_url
+    first = process.section("eigene", 0, 0.0)
+    wait_until(lambda: not Path(first["file"]).exists())
+
+    current[0] = elsewhere  # the user saves a new engine URL in the settings
+    assert controller.uses(engine) and not controller.uses(elsewhere)
+    later = process.section("gegenueber", 0, 0.0)
+    wait_until(lambda: not Path(later["file"]).exists())
+    process.after_stop.insert(0, lambda: [process.section("eigene", 1, 0.1)])
+    controller.stop()
+    assert view.done.wait(5)
+
+    assert view.named("finished")[-1][0] is True
+    assert puts(engine.transport) == ["eigene/abschnitte/0", "gegenueber/abschnitte/0", "eigene/abschnitte/1"]
+    assert engine.transport.delivered[-1][1].endswith("/beenden")
+    assert elsewhere.uploads == [] and elsewhere.ended == []
+    assert not controller.uses(engine)
 
 
 def test_resent_section_counts_as_success(engine, tmp_path):
@@ -442,6 +478,8 @@ def test_track_error_is_shown_and_recording_goes_on(engine, tmp_path):
     wait_until(lambda: view.named("problem"))
     assert view.named("problem")[0][0] == "Gegenüber-Spur ist still: Aufnahme dieser Spur abgebrochen"
     assert controller.state == RECORDING
+    # The Eigene Spur records on; a Besprechung without any Abschnitt is refused by `beenden`.
+    process.after_stop.insert(0, lambda: [process.section("eigene", 0, 0.0)])
     controller.stop()
     assert view.done.wait(5)
     assert "Gegenüber-Spur ist still" in view.named("finished")[-1][1]
@@ -726,7 +764,8 @@ def crashed_meeting(root: Path) -> Path:
     journal.record(delivered, 0.5)
     journal.confirm(delivered)
     write_wav(directory / "gegenueber-00001.wav", 0.25)  # finished after the client died
-    write_wav(directory / "eigene-00001.wav.part", 0.25)  # helper killed too
+    part = write_wav(directory / "eigene-00001.wav.part", 0.25)  # helper killed too
+    os.utime(part, (time.time() - 60, time.time() - 60))  # the crash was a while ago
     return directory
 
 
@@ -740,6 +779,37 @@ def test_recovery_delivers_leftovers_when_meeting_still_runs(tmp_path):
     assert spy.ended == ["abc123"] and not directory.exists()
     assert notes[0] == "Nicht gelieferte Besprechung gefunden, warte auf die Engine."
     assert notes[-1].startswith("Abgebrochene Besprechung nachgeliefert")
+
+
+def test_recovery_waits_until_a_young_part_file_is_settled(tmp_path):
+    directory = crashed_meeting(tmp_path)
+    part = directory / "eigene-00001.wav.part"
+    now = [1_000_000.0]
+    os.utime(part, (now[0] - 3, now[0] - 3))  # the helper of the crashed client may still write it
+    spy, events = SpyEngine(), []
+
+    def sleep(seconds):
+        events.append(("sleep", round(seconds, 3)))
+        if len(events) == 1:
+            os.utime(part, (now[0] + seconds, now[0] + seconds))  # it wrote once more
+        now[0] += seconds
+
+    def repair(files):
+        events.append(("repair", [path.name for path in files]))
+        return set(files)
+
+    recover_meetings(root=tmp_path, engine_for=lambda url: spy, notify=lambda text: None,
+                     repair=repair, backoff=lambda attempt: 0.0, sleep=sleep, clock=lambda: now[0])
+    assert events == [("sleep", 7.0), ("sleep", 10.0), ("repair", ["eigene-00001.wav.part"])]
+    assert ("eigene", 1, 0.5) in spy.uploads and spy.ended == ["abc123"]
+
+
+def test_recovery_does_not_wait_for_an_old_part_file(tmp_path):
+    crashed_meeting(tmp_path)  # its .part is a minute old
+    spy, sleeps = SpyEngine(), []
+    recover_meetings(root=tmp_path, engine_for=lambda url: spy, notify=lambda text: None,
+                     repair=lambda files: set(files), backoff=lambda attempt: 0.0, sleep=sleeps.append)
+    assert sleeps == [] and spy.ended == ["abc123"]
 
 
 @pytest.mark.parametrize("status", ["fertig", None])
@@ -987,3 +1057,25 @@ def test_app_menu_has_meeting_entry_before_quit(tmp_path):
     app = ClientApp(tmp_path / "client.json")
     labels = [entry.text() for entry in app.menu_entries()]
     assert labels[-2:] == ["Besprechung starten…", "Beenden"]
+
+
+def test_recovery_waits_at_most_a_minute_for_a_part_file_then_skips(tmp_path, caplog):
+    directory = crashed_meeting(tmp_path)
+    part = directory / "eigene-00001.wav.part"
+    now = [1_000_000.0]
+    os.utime(part, (now[0] + 3600, now[0] + 3600))  # dated in the future: counts as young
+    spy, sleeps = SpyEngine(), []
+
+    def sleep(seconds):
+        sleeps.append(seconds)
+        assert len(sleeps) < 100 and sum(sleeps) < 600, "recovery waits forever"
+        now[0] += seconds
+
+    with caplog.at_level("WARNING", logger="voxa_client.meeting"):
+        recover_meetings(root=tmp_path, engine_for=lambda url: spy, notify=lambda text: None,
+                         repair=lambda files: set(files), backoff=lambda attempt: 0.0,
+                         sleep=sleep, clock=lambda: now[0])
+    assert sum(sleeps) == 60.0
+    assert spy.uploads == [] and spy.ended == []  # skipped for this start
+    assert part.exists() and (directory / "besprechung.json").exists()  # the next start tries again
+    assert "nächster Start versucht es erneut" in caplog.text

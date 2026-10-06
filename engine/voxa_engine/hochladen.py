@@ -163,8 +163,8 @@ class Hochladen:
     def schliessen(self, timeout: float = 10.0) -> None:
         """Engine shutdown: stop every ffmpeg; its Umwandlung ends as `fehler` like after a restart."""
         for besprechung_id, thread in list(self._threads.items()):
-            if thread.is_alive():
-                umwandlung = self._umwandlungen[besprechung_id]
+            umwandlung = self._umwandlungen.get(besprechung_id)
+            if thread.is_alive() and umwandlung is not None:
                 umwandlung.engine_beendet = True
                 umwandlung._prozess_beenden()
                 thread.join(timeout)
@@ -267,6 +267,9 @@ class Hochladen:
                 (directory / FFMPEG_LOG).unlink(missing_ok=True)
                 shutil.rmtree(directory / UMWANDLUNG_DIR, ignore_errors=True)
             self._pipeline.umwandlung_melden(besprechung_id)
+            # Done: nothing left to stop; the pipeline keeps the Umwandlung for its snapshot.
+            self._threads.pop(besprechung_id, None)
+            self._umwandlungen.pop(besprechung_id, None)
 
     def _segmentieren(self, besprechung_id: str, umwandlung: Umwandlung) -> list[Path]:
         directory = umwandlung.original.parent

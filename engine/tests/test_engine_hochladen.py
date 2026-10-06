@@ -191,7 +191,8 @@ def test_abbrechen_during_umwandlung_stops_ffmpeg_and_deletes_everything(tmp_pat
     assert response.json()["umwandlung"]["status"] == "abgebrochen"
     assert ffmpeg.prozess.poll() is not None  # killed, not left running
     app.state.hochladen.warten(besprechung_id, 10)
-    assert not app.state.hochladen._threads[besprechung_id].is_alive()
+    assert besprechung_id not in app.state.hochladen._threads  # ended and forgotten
+    assert besprechung_id not in app.state.hochladen._umwandlungen
     assert not (app.state.config.audio_dir / besprechung_id).exists()
     assert client.get(f"/api/besprechungen/{besprechung_id}").json()["abschnitte_eingegangen"] == 0
 
@@ -344,7 +345,8 @@ def test_loeschen_during_umwandlung_stops_ffmpeg_and_deletes_everything(tmp_path
 
     assert ffmpeg.prozess.poll() is not None  # killed, not left running
     app.state.hochladen.warten(besprechung_id, 10)
-    assert not app.state.hochladen._threads[besprechung_id].is_alive()
+    assert besprechung_id not in app.state.hochladen._threads  # ended and forgotten
+    assert besprechung_id not in app.state.hochladen._umwandlungen
     assert not (app.state.config.audio_dir / besprechung_id).exists()
     assert client.get(f"/api/besprechungen/{besprechung_id}").status_code == 404
     count = app.state.database.execute("SELECT COUNT(*) FROM besprechungen").fetchone()[0]
@@ -362,3 +364,14 @@ def test_failed_upload_page_has_no_erneut_transkribieren(tmp_path, aufnahmen):
     assert "Erneut transkribieren" not in page and "data-erneut" not in page
     assert "Das Audio bleibt erhalten" not in page
     assert client.post(f"/api/besprechungen/{besprechung_id}/beenden").status_code == 409
+
+
+def test_finished_umwandlung_is_forgotten(tmp_path, aufnahmen):
+    client, app = make_client(tmp_path)
+    besprechung_id = anlegen(client)
+    assert hochladen(client, besprechung_id, aufnahmen[".wav"], "a.wav").status_code == 202
+    fertig_warten(app, besprechung_id)
+
+    assert client.get(f"/api/besprechungen/{besprechung_id}").json()["status"] == "fertig"
+    assert besprechung_id not in app.state.hochladen._threads
+    assert besprechung_id not in app.state.hochladen._umwandlungen
