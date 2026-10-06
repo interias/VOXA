@@ -1,0 +1,8 @@
+{
+  "fachbereich": "wissen",
+  "reifegrad": "entwicklung",
+  "beschreibung": "Lokale, datenschutzfreundliche Windows-Diktier-App (faster-whisper) mit FastAPI-Dashboard; optional als Server für Medien-Transkription.",
+  "dienste": [
+    "ki"
+  ]
+}
