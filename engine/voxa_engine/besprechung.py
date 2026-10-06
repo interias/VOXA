@@ -39,6 +39,7 @@ TERMINAL_STATUS = ("fertig", "fehler", "abgebrochen")
 TITEL_MAX = 200
 
 _SUFFIX = re.compile(r"\.[A-Za-z0-9]{1,5}")
+_BESPRECHUNG_ID = re.compile(r"[0-9a-f]{32}")  # uuid4().hex, see `anlegen`
 
 
 class BesprechungError(Exception):
@@ -86,8 +87,13 @@ class BesprechungPipeline:
     # -- lifecycle -----------------------------------------------------------
 
     def start(self) -> None:
-        """Start the worker and resume work left over from a previous run."""
+        """Start the worker and resume work left over from a previous run.
+
+        Audio left behind by a deletion that failed (e.g. a file still open) is
+        removed now: of `fertig`, `abgebrochen` and deleted Besprechungen.
+        """
         with self._lock:
+            self._verwaistes_audio_loeschen()
             pending = self._db.execute(
                 """SELECT a.id FROM abschnitte a
                    JOIN spuren s ON s.id = a.spur_id
@@ -256,6 +262,11 @@ class BesprechungPipeline:
             umwandlung = self._umwandlungen.get(besprechung_id)
             if umwandlung is not None and umwandlung.aktiv:
                 raise BesprechungError(409, "Die hochgeladene Datei wird noch umgewandelt.")
+            if not self._abschnitte_vorhanden(besprechung_id):
+                # would give an empty "fertig"
+                raise BesprechungError(
+                    409, "Die Besprechung hat keine Abschnitte – verwerfen statt beenden."
+                )
             with self._db:
                 retry = self._db.execute(
                     """SELECT a.id FROM abschnitte a JOIN spuren s ON s.id = a.spur_id
@@ -283,36 +294,46 @@ class BesprechungPipeline:
         """Discard the Besprechung: no Transkript, all audio deleted.
 
         Never waits for the worker; a transcription in flight is dropped when it returns.
+        The status is set under the lock; stopping ffmpeg (up to seconds) comes after it.
         """
         with self._lock:
             status = self._require(besprechung_id)["status"]
             if status == "fertig":
                 raise BesprechungError(409, "Das Transkript liegt bereits vor.")
-            if status != "abgebrochen":
-                umwandlung = self._umwandlungen.get(besprechung_id)
-                if umwandlung is not None:
-                    umwandlung.abbrechen()  # stops ffmpeg before its files are deleted
-                with self._db:
+            if status == "abgebrochen":
+                return self._snapshot(besprechung_id)
+            umwandlung = self._umwandlungen.get(besprechung_id)
+            with self._db:
+                self._db.execute(
+                    """UPDATE besprechungen SET status = 'abgebrochen', fehlergrund = NULL,
+                       beendet_am = COALESCE(beendet_am, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+                       WHERE id = ?""",
+                    (besprechung_id,),
+                )
+                for table in ("abschnitt_segmente", "abschnitt_huellkurven"):
                     self._db.execute(
-                        """UPDATE besprechungen SET status = 'abgebrochen', fehlergrund = NULL,
-                           beendet_am = COALESCE(beendet_am, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
-                           WHERE id = ?""",
+                        f"""DELETE FROM {table} WHERE abschnitt_id IN (
+                               SELECT a.id FROM abschnitte a JOIN spuren s ON s.id = a.spur_id
+                               WHERE s.besprechung_id = ?)""",
                         (besprechung_id,),
                     )
-                    for table in ("abschnitt_segmente", "abschnitt_huellkurven"):
-                        self._db.execute(
-                            f"""DELETE FROM {table} WHERE abschnitt_id IN (
-                                   SELECT a.id FROM abschnitte a JOIN spuren s ON s.id = a.spur_id
-                                   WHERE s.besprechung_id = ?)""",
-                            (besprechung_id,),
-                        )
-                    self._db.execute(
-                        """UPDATE abschnitte SET status = 'verworfen', datei = NULL
-                           WHERE spur_id IN (SELECT id FROM spuren WHERE besprechung_id = ?)""",
-                        (besprechung_id,),
-                    )
-                self._delete_audio(besprechung_id)
-                self._notify(besprechung_id)
+                self._db.execute(
+                    """UPDATE abschnitte SET status = 'verworfen', datei = NULL
+                       WHERE spur_id IN (SELECT id FROM spuren WHERE besprechung_id = ?)""",
+                    (besprechung_id,),
+                )
+            self._notify(besprechung_id)
+            snapshot = self._snapshot(besprechung_id)
+        # Outside the lock, so other requests answer meanwhile; `abgebrochen`
+        # already refuses new Abschnitte, nothing else writes into the directory.
+        if umwandlung is not None:
+            umwandlung.abbrechen()  # stops ffmpeg before its files are deleted
+        self._delete_audio(besprechung_id)
+        with self._lock:
+            if self._db.execute(
+                "SELECT 1 FROM besprechungen WHERE id = ?", (besprechung_id,)
+            ).fetchone() is None:
+                return snapshot  # deleted meanwhile: abbrechen itself succeeded
             return self._snapshot(besprechung_id)
 
     def loeschen(self, besprechung_id: str) -> None:
@@ -322,8 +343,10 @@ class BesprechungPipeline:
         """
         with self._lock:
             status = self._require(besprechung_id)["status"]
-            if status not in TERMINAL_STATUS:
-                self.abbrechen(besprechung_id)
+        if status not in TERMINAL_STATUS:
+            self.abbrechen(besprechung_id)  # takes the lock itself, not while ffmpeg stops
+        with self._lock:
+            self._require(besprechung_id)
             with self._db:
                 # Spuren, Abschnitte, segments, envelopes and the Transkript go by ON DELETE CASCADE.
                 self._db.execute("DELETE FROM besprechungen WHERE id = ?", (besprechung_id,))
@@ -683,6 +706,31 @@ class BesprechungPipeline:
             ).fetchone()
             is not None
         )
+
+    def _abschnitte_vorhanden(self, besprechung_id: str) -> bool:
+        return (
+            self._db.execute(
+                """SELECT 1 FROM abschnitte a JOIN spuren s ON s.id = a.spur_id
+                   WHERE s.besprechung_id = ? LIMIT 1""",
+                (besprechung_id,),
+            ).fetchone()
+            is not None
+        )
+
+    def _verwaistes_audio_loeschen(self) -> None:
+        """Audio directories of `fertig`, `abgebrochen` and deleted Besprechungen."""
+        try:
+            directories = [path for path in self._audio_dir.iterdir() if path.is_dir()]
+        except OSError:
+            return  # no audio directory yet
+        for directory in directories:
+            if not _BESPRECHUNG_ID.fullmatch(directory.name):
+                continue  # not ours: the work directory is configurable
+            row = self._db.execute(
+                "SELECT status FROM besprechungen WHERE id = ?", (directory.name,)
+            ).fetchone()
+            if row is None or row["status"] in ("fertig", "abgebrochen"):
+                self._delete_audio(directory.name)
 
     def _delete_audio(self, besprechung_id: str) -> None:
         directory = self._audio_dir / besprechung_id

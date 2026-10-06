@@ -33,6 +33,7 @@ import os
 import re
 import subprocess
 import threading
+import time
 import wave
 from collections import deque
 from collections.abc import Callable, Iterable
@@ -592,10 +593,14 @@ class _Session:
     fatal_reported: bool = False  # a fatal `fehler` already told the user
     killed: bool = False  # did not end after `stop`
     done: threading.Event = field(default_factory=threading.Event)  # stdout closed, process waited
+    engine: object = None  # client for the journal's engine URL, kept when the settings change
 
 
 # The helper waits up to 10 s for its Spuren after `stop`; give it a bit more.
 STOP_TIMEOUT_SECONDS = 15.0
+# Recovery leaves a younger `.part` alone: a helper of the crashed client may still write it.
+PART_SETTLE_SECONDS = 10.0
+PART_WAIT_LIMIT_SECONDS = 60.0  # per Besprechung and start; then it is skipped until the next start
 
 
 class MeetingController:
@@ -635,6 +640,11 @@ class MeetingController:
     @property
     def state(self) -> str:
         return self._state
+
+    def uses(self, engine: EngineClient) -> bool:
+        """The running Besprechung still sends to this engine client."""
+        session = self._session
+        return session is not None and session.engine is engine
 
     def _set_state(self, state: str) -> None:
         self._state = state
@@ -723,11 +733,12 @@ class MeetingController:
             self._abandon(engine, meeting_id, directory)
             self._fail_start(f"Arbeitsverzeichnis nicht nutzbar: {exc}")
             return
+        # The whole Besprechung goes to this engine, even if the URL changes meanwhile.
         uploader = Uploader(
-            self._engine, journal, on_progress=self._view.upload,
+            lambda: engine, journal, on_progress=self._view.upload,
             on_done=self._uploaded, backoff=self._backoff,
         )
-        session = _Session(directory, journal, uploader)
+        session = _Session(directory, journal, uploader, engine=engine)
         try:
             process = self._start_process(helper_arguments(directory, request, self._section_seconds))
         except OSError as exc:
@@ -841,7 +852,7 @@ class MeetingController:
             session.uploader.close()
             recorded = any(session.journal.next_for(track)[0] for track in TRACKS)
             session.journal.remove()
-            self._abandon(self._engine(), session.journal.meeting_id, session.directory, recorded)
+            self._abandon(session.engine, session.journal.meeting_id, session.directory, recorded)
             code = session.exit_code
             self._fail_start(session.start_error or f"Aufnahme-Helfer beendet (Exit {code})")
             return
@@ -907,12 +918,14 @@ def recover_meetings(
     repair: Callable[[list[Path]], set[Path]] = run_repair,
     backoff: Callable[[int], float] = default_backoff,
     sleep: Callable[[float], None] | None = None,
+    clock: Callable[[], float] = time.time,
 ) -> None:
     """Deliver Abschnitte left behind by a crash; runs once at client start (blocking).
 
     Only a Besprechung that still `laeuft` in the engine is delivered and ended;
     for any other case the user is told where the files are. Waits for the
-    engine with backoff (it may start after the client at logon).
+    engine with backoff (it may start after the client at logon), and for
+    `.part` files younger than `PART_SETTLE_SECONDS`.
     """
     sleep = sleep or threading.Event().wait
     try:
@@ -921,13 +934,24 @@ def recover_meetings(
         return
     for directory in directories:
         try:
-            _recover_one(directory, engine_for, notify, repair, backoff, sleep)
+            _recover_one(directory, engine_for, notify, repair, backoff, sleep, clock)
         except Exception:
             logger.exception("Wiederaufnahme von %s fehlgeschlagen", directory)
             notify(f"Nicht gelieferte Besprechung in {directory}")
 
 
-def _recover_one(directory, engine_for, notify, repair, backoff, sleep) -> None:
+def _part_wait(directory: Path, now: float) -> float:
+    """Seconds until every `.part` in `directory` is `PART_SETTLE_SECONDS` old; 0 when none is younger."""
+    wait = 0.0
+    for part in directory.glob("*.wav.part"):
+        try:
+            wait = max(wait, PART_SETTLE_SECONDS - (now - part.stat().st_mtime))
+        except OSError:
+            continue  # gone meanwhile
+    return wait
+
+
+def _recover_one(directory, engine_for, notify, repair, backoff, sleep, clock) -> None:
     journal = Journal.load(directory)
     if journal is None:
         try:
@@ -956,6 +980,16 @@ def _recover_one(directory, engine_for, notify, repair, backoff, sleep) -> None:
             return  # the crash came after the last confirmation: nothing lost
         notify(f"Besprechung nicht nachgeliefert (Engine: {status}). Audiodateien liegen in {directory}.")
         return
+    # A young `.part` may still be written (the helper finishes on EOF): skip it, try later.
+    # A file touched all the time (or dated in the future) waits only up to a limit.
+    waited = 0.0
+    while (wait := _part_wait(directory, clock())) > 0:
+        if waited >= PART_WAIT_LIMIT_SECONDS:
+            logger.warning("%s: .part wird noch geschrieben, nächster Start versucht es erneut", directory)
+            return  # journal and files stay
+        wait = min(wait, PART_WAIT_LIMIT_SECONDS - waited)
+        sleep(wait)
+        waited += wait
     sections = journal.pending() + collect_leftovers(directory, journal, repair)
     done = threading.Event()
     outcome: list[UploadResult] = []

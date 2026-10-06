@@ -141,6 +141,50 @@ def test_changed_engine_url_restarts_the_check(tmp_path):
     assert restarts == ["http://127.0.0.1:9090"]  # checked against the new engine
 
 
+def test_old_engine_stays_open_while_the_meeting_sends_to_it(tmp_path):
+    app = ClientApp(tmp_path / "client.json")
+    old = app.engine = EngineClient(app.settings.engine_url)
+    jobs: list[tuple[int, object]] = []
+    app.root = type("Root", (), {"after": staticmethod(lambda delay, job: jobs.append((delay, job)))})()
+    app.engine_status = type("Status", (), {"restart": lambda self: None})()
+    using = [old]
+    app.meeting = type("Meeting", (), {"uses": lambda self, engine: engine in using})()
+
+    app.apply_settings(app.settings.with_changes(engine_url="http://127.0.0.1:9090"))
+    delay, job = jobs.pop()
+    assert delay == 150_000
+    job()
+    assert not old._client.is_closed  # the Besprechung still delivers to the old URL
+    delay, job = jobs.pop()
+    assert delay == 60_000
+
+    using.clear()  # the Besprechung is done
+    job()
+    assert old._client.is_closed and jobs == []
+    assert not app.engine._client.is_closed
+    app.engine.close()
+
+
+def test_recovery_closes_the_engine_clients_it_created(tmp_path, monkeypatch):
+    app = ClientApp(tmp_path / "client.json")
+    app.engine = EngineClient(app.settings.engine_url)
+    app.tray = type("Tray", (), {"notify": lambda self, text: None})()
+    used: list[EngineClient] = []
+
+    def recover(*, root, engine_for, notify):
+        used.append(engine_for("http://127.0.0.1:9191"))  # journal of an older engine URL
+        used.append(engine_for(app.engine.base_url))
+        assert not used[0]._client.is_closed
+
+    monkeypatch.setattr(app_module, "meetings_root", lambda: tmp_path / "besprechungen")
+    monkeypatch.setattr(app_module, "recover_meetings", recover)
+    app._recover_meetings()
+
+    assert used[0] is not app.engine and used[0]._client.is_closed
+    assert used[1] is app.engine and not app.engine._client.is_closed  # shared, stays open
+    app.engine.close()
+
+
 # -- single instance -------------------------------------------------------------
 
 
