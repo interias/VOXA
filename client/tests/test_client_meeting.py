@@ -43,9 +43,11 @@ from voxa_client.meeting import (
 from voxa_client.meeting_dialog import (
     CONSENT_TEXT,
     SAME_AS_DICTATION,
+    TITLE_MAX_LENGTH,
     counterpart_line,
     counterpart_options,
     default_counterpart,
+    meeting_title,
     microphone_line,
     microphone_options,
     start_allowed,
@@ -553,7 +555,65 @@ def test_fatal_error_before_start_reports_in_dialog_and_discards(engine, tmp_pat
     assert view.named("start_failed")[0][0] == "Gegenüber-Quelle lässt sich nicht öffnen"
     assert not process.out_dir.exists()
     assert controller.state == IDLE
-    assert engine.besprechung_abrufen(process.out_dir.name)["status"] == "abgebrochen"
+    # No audio: the Besprechung is deleted, no „Abgebrochen“ entry stays in the list.
+    meeting_id = process.out_dir.name
+    assert ("DELETE", f"/api/besprechungen/{meeting_id}") in engine.transport.delivered
+    with pytest.raises(EngineRejected) as missing:
+        engine.besprechung_abrufen(meeting_id)
+    assert missing.value.status == 404
+
+
+def test_helper_not_startable_deletes_the_besprechung(engine, tmp_path):
+    view = View()
+
+    def broken(args):
+        raise OSError("access denied")
+
+    controller = controller_for(engine, tmp_path, broken, view)
+    assert controller.start(REQUEST)
+    assert view.failed.wait(5)
+    assert view.named("start_failed")[0][0] == "Aufnahme-Helfer nicht startbar: access denied"
+    created = [path for method, path in engine.transport.delivered if method == "POST"]
+    assert created == ["/api/besprechungen"]
+    deleted = [path for method, path in engine.transport.delivered if method == "DELETE"]
+    assert len(deleted) == 1
+    assert engine._client.get("/api/besprechungen").json() == {"besprechungen": []}
+    assert controller.state == IDLE and list((tmp_path / "besprechungen").iterdir()) == []
+
+
+def test_failed_start_after_an_abschnitt_only_discards(engine, tmp_path):
+    """Audio already reported: abbrechen as before, the Besprechung is not deleted."""
+    starter, view = Starter(exit_code=3), View()
+    controller = controller_for(engine, tmp_path, starter, view)
+    assert controller.start(REQUEST)
+    assert starter.ready.wait(5)
+    process = starter.process
+    process.section("eigene", 0, 0.0)
+    process.emit({"event": "fehler", "code": "geraet", "message": "no running process with pid 4711",
+                  "fatal": True, "track": "gegenueber"})
+    process.end()
+    assert view.failed.wait(5)
+    meeting_id = process.out_dir.name
+    assert not any(method == "DELETE" for method, _path in engine.transport.delivered)
+    assert engine.besprechung_abrufen(meeting_id)["status"] == "abgebrochen"
+
+
+def test_title_from_the_dialog_reaches_the_engine(engine, tmp_path):
+    starter, view = Starter(), View()
+    controller = controller_for(engine, tmp_path, starter, view)
+    request = MeetingRequest(REQUEST.microphone, TEAMS, consent=True, titel="Jour fixe")
+    assert controller.start(request)
+    assert starter.ready.wait(5)
+    assert engine.besprechung_abrufen(starter.process.out_dir.name)["titel"] == "Jour fixe"
+    starter.process.end()
+    assert view.failed.wait(5)
+
+
+def test_meeting_title_is_trimmed_limited_or_none():
+    assert meeting_title("  Jour fixe  ") == "Jour fixe"
+    assert meeting_title("   ") is None and meeting_title("") is None
+    assert meeting_title("x" * 250) == "x" * TITLE_MAX_LENGTH
+    assert REQUEST.titel is None  # default: the engine's standard title
 
 
 def test_engine_away_at_start_is_reported_and_starts_nothing(engine, tmp_path):

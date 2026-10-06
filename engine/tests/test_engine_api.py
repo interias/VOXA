@@ -208,6 +208,9 @@ def test_writing_requests_from_a_foreign_origin_are_refused(tmp_path):
         assert client.delete(f"/api/besprechungen/{besprechung_id}", headers=headers).status_code == 403
         assert client.put("/api/fachbegriffe", json={"fachbegriffe": ["x"]}, headers=headers).status_code == 403
         assert client.post(f"/api/besprechungen/{besprechung_id}/abbrechen", headers=headers).status_code == 403
+        umbenannt = client.patch(f"/api/besprechungen/{besprechung_id}", json={"titel": "Fremd"}, headers=headers)
+        assert umbenannt.status_code == 403
+    assert client.get(f"/api/besprechungen/{besprechung_id}").json()["titel"] == "Bleibt"
     assert len(client.get("/api/besprechungen").json()["besprechungen"]) == 1
     assert client.get("/api/fachbegriffe").json() == {"fachbegriffe": ["Kubernetes", "VOXA"]}
     # Reading stays possible for any Origin (the Host check guards it).
@@ -217,6 +220,49 @@ def test_writing_requests_from_a_foreign_origin_are_refused(tmp_path):
     for origin in ("http://127.0.0.1:8080", "http://localhost:8080", "http://voxa.firma.lan"):
         assert client.post("/api/besprechungen", json={}, headers={"Origin": origin}).status_code == 201, origin
     assert client.post("/api/besprechungen", json={}).status_code == 201
+    assert client.patch(
+        f"/api/besprechungen/{besprechung_id}", json={"titel": "Eigen"}, headers={"Origin": "http://127.0.0.1:8080"}
+    ).status_code == 200
     assert client.delete(
         f"/api/besprechungen/{besprechung_id}", headers={"Origin": "http://127.0.0.1:8080"}
     ).status_code == 204
+
+
+# -- Titel ------------------------------------------------------------------------
+
+
+def test_patch_renames_and_the_title_shows_in_list_and_detail(tmp_path):
+    client = TestClient(create_app(make_config(tmp_path), FakeTranscriber()), base_url="http://127.0.0.1")
+    besprechung_id = client.post("/api/besprechungen").json()["id"]
+    assert client.get(f"/api/besprechungen/{besprechung_id}").json()["titel"] is None
+
+    response = client.patch(f"/api/besprechungen/{besprechung_id}", json={"titel": "  Jour fixe  "})
+    assert response.status_code == 200
+    assert response.json()["titel"] == "Jour fixe"  # trimmed
+    assert client.get(f"/api/besprechungen/{besprechung_id}").json()["titel"] == "Jour fixe"
+    assert [b["titel"] for b in client.get("/api/besprechungen").json()["besprechungen"]] == ["Jour fixe"]
+    assert "<h1>Jour fixe</h1>" in client.get(f"/besprechungen/{besprechung_id}").text
+    # Renaming works in every status, e.g. after the Besprechung was discarded.
+    client.post(f"/api/besprechungen/{besprechung_id}/abbrechen")
+    assert client.patch(f"/api/besprechungen/{besprechung_id}", json={"titel": "Verworfen"}).status_code == 200
+    assert client.patch("/api/besprechungen/unbekannt", json={"titel": "x"}).status_code == 404
+
+
+def test_patch_refuses_empty_and_too_long_titles(tmp_path):
+    client = TestClient(create_app(make_config(tmp_path), FakeTranscriber()), base_url="http://127.0.0.1")
+    besprechung_id = client.post("/api/besprechungen", json={"titel": "Bleibt"}).json()["id"]
+
+    for titel in ("", "   ", "x" * 201):
+        response = client.patch(f"/api/besprechungen/{besprechung_id}", json={"titel": titel})
+        assert response.status_code == 422, titel
+        assert isinstance(response.json()["detail"], str)  # readable in the Web-UI
+    assert client.patch(f"/api/besprechungen/{besprechung_id}", json={}).status_code == 422
+    assert client.get(f"/api/besprechungen/{besprechung_id}").json()["titel"] == "Bleibt"
+    assert client.patch(f"/api/besprechungen/{besprechung_id}", json={"titel": "x" * 200}).status_code == 200
+
+
+def test_anlegen_trims_the_title_and_keeps_an_empty_one_untitled(tmp_path):
+    client = TestClient(create_app(make_config(tmp_path), FakeTranscriber()), base_url="http://127.0.0.1")
+    assert client.post("/api/besprechungen", json={"titel": " Planung "}).json()["titel"] == "Planung"
+    assert client.post("/api/besprechungen", json={"titel": "  "}).json()["titel"] is None
+    assert client.post("/api/besprechungen", json={"titel": "x" * 201}).status_code == 422

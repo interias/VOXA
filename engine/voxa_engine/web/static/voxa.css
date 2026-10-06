@@ -302,6 +302,7 @@ a.knopf { text-decoration: none; }
 .formular textarea { width: 100%; min-height: 240px; padding: 10px 12px; font-size: 13px; line-height: 1.5; resize: vertical; }
 .formular__fuss { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .formular__fuss .knopf { margin-left: auto; }
+.zustand .formular__fuss .knopf + .knopf { margin-left: 0; }
 .rueckmeldung { font-size: 12px; }
 .rueckmeldung.ist-ok { color: var(--ok); }
 
@@ -345,6 +346,10 @@ a.knopf { text-decoration: none; }
 .kopf { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
 .kopf__text { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .kopf__text h1 { overflow-wrap: anywhere; }
+.titelzeile { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.titelzeile .symbolknopf { flex: none; }
+.umbenennen { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
+.umbenennen .feld { flex: 1 1 320px; font-size: 16px; font-weight: 600; }
 .kopf .meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
 .legenden { display: inline-flex; flex-wrap: wrap; gap: 4px 12px; }
 .legende { display: inline-flex; align-items: center; gap: 6px; color: var(--fg); }

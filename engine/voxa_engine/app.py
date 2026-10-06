@@ -54,6 +54,10 @@ class BesprechungAnlegen(BaseModel):
     spuren: list[str] | None = None
 
 
+class BesprechungUmbenennen(BaseModel):
+    titel: str
+
+
 class Fachbegriffe(BaseModel):
     fachbegriffe: list[str]
 
@@ -233,9 +237,11 @@ def create_app(
 
     @app.get("/api/besprechungen")
     def besprechungen_liste(
+        q: str = "",
         pipeline: BesprechungPipeline = Depends(get_pipeline),
     ) -> dict[str, list[dict]]:
-        return {"besprechungen": pipeline.liste()}
+        """All Besprechungen; `q` keeps those whose title or Transkript contains it."""
+        return {"besprechungen": pipeline.liste(q.strip())}
 
     @app.get("/api/besprechungen/{besprechung_id}")
     def besprechung_abrufen(
@@ -243,6 +249,17 @@ def create_app(
     ) -> dict:
         try:
             return pipeline.abrufen(besprechung_id)
+        except BesprechungError as exc:
+            raise _http_error(exc) from exc
+
+    @app.patch("/api/besprechungen/{besprechung_id}")
+    def besprechung_umbenennen(
+        besprechung_id: str,
+        body: BesprechungUmbenennen,
+        pipeline: BesprechungPipeline = Depends(get_pipeline),
+    ) -> dict:
+        try:
+            return pipeline.umbenennen(besprechung_id, body.titel)
         except BesprechungError as exc:
             raise _http_error(exc) from exc
 

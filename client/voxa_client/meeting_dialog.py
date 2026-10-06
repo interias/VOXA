@@ -1,6 +1,6 @@
 """Einwilligungsdialog „Besprechung starten“ (DESIGN.md, Client-Oberflächen).
 
-Besprechungs-Mikrofon (default „wie Diktat-Mikrofon“), Gegenüber-Quelle
+An optional title (empty: the engine's standard title), the Besprechungs-Mikrofon (default „wie Diktat-Mikrofon“), Gegenüber-Quelle
 (Besprechungs-App or Wiedergabegerät; Teams when it runs), the checkbox
 „Alle Teilnehmenden sind mit der Aufnahme einverstanden.“ and „Aufnahme starten“, which
 stays disabled until the box is ticked. Under each choice the dialog names the
@@ -26,6 +26,8 @@ SAME_AS_DICTATION = "Wie Diktat-Mikrofon"
 APP_PREFIX = "Besprechungs-App: "
 DEVICE_PREFIX = "Wiedergabegerät: "
 CONSENT_TEXT = "Alle Teilnehmenden sind mit der Aufnahme einverstanden."
+TITLE_HINT = "Leer bleibt der Standardtitel „Besprechung vom …“."
+TITLE_MAX_LENGTH = 200  # as the engine allows
 
 
 @dataclass(frozen=True)
@@ -124,6 +126,11 @@ def counterpart_line(source: CounterpartSource, outputs) -> tuple[CounterpartSou
     return CounterpartSource("device", device=resolved.choice, label=resolved.name), line
 
 
+def meeting_title(text: str) -> str | None:
+    """Title for the engine: trimmed and cut to its limit; empty means the standard title."""
+    return text.strip()[:TITLE_MAX_LENGTH].strip() or None
+
+
 def start_allowed(consent: bool, sources_ready: bool, busy: bool) -> bool:
     """„Aufnahme starten“ only with Einwilligungsbestätigung."""
     return consent and sources_ready and not busy
@@ -187,6 +194,15 @@ class ConsentDialog:
                  fg=c["fg"]).pack(anchor="w", pady=(0, 4))
         tk.Label(body, text="Aufgenommen werden zwei Spuren: Ich und Gegenüber.", font=self._meta_font,
                  bg=c["card"], fg=c["muted"]).pack(anchor="w")
+
+        self._section(body, "TITEL (OPTIONAL)")
+        self._title_var = tk.StringVar()
+        tk.Entry(
+            body, textvariable=self._title_var, font=self._font, bg=c["input"], fg=c["fg"],
+            insertbackground=c["fg"], relief="flat", bd=0, highlightthickness=1,
+            highlightbackground=c["input_border"], highlightcolor=c["primary"],
+        ).pack(fill="x", ipady=6)
+        self._hint(body, tk.StringVar(value=TITLE_HINT))
 
         self._section(body, "BESPRECHUNGS-MIKROFON")
         self._mic_var = tk.StringVar(value=SAME_AS_DICTATION)
@@ -324,7 +340,9 @@ class ConsentDialog:
             selected_mic, self._settings.dictation_microphone, self._sources.inputs
         )
         helper_source, _ = counterpart_line(source, self._sources.outputs)
-        request = MeetingRequest(resolved.choice, helper_source, consent=True)
+        request = MeetingRequest(
+            resolved.choice, helper_source, consent=True, titel=meeting_title(self._title_var.get())
+        )
         playback = source.device if source.kind == "device" else self._settings.meeting_playback
         self._busy = True
         self._error_var.set("")

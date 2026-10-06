@@ -66,7 +66,7 @@ Ist die Engine während der Besprechung nicht erreichbar, läuft die Aufnahme we
 
 ### Web-UI
 
-**Web-UI öffnen** im Tray-Menü führt zu <http://127.0.0.1:8080>: Besprechungen mit Transkript und Export, **Hochladen** einer vorhandenen Aufnahme, Fachbegriffe und Diagnose.
+**Web-UI öffnen** im Tray-Menü führt zu <http://127.0.0.1:8080>: Besprechungen mit Transkript und Export, **Hochladen** einer vorhandenen Aufnahme, Fachbegriffe und Diagnose. Die Suche der Liste findet Besprechungen über Titel und Transkript; den Titel änderst du mit dem Stift-Knopf neben der Überschrift.
 
 Transkripte bleiben in der Engine, bis du die Besprechung löschst. Gelöscht wird mit dem Löschknopf in der Detailansicht der Besprechung; das Löschen ist endgültig und entfernt Transkript, Wellenform und noch vorhandenes Audio.
 

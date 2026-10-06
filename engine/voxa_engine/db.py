@@ -105,6 +105,10 @@ def open_database(path: Path) -> sqlite3.Connection:
     connection = sqlite3.connect(str(path), check_same_thread=False)
     connection.row_factory = sqlite3.Row
     connection.execute("PRAGMA foreign_keys = ON")
+    # SQLite's LIKE folds ASCII only; the Besprechung search needs Ä/ä too.
+    connection.create_function(
+        "casefold", 1, lambda text: text.casefold() if text is not None else None, deterministic=True
+    )
     return connection
 
 

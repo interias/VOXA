@@ -80,11 +80,14 @@ Fünf Klangsäulen links neben der Wortmarke: Höhen 10, 18, 26, 18 und 12 px, j
   - Status „Wird transkribiert“ hat einen Fortschrittsbalken (48 × 4 px) mit Prozentwert. Ist das Transkript fertig, steht nur der Status.
   - Eine laufende Aufnahme zeigt „Wird aufgenommen“ mit Punkt in `rec`. Eine hochgeladene Besprechung zeigt stattdessen „Wird hochgeladen“ bzw. „Wird umgewandelt“, ohne `rec`, denn sie wird nicht aufgenommen.
   - Der ausgewählte Eintrag hat `selected` mit `selected-border`.
+  - Das Suchfeld „Titel oder Transkript suchen“ filtert sofort nach dem Titel und findet danach auch Besprechungen, bei denen das Wort nur im Transkript steht.
 - **Kopf eines Transkripts:**
-  - Titel H1.
+  - Titel H1, daneben der Symbolknopf „Titel ändern“ (lucide `pencil`). Er ersetzt den Titel durch ein Eingabefeld: Enter speichert, Esc bricht ab.
   - Darunter Datum, Dauer und die Legende der Spuren (Punkt in Spurfarbe, „Ich · Mikrofon“, „Gegenüber · Systemaudio“). Die Engine kennt das Gerät des Clients nicht, deshalb nennt die Legende die Art der Quelle, nicht das Gerät.
   - Rechts die Symbolknöpfe Löschen (mit Rückfrage, in jedem Zustand), Suchen und Herunterladen, dazu die Hauptaktion „Transkript kopieren“.
   - Darunter der Hinweis mit Haken in `ok`: „Audio nach dem Transkribieren gelöscht“.
+- **Laufende Besprechung:** Die Zustandskarte hat zwei Dialogaktionen, „Verwerfen“ (sekundär, Symbol `x`) und „Beenden“ (`primary`, Symbol Stopp). Beide fragen vorher nach und warnen, dass die Engine einen noch laufenden Client danach ablehnt. So lässt sich eine Besprechung abschließen, deren Client nicht mehr läuft.
+- **Hochladen:** „Abbrechen“ fragt vorher nach. Sobald die Datei übertragen ist, sagt ein Hinweis, dass die Seite geschlossen werden darf.
 - **Transkript mit zwei Spuren:**
   - Oben ein Streifen mit der doppelten Wellenform, eine Zeile je Spur, eingefärbt in `me` bzw. `them`. Die Beschriftung steht in `label` mit einem Punkt in Spurfarbe davor, denn der Streifen liegt auf `aside`, und Spurfarbe als Text ist nur auf `bg` und `card` erlaubt.
   - Darunter ein Raster `72px | 1fr | 1fr`: Zeitstempel in Mono, Spalte **ICH**, Spalte **GEGENÜBER**. Die Spaltenköpfe sind Versalien in Spurfarbe.
@@ -109,6 +112,7 @@ Fünf Klangsäulen links neben der Wortmarke: Höhen 10, 18, 26, 18 und 12 px, j
   - Darunter eine Pegelzeile je Spur, „Ich“ in `overlay-me` und „Gegenüber“ in `overlay-them`.
   - Die Fußzeile zeigt den Stand des Uploads bzw. einen Hinweis bei einem Gerätewechsel.
 - **Einwilligungsdialog „Besprechung starten“:** Karte.
+  - Optionales Feld „Titel“ mit dem Hinweis „Leer bleibt der Standardtitel „Besprechung vom …“.“
   - Geräteauswahl für das Besprechungs-Mikrofon (Hinweis „wie Diktat-Mikrofon“) und die Gegenüber-Quelle (Besprechungs-App oder Wiedergabegerät).
   - Checkbox „Alle Teilnehmenden sind mit der Aufnahme einverstanden.“
   - Knöpfe: Abbrechen (sekundär) und „Aufnahme starten“ (`rec`, weißer Punkt).

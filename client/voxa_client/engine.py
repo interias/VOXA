@@ -136,6 +136,9 @@ class EngineClient:
     def besprechung_abbrechen(self, besprechung_id: str) -> None:
         self._besprechung_call("POST", f"/api/besprechungen/{besprechung_id}/abbrechen")
 
+    def besprechung_loeschen(self, besprechung_id: str) -> None:
+        self._besprechung_call("DELETE", f"/api/besprechungen/{besprechung_id}")
+
     def _besprechung_call(self, method: str, url: str, **kwargs) -> httpx.Response:
         """2xx response; EngineUnavailable for network errors and 5xx, EngineRejected otherwise.
 
