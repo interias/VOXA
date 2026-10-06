@@ -61,6 +61,11 @@ _ICONS = {
         '<path d="m17 8-5-5-5 5"/><path d="M12 3v12"/>'
     ),
     "schliessen": '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
+    "loeschen": (
+        '<path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/>'
+        '<path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/>'
+    ),
+    "wiederholen": '<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/>',
 }
 
 
@@ -126,7 +131,6 @@ def seite(
 <meta name="color-scheme" content="light dark">
 <title>{e(titel)} · VOXA</title>
 <link rel="icon" href="/static/logo.svg?v={__version__}" type="image/svg+xml">
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&amp;family=Geist+Mono:wght@400;500&amp;display=swap" media="print" onload="this.media='all'">
 <link rel="stylesheet" href="/static/voxa.css?v={__version__}">
 <script src="/static/voxa.js?v={__version__}" defer></script>
 </head>
@@ -318,14 +322,24 @@ def _legende(besprechung: dict) -> str:
 
 
 def besprechung_detail(
-    besprechung: dict, transkript: dict | None, wellenform: dict, suche: str
+    besprechung: dict,
+    transkript: dict | None,
+    wellenform: dict,
+    suche: str,
+    erneut_transkribierbar: bool,
 ) -> str:
     status = besprechung["status"]
     basis = f'/api/besprechungen/{e(besprechung["id"])}'
-    aktionen = ""
+    loeschen = (
+        f'<button class="symbolknopf" type="button" data-loeschen="{basis}"'
+        f' data-titel="{e(titel_text(besprechung))}" aria-label="Besprechung löschen"'
+        f' title="Besprechung löschen">{icon("loeschen")}</button>'
+    )
+    aktionen = f'<div class="kopf__aktionen">\n{loeschen}\n</div>'
     hauptteil = ""
     if status == "fertig" and transkript is not None:
         aktionen = f"""<div class="kopf__aktionen">
+{loeschen}
 <button class="symbolknopf" type="button" data-suche-umschalten aria-controls="suche" aria-expanded="{"true" if suche else "false"}" aria-label="Im Transkript suchen" title="Im Transkript suchen">{icon("suchen")}</button>
 <div class="download">
 <button class="symbolknopf" type="button" data-download aria-haspopup="true" aria-expanded="false" aria-controls="download-menue" aria-label="Transkript herunterladen" title="Transkript herunterladen">{icon("herunterladen")}</button>
@@ -367,16 +381,22 @@ def besprechung_detail(
 </div>
 {_wellenform(wellenform)}"""
     elif status == "fehler":
-        audio_hinweis = (
-            "Das Audio bleibt erhalten, bis das Transkript fertig ist."
-            if besprechung["abschnitte_eingegangen"] or not _ist_gemischt(besprechung)
-            else "Die hochgeladene Datei ist gelöscht. Lade sie erneut hoch."
-        )
+        erneut = ""
+        if erneut_transkribierbar:
+            audio_hinweis = "Das Audio bleibt erhalten, bis das Transkript fertig ist."
+            erneut = f"""<div class="formular__fuss">
+<span class="rueckmeldung" role="status" data-rueckmeldung></span>
+<button class="knopf knopf--primaer" type="button" data-erneut="{basis}/beenden">{icon("wiederholen")}<span>Erneut transkribieren</span></button>
+</div>"""
+        elif _ist_gemischt(besprechung):
+            audio_hinweis = "Die hochgeladene Datei ist gelöscht. Lade sie erneut hoch."
+        else:
+            audio_hinweis = "Das Audio ist gelöscht."
         hauptteil = f"""<div class="karte zustand">
 <p><strong>Das Transkript konnte nicht erstellt werden.</strong></p>
 <p>{e(besprechung["fehlergrund"] or "Unbekannter Fehler.")}</p>
 <p class="meta">{e(audio_hinweis)}</p>
-</div>"""
+{erneut}</div>"""
     else:
         hauptteil = """<div class="karte zustand">
 <p>Die Besprechung wurde abgebrochen. Es gibt kein Transkript, das Audio ist gelöscht.</p>
@@ -393,10 +413,10 @@ def besprechung_detail(
 </article>"""
 
 
-def nicht_gefunden() -> str:
+def nicht_gefunden(text: str = "Diese Besprechung gibt es nicht.") -> str:
     return (
-        '<div class="leerzustand"><h1>Nicht gefunden</h1>'
-        '<p>Diese Besprechung gibt es nicht. <a href="/besprechungen">Zu den Besprechungen</a></p></div>'
+        f'<div class="leerzustand"><h1>Nicht gefunden</h1>'
+        f'<p>{e(text)} <a href="/besprechungen">Zu den Besprechungen</a></p></div>'
     )
 
 

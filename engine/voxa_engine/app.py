@@ -12,6 +12,7 @@ import time
 from collections.abc import Iterator
 from contextlib import asynccontextmanager
 from dataclasses import asdict
+from urllib.parse import urlsplit
 
 from fastapi import (
     Depends,
@@ -24,8 +25,10 @@ from fastapi import (
     UploadFile,
 )
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from . import __version__, web
 from .besprechung import TERMINAL_STATUS, BesprechungError, BesprechungPipeline
@@ -41,6 +44,9 @@ from .hochladen import Hochladen
 from .transcriber import SpeachesTranscriber, Transcriber, TranscriberError
 
 SSE_KEEPALIVE_SECONDS = 15.0
+
+LOKALE_HOSTS = ("127.0.0.1", "localhost")
+SCHREIBENDE_METHODEN = ("POST", "PUT", "PATCH", "DELETE")
 
 
 class BesprechungAnlegen(BaseModel):
@@ -76,6 +82,31 @@ def current_prompt(request: Request) -> str:
 
 def _http_error(exc: BesprechungError) -> HTTPException:
     return HTTPException(status_code=exc.status_code, detail=exc.detail)
+
+
+class OriginMiddleware:
+    """Reject writing requests that a page from a foreign origin sends.
+
+    Without `Origin` (the client, curl) the request passes; the engine's own
+    Web-UI sends an `Origin` whose host is an allowed host.
+    """
+
+    def __init__(self, app: ASGIApp, allowed_hosts: tuple[str, ...]) -> None:
+        self.app = app
+        self.allowed_hosts = allowed_hosts
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http" and scope["method"] in SCHREIBENDE_METHODEN:
+            origin = dict(scope["headers"]).get(b"origin")
+            if origin is not None:
+                host = urlsplit(origin.decode("latin-1")).hostname
+                if host not in self.allowed_hosts:
+                    response = JSONResponse(
+                        {"detail": "Anfrage von fremder Herkunft abgelehnt."}, status_code=403
+                    )
+                    await response(scope, receive, send)
+                    return
+        await self.app(scope, receive, send)
 
 
 def create_app(
@@ -120,7 +151,12 @@ def create_app(
             if close is not None:
                 close()
 
-    app = FastAPI(title="VOXA Engine", version=__version__, lifespan=lifespan)
+    # No /docs or /redoc: both load scripts and fonts from other servers.
+    app = FastAPI(title="VOXA Engine", version=__version__, lifespan=lifespan, docs_url=None, redoc_url=None)
+    # Only local names (plus configured ones): a foreign Host is DNS rebinding.
+    allowed_hosts = (*LOKALE_HOSTS, *config.allowed_hosts)
+    app.add_middleware(OriginMiddleware, allowed_hosts=allowed_hosts)
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=list(allowed_hosts))
     app.state.config = config
     app.state.transcriber = transcriber
     app.state.database = connection
@@ -283,6 +319,16 @@ def create_app(
             return pipeline.abbrechen(besprechung_id)
         except BesprechungError as exc:
             raise _http_error(exc) from exc
+
+    @app.delete("/api/besprechungen/{besprechung_id}", status_code=204)
+    def besprechung_loeschen(
+        besprechung_id: str, pipeline: BesprechungPipeline = Depends(get_pipeline)
+    ) -> Response:
+        try:
+            pipeline.loeschen(besprechung_id)
+        except BesprechungError as exc:
+            raise _http_error(exc) from exc
+        return Response(status_code=204)
 
     @app.get("/api/besprechungen/{besprechung_id}/transkript")
     def transkript_abrufen(

@@ -49,7 +49,7 @@ SEGMENTS = {
 def make_client(tmp_path, transcriber=None):
     config = EngineConfig(database_path=tmp_path / "data" / "engine.sqlite3", vocabulary=("Kubernetes", "VOXA"))
     app = create_app(config, transcriber or FakeTranscriber(segments_for=SEGMENTS.__getitem__))
-    return TestClient(app), app
+    return TestClient(app, base_url="http://127.0.0.1"), app
 
 
 def upload(client, besprechung_id, spur, nummer, start_seconds, audio, filename=None):
@@ -420,3 +420,108 @@ def test_untitled_besprechung_gets_a_date_title_and_file_name(tmp_path):
     assert f"<h1>Besprechung vom {tag.strftime('%d.%m.%Y')}</h1>" in client.get(
         f"/besprechungen/{besprechung['id']}"
     ).text
+
+
+# -- Löschen, Erneut transkribieren ------------------------------------------------
+
+
+def test_detail_has_delete_button_and_deleted_besprechung_is_gone(tmp_path):
+    client, app = make_client(tmp_path)
+    besprechung = fertige_besprechung(client, app)
+    laeuft = client.post("/api/besprechungen", json={"titel": "Läuft"}).json()
+
+    for item in (besprechung, laeuft):
+        page = client.get(f"/besprechungen/{item['id']}").text
+        assert f'data-loeschen="/api/besprechungen/{item["id"]}"' in page
+        assert 'aria-label="Besprechung löschen"' in page
+    assert "data-loeschen" not in client.get("/besprechungen").text
+
+    assert client.delete(f"/api/besprechungen/{besprechung['id']}").status_code == 204
+    missing = client.get(f"/besprechungen/{besprechung['id']}")
+    assert missing.status_code == 404 and "Nicht gefunden" in missing.text
+    assert besprechung["id"] not in client.get("/besprechungen").text
+
+
+def test_fehler_with_audio_offers_erneut_transkribieren(tmp_path):
+    fake = FakeTranscriber(segments_for=SEGMENTS.__getitem__, reachable=False)
+    client, app = make_client(tmp_path, fake)
+    besprechung = fertige_besprechung(client, app)
+    assert besprechung["status"] == "fehler"
+
+    page = client.get(f"/besprechungen/{besprechung['id']}").text
+    assert f'data-erneut="/api/besprechungen/{besprechung["id"]}/beenden"' in page
+    assert "Erneut transkribieren" in page
+    assert "Das Audio bleibt erhalten, bis das Transkript fertig ist." in page
+
+    fake.reachable = True
+    assert client.post(f"/api/besprechungen/{besprechung['id']}/beenden").status_code == 202
+    app.state.besprechungen.wait_idle()
+    page = client.get(f"/besprechungen/{besprechung['id']}").text
+    assert "Transkript kopieren" in page and "Erneut transkribieren" not in page
+
+
+# -- No requests to other servers ---------------------------------------------------
+
+
+EXTERN = re.compile(r"""(?:href|src|action)\s*=\s*["']?\s*(?:https?:)?//|url\(\s*["']?\s*(?:https?:)?//|@import""", re.I)
+
+
+def test_pages_load_nothing_from_other_servers(tmp_path):
+    client, app = make_client(tmp_path)
+    fertig = fertige_besprechung(client, app)
+    gemischt = gemischte_besprechung(client, app)
+    seiten = [
+        "/besprechungen",
+        f"/besprechungen/{fertig['id']}",
+        f"/besprechungen/{gemischt['id']}",
+        "/hochladen",
+        "/fachbegriffe",
+        "/diagnose",
+        "/gibt-es-nicht",
+    ]
+    lokale = set()
+    for url in seiten:
+        page = client.get(url).text
+        assert not EXTERN.search(page), url
+        lokale.update(re.findall(r'(?:href|src)="(/static/[^"?]+)', page))
+    css = client.get("/static/voxa.css").text
+    js = client.get("/static/voxa.js").text
+    assert not EXTERN.search(css) and not EXTERN.search(js)
+    assert "googleapis" not in css + js and "gstatic" not in css + js
+
+    # Every local asset exists, including the self-hosted fonts named in the CSS.
+    schriften = re.findall(r'url\("(fonts/[^"]+\.woff2)"\)', css)
+    assert sorted(schriften) == ["fonts/geist-latin.woff2", "fonts/geist-mono-latin.woff2"]
+    for pfad in sorted(lokale) + [f"/static/{s}" for s in schriften] + ["/static/fonts/OFL.txt"]:
+        response = client.get(pfad)
+        assert response.status_code == 200, pfad
+    assert client.get("/static/fonts/geist-latin.woff2").content[:4] == b"wOF2"
+
+
+# -- 404 ---------------------------------------------------------------------------
+
+
+def test_unknown_page_shows_voxa_page_but_api_keeps_json(tmp_path):
+    client, _ = make_client(tmp_path)
+
+    page = client.get("/gibt-es-nicht")
+    assert page.status_code == 404
+    assert page.headers["content-type"].startswith("text/html")
+    assert "<h1>Nicht gefunden</h1>" in page.text
+    assert "Diese Seite gibt es nicht." in page.text
+    assert '<a href="/besprechungen">Zu den Besprechungen</a>' in page.text
+    assert 'class="navleiste"' in page.text and "· VOXA</title>" in page.text
+
+    for url in ("/api/gibt-es-nicht", "/api", "/static/fehlt.css"):
+        response = client.get(url)
+        assert response.status_code == 404, url
+        assert response.json() == {"detail": "Not Found"}, url
+    assert client.get("/api/besprechungen/unbekannt").json() == {"detail": "Besprechung nicht gefunden."}
+
+
+def test_api_docs_pages_are_off(tmp_path):
+    # FastAPI's /docs and /redoc load scripts and fonts from other servers.
+    client, _ = make_client(tmp_path)
+    for pfad in ("/docs", "/redoc"):
+        assert client.get(pfad).status_code == 404
+    assert client.get("/openapi.json").status_code == 200

@@ -236,7 +236,7 @@ def engine(tmp_path):
     config = EngineConfig(database_path=tmp_path / "engine.sqlite3", work_dir=tmp_path / "engine-work")
     with TestClient(create_app(config, FakeTranscriber())) as test_client:
         transport = Switchable(test_client._transport)
-        client = EngineClient("http://testserver", transport=transport)
+        client = EngineClient("http://127.0.0.1", transport=transport)
         client.transport = transport
         yield client
         client.close()

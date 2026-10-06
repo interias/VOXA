@@ -93,7 +93,7 @@ def test_contract_with_real_engine_app(tmp_path):
     transcriber = FakeTranscriber(text="Das ist ein Diktat.")
     config = EngineConfig(database_path=tmp_path / "engine.sqlite3")
     with TestClient(create_app(config, transcriber)) as test_client:
-        client = EngineClient("http://testserver", transport=test_client._transport)
+        client = EngineClient("http://127.0.0.1", transport=test_client._transport)
         assert client.diktat(WAV).text == "Das ist ein Diktat."
         assert transcriber.calls[0].audio == WAV
         with pytest.raises(EngineError, match="Leeres Diktat"):

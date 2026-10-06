@@ -49,7 +49,7 @@ def make_client(tmp_path, **overrides):
     config = EngineConfig(database_path=tmp_path / "data" / "engine.sqlite3", **overrides)
     app = create_app(config, FakeTranscriber(segments_for=segments_for))
     app.state.hochladen.abschnitt_sekunden = 1
-    return TestClient(app), app
+    return TestClient(app, base_url="http://127.0.0.1"), app
 
 
 def anlegen(client, titel="Hochgeladen") -> str:
@@ -245,7 +245,7 @@ def test_shutdown_stops_ffmpeg_and_sets_fehler(tmp_path, aufnahmen):
         assert ffmpeg.gestartet.wait(10)
 
     assert ffmpeg.prozess.poll() is not None
-    restarted = TestClient(create_app(app.state.config, FakeTranscriber(segments_for=segments_for)))
+    restarted = TestClient(create_app(app.state.config, FakeTranscriber(segments_for=segments_for)), base_url="http://127.0.0.1")
     besprechung = restarted.get(f"/api/besprechungen/{besprechung_id}").json()
     assert besprechung["status"] == "fehler"
     assert "Neustart" in besprechung["fehlergrund"]
@@ -301,7 +301,8 @@ def test_upload_interrupted_by_restart_becomes_fehler(tmp_path):
     (directory / "original.mp4").write_bytes(b"halb")
 
     restarted = TestClient(
-        create_app(app.state.config, FakeTranscriber(segments_for=segments_for))
+        create_app(app.state.config, FakeTranscriber(segments_for=segments_for)),
+        base_url="http://127.0.0.1",
     )
 
     besprechung = restarted.get(f"/api/besprechungen/{besprechung_id}").json()
@@ -329,3 +330,35 @@ def test_hochladen_page_and_status_text(tmp_path):
     detail = client.get(f"/besprechungen/{besprechung_id}").text
     assert "Wird hochgeladen" in detail and "Wird aufgenommen" not in detail
     assert "punkt--rec" not in detail
+
+
+def test_loeschen_during_umwandlung_stops_ffmpeg_and_deletes_everything(tmp_path, aufnahmen):
+    client, app = make_client(tmp_path)
+    ffmpeg = HaengendesFfmpeg()
+    app.state.hochladen.prozess_starten = ffmpeg
+    besprechung_id = anlegen(client)
+    assert hochladen(client, besprechung_id, aufnahmen[".mp4"], "a.mp4").status_code == 202
+    assert ffmpeg.gestartet.wait(10)
+
+    assert client.delete(f"/api/besprechungen/{besprechung_id}").status_code == 204
+
+    assert ffmpeg.prozess.poll() is not None  # killed, not left running
+    app.state.hochladen.warten(besprechung_id, 10)
+    assert not app.state.hochladen._threads[besprechung_id].is_alive()
+    assert not (app.state.config.audio_dir / besprechung_id).exists()
+    assert client.get(f"/api/besprechungen/{besprechung_id}").status_code == 404
+    count = app.state.database.execute("SELECT COUNT(*) FROM besprechungen").fetchone()[0]
+    assert count == 0
+
+
+def test_failed_upload_page_has_no_erneut_transkribieren(tmp_path, aufnahmen):
+    # #18: nothing left to transcribe, so no button that would end in an empty Transkript.
+    client, app = make_client(tmp_path)
+    besprechung_id = anlegen(client)
+    assert hochladen(client, besprechung_id, b"kein audio", "kaputt.wav").status_code == 400
+
+    page = client.get(f"/besprechungen/{besprechung_id}").text
+    assert "Die hochgeladene Datei ist gelöscht" in page
+    assert "Erneut transkribieren" not in page and "data-erneut" not in page
+    assert "Das Audio bleibt erhalten" not in page
+    assert client.post(f"/api/besprechungen/{besprechung_id}/beenden").status_code == 409

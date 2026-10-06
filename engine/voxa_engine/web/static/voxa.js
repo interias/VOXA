@@ -244,6 +244,44 @@
     });
   }
 
+  // Delete the Besprechung after asking; then back to the list.
+  const loeschen = document.querySelector("[data-loeschen]");
+  if (loeschen) {
+    loeschen.addEventListener("click", function () {
+      const frage = "„" + loeschen.dataset.titel + "“ endgültig löschen?\n" +
+        "Transkript, Wellenform und noch vorhandenes Audio werden entfernt. Das lässt sich nicht rückgängig machen.";
+      if (!window.confirm(frage)) return;
+      loeschen.disabled = true;
+      fetch(loeschen.dataset.loeschen, { method: "DELETE" })
+        .then(function (response) {
+          if (!response.ok && response.status !== 404) return antwortLesen(response);
+          return null;
+        })
+        .then(function () { window.location.href = "/besprechungen"; })
+        .catch(function (error) {
+          loeschen.disabled = false;
+          window.alert(error.message);
+        });
+    });
+  }
+
+  // Transcribe a failed Besprechung again (its audio is still there).
+  const erneut = document.querySelector("[data-erneut]");
+  if (erneut) {
+    const meldung = erneut.parentElement.querySelector("[data-rueckmeldung]");
+    erneut.addEventListener("click", function () {
+      erneut.disabled = true;
+      meldung.textContent = "";
+      fetch(erneut.dataset.erneut, { method: "POST" })
+        .then(antwortLesen)
+        .then(function () { window.location.reload(); })
+        .catch(function (error) {
+          erneut.disabled = false;
+          meldung.textContent = error.message;
+        });
+    });
+  }
+
   // Hochladen: create the Besprechung, upload the file, follow Umwandlung and Transkript (SSE).
   const hochladen = document.querySelector("[data-hochladen]");
   if (hochladen) {
