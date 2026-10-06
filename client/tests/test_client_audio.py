@@ -8,6 +8,8 @@ import subprocess
 import wave
 from types import SimpleNamespace
 
+import pytest
+
 from voxa_client.audio import (
     WINDOWS_DEFAULT,
     EndpointDirectory,
@@ -162,3 +164,34 @@ def test_device_list_prefers_helper_ids_and_falls_back_to_sounddevice_names():
 
     without_helper = EndpointDirectory(lambda: None)
     assert list_input_devices(without_helper, Backend()) == [InputDevice(None, "Webcam", True)]
+
+
+@pytest.mark.parametrize("stream_stops", [True, False])
+def test_recorder_notices_a_microphone_that_stopped_delivering(stream_stops):
+    now = [0.0]
+    backend = FakeBackend()
+    recorder = Recorder(backend, clock=lambda: now[0])
+    assert not recorder.lost()  # not recording
+    recorder.start(14)
+    backend.callback(b"\x00\x10" * 1600)
+    now[0] = 0.9
+    backend.callback(b"\x00\x10" * 1600)
+    now[0] = 1.8
+    assert not recorder.lost()  # audio keeps arriving
+    if stream_stops:
+        backend.stream.active = False  # PortAudio ended the stream
+        assert recorder.lost()
+    now[0] = 2.0  # unplugged: more than 1 s without a block
+    assert recorder.lost()
+    with wave.open(io.BytesIO(recorder.stop())) as wav_file:
+        assert wav_file.getnframes() == 3200  # what came before is kept
+
+
+def test_recorder_gives_the_first_block_more_time():
+    now = [0.0]
+    recorder = Recorder(FakeBackend(), clock=lambda: now[0])
+    recorder.start(14)
+    now[0] = 2.9
+    assert not recorder.lost()
+    now[0] = 3.1
+    assert recorder.lost()

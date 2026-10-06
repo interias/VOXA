@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from voxa_client.inject import CTRL_V, Inserter, InsertError
+from voxa_client.inject import CTRL_V, WINDOW_CHANGED, Inserter, InsertError
 
 
 class FakeKeyboard:
@@ -118,3 +118,26 @@ def test_send_input_blocked():
     inserter, _ = make(keyboard, FakeClipboard())
     with pytest.raises(InsertError, match="Einfügen blockiert"):
         inserter.insert("Diktat")
+
+
+@pytest.mark.parametrize("same", [True, False])
+def test_text_is_pasted_only_into_the_start_window(same):
+    keyboard = FakeKeyboard(held_polls=5)  # Alt+Tab ends with releasing Alt
+    clipboard = FakeClipboard()
+    polls = []
+    inserter, _ = make(keyboard, clipboard)
+
+    def same_window():
+        polls.append(keyboard.held_polls)
+        return same
+
+    if same:
+        inserter.insert("Hallo", same_window)
+        assert keyboard.sent == [CTRL_V]
+        return
+    with pytest.raises(InsertError) as error:
+        inserter.insert("Hallo", same_window)
+    assert str(error.value) == WINDOW_CHANGED
+    assert keyboard.sent == []
+    assert clipboard.log == [("set", "Hallo")]  # stays there, previous text not restored
+    assert polls == [0]  # checked after the modifiers were released

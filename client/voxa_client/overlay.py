@@ -59,6 +59,11 @@ def transcribing_content(seconds: float) -> OverlayContent:
     return OverlayContent(TRANSCRIBING, "Transkribiert", format_duration(seconds))
 
 
+def microphone_lost_content() -> OverlayContent:
+    """Shown while what was recorded before the Diktat-Mikrofon dropped out is transcribed."""
+    return OverlayContent(TRANSCRIBING, "Mikrofon getrennt", "Das bisher Gesprochene wird eingefügt")
+
+
 def inserted_content(app: str, words: int) -> OverlayContent:
     count = f"{words} Wort" if words == 1 else f"{words} Wörter"
     subtitle = f"{app} · {count}" if app else count
@@ -141,6 +146,9 @@ class Overlay:
 
     def transcribing(self, seconds: float) -> None:
         self._dispatcher.call(lambda: self.show(transcribing_content(seconds)))
+
+    def microphone_lost(self) -> None:
+        self._dispatcher.call(lambda: self.show(microphone_lost_content()))
 
     def inserted(self, app: str, words: int) -> None:
         self._dispatcher.call(lambda: self.show(inserted_content(app, words)))

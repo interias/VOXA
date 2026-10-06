@@ -25,6 +25,7 @@ MODIFIER_TIMEOUT_SECONDS = 65.0
 POLL_SECONDS = 0.01
 SETTLE_SECONDS = 0.05
 RESTORE_DELAY_SECONDS = 0.5
+WINDOW_CHANGED = "Fenster gewechselt – Text liegt in der Zwischenablage"
 
 
 class InsertError(RuntimeError):
@@ -71,8 +72,19 @@ class Inserter:
             self._sleep(POLL_SECONDS)
         return True
 
-    def insert(self, text: str) -> None:
+    def insert(self, text: str, same_window: Callable[[], bool] = lambda: True) -> None:
+        """Paste `text`; if `same_window()` is False, only leave it on the clipboard.
+
+        The window is checked after the modifiers are released: Alt+Tab ends
+        with releasing Alt.
+        """
         released = self.wait_for_modifiers_released()
+        if not same_window():
+            try:
+                self._clipboard.set_text(text)
+            except OSError as exc:
+                raise InsertError("Zwischenablage belegt") from exc
+            raise InsertError(WINDOW_CHANGED)
         try:
             previous = self._clipboard.get_text()
         except OSError:
