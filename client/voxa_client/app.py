@@ -6,8 +6,12 @@ Threads:
 - voxa-hook: WH_KEYBOARD_LL hook with its own message loop, feeds the
   hotkey machine; the 300 ms hold timer is a threading.Timer.
 - voxa-audio: opens and closes the Diktat-Mikrofon (PortAudio calls back on
-  its own thread with the samples).
+  its own thread with the samples); a timer watches the running recording.
 - voxa-insert: engine call and insert, in order.
+- voxa-session: hidden window for screen lock, session switch and suspend;
+  they discard a running Diktat and reset the hotkey machine.
+- voxa-engine-status: checks whether the engine is reachable (start, new
+  engine URL, then every 60 s); the result goes to the tray tooltip via Tk.
 - pystray: tray icon with its own message loop; menu actions go to Tk.
 - Besprechung (meeting.py): start worker, helper reader, upload thread and
   the recovery of leftovers at start; they reach Tk via `MeetingScreens`.
@@ -17,6 +21,9 @@ from __future__ import annotations
 
 import ctypes
 import logging
+import logging.handlers
+import os
+import sys
 import threading
 import time
 import webbrowser
@@ -25,6 +32,7 @@ from pathlib import Path
 from .audio import EndpointDirectory, Recorder, SoundDeviceBackend, helper_devices, list_input_devices
 from .dictation import DictationController
 from .engine import EngineClient
+from .engine_status import EngineStatus
 from .meeting import (
     FINISHING,
     IDLE,
@@ -38,11 +46,28 @@ from .settings import DeviceChoice
 from .hook import KeyboardHook
 from .hotkey import HotkeyMachine, parse_hotkey, pass_through_events, thread_timer
 from .inject import Inserter
+from .session import SessionWatcher
 from .settings import ClientSettings, load_settings, matches_exclusion, save_settings
 from .tray import MenuEntry, Tray
-from .win32 import ForegroundWindow, Win32Clipboard, Win32Keyboard, system_uses_light_theme
+from .win32 import (
+    ForegroundWindow,
+    Win32Clipboard,
+    Win32Keyboard,
+    claim_single_instance,
+    show_message,
+    system_uses_light_theme,
+)
 
 logger = logging.getLogger(__name__)
+
+INSTANCE_MUTEX = "Local\\VOXA-Client"
+ALREADY_RUNNING = "VOXA läuft bereits (Symbol im Infobereich der Taskleiste)."
+LOG_FILE = "client.log"
+LOG_MAX_BYTES = 1_000_000
+LOG_BACKUPS = 3
+TITLE_REACHABLE = "VOXA – Engine erreichbar"
+TITLE_UNREACHABLE = "VOXA – Engine nicht erreichbar"
+ENGINE_AWAY_NOTE = "Engine nicht erreichbar – Diktat und Besprechung gehen erst, wenn sie läuft."
 
 
 class ClientApp:
@@ -78,6 +103,7 @@ class ClientApp:
         self.engine = EngineClient(self.settings.engine_url)
         self.overlay = Overlay(self.root, self.ui, level_source=lambda: self.recorder.level)
         self.tray = Tray(self.menu_entries(), light=system_uses_light_theme())
+        self.engine_status = EngineStatus(lambda: self.engine, self._engine_status_changed)
         self._create_meeting()
         self.dictation = DictationController(
             recorder=self.recorder,
@@ -89,6 +115,10 @@ class ClientApp:
             foreground=self.foreground.info,
             microphone=lambda: self.settings.dictation_microphone,
             hotkey_text=lambda: self.settings.hotkey,
+            window=self.foreground.handle,
+            on_microphone_lost=lambda: self.machine.abandon(),
+            engine_ready=self.engine_status.ready,
+            on_engine_unreachable=lambda: self.machine.abandon(),
             notify=self.tray.notify,
         )
         self.machine = HotkeyMachine(
@@ -108,7 +138,15 @@ class ClientApp:
         except OSError as exc:
             messagebox.showerror("VOXA", f"Diktat-Hotkey nicht verfügbar: {exc}")
             return 1
+        self.session = SessionWatcher(
+            on_ended=self._session_ended, on_desktop=self._session_resumed, on_woke=self.machine.reset
+        )
+        try:
+            self.session.start()
+        except OSError as exc:
+            logger.warning("%s", exc)
         self.tray.run_detached()
+        self.engine_status.restart()
         if self._settings_hint:
             self.root.after(1500, lambda: self.tray.notify(self._settings_hint))
         threading.Thread(target=self._recover_meetings, name="voxa-meeting-recovery", daemon=True).start()
@@ -116,6 +154,8 @@ class ClientApp:
             self.root.mainloop()
         finally:
             self.meeting.shutdown()
+            self.engine_status.stop()
+            self.session.stop()
             self.hook.stop()
             self.tray.stop()
             self.engine.close()
@@ -126,6 +166,7 @@ class ClientApp:
         return [
             MenuEntry("Einstellungen", lambda: self.ui.call(self.open_settings), default=True),
             MenuEntry("Web-UI öffnen", lambda: webbrowser.open(self.engine.web_url)),
+            MenuEntry("Log-Ordner öffnen", open_log_directory),
             MenuEntry(self._meeting_label, lambda: self.ui.call(self.meeting_menu_action),
                       enabled=lambda: self.meeting is None or self.meeting.state != FINISHING),
             MenuEntry("Beenden", lambda: self.ui.call(self.root.quit)),
@@ -141,6 +182,16 @@ class ClientApp:
 
     def _pass_through(self, missing: list[str]) -> None:
         self.keyboard.send(pass_through_events(self.machine.hotkey, missing))
+
+    # -- session callbacks (session thread) ------------------------------------
+
+    def _session_ended(self) -> None:
+        self.machine.reset()
+        self.dictation.discard()
+
+    def _session_resumed(self) -> None:
+        self.machine.reset()  # key-ups during the lock never reached the hook
+        self.dictation.resumed()
 
     # -- settings (Tk thread) ----------------------------------------------------
 
@@ -178,6 +229,14 @@ class ClientApp:
         if settings.engine_url != previous.engine_url:
             old, self.engine = self.engine, EngineClient(settings.engine_url)
             self.root.after(150_000, old.close)  # a running Diktat may still use it
+            self.engine_status.restart()
+
+    # -- engine status (status thread) -------------------------------------------
+
+    def _engine_status_changed(self, reachable: bool, previous: bool | None) -> None:
+        self.ui.call(lambda: self.tray.set_title(TITLE_REACHABLE if reachable else TITLE_UNREACHABLE))
+        if not reachable:
+            self.tray.notify(ENGINE_AWAY_NOTE)
 
     # -- Besprechung ---------------------------------------------------------------
 
@@ -266,6 +325,46 @@ def _enable_dpi_awareness() -> None:
         pass
 
 
+def log_directory() -> Path:
+    base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+    return Path(base) / "VOXA"
+
+
+def setup_logging(directory: Path | None = None) -> list[logging.Handler]:
+    """Rotating client.log (also under pythonw, where stderr is None), plus stderr if there is one.
+
+    Never log the text of a Diktat: it exists only in memory.
+    """
+    directory = directory or log_directory()
+    handlers: list[logging.Handler] = []
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+        handlers.append(logging.handlers.RotatingFileHandler(
+            directory / LOG_FILE, maxBytes=LOG_MAX_BYTES, backupCount=LOG_BACKUPS, encoding="utf-8"
+        ))
+    except OSError:
+        pass  # no log file; the client still runs
+    if sys.stderr is not None:
+        handlers.append(logging.StreamHandler())
+    formatter = logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s")
+    root = logging.getLogger()
+    root.setLevel(logging.INFO)
+    logging.getLogger("httpx").setLevel(logging.WARNING)  # one line per request, health every 60 s
+    for handler in handlers:
+        handler.setFormatter(formatter)
+        root.addHandler(handler)
+    return handlers
+
+
+def open_log_directory() -> None:
+    directory = log_directory()
+    directory.mkdir(parents=True, exist_ok=True)
+    os.startfile(directory)
+
+
 def main() -> int:
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    if not claim_single_instance(INSTANCE_MUTEX):
+        show_message(ALREADY_RUNNING)
+        return 0
+    setup_logging()
     return ClientApp().run()

@@ -43,7 +43,7 @@ Text erreicht mindestens 4,5:1 Kontrast. Spurfarben sind als Text nur auf `bg` b
 ## Schrift
 
 - **Geist** (400, 500, 600) für alles, **Geist Mono** (400, 500) für Zeitstempel, Dauer und Tastenkappen.
-- **Herkunft:** Die Web-UI lädt Geist zur Laufzeit von Google Fonts. Ohne Internet greifen die System-Fallbacks (Segoe UI, Cascadia Mono bzw. Consolas). Der Client nutzt Geist nur, wenn es installiert ist, sonst dieselben Fallbacks. Selbst gehostet wird die Schrift erst, wenn die Engine auf einen Server umzieht.
+- **Herkunft:** Die Engine liefert Geist und Geist Mono selbst aus (`woff2`, Latin-Untermenge, unter `/static/fonts/`, Lizenz SIL OFL 1.1 in `OFL.txt` daneben). Die Web-UI lädt nichts von fremden Servern und sieht offline genauso aus. Fehlt eine Schrift trotzdem, greifen die System-Fallbacks (Segoe UI, Cascadia Mono bzw. Consolas). Der Client nutzt Geist nur, wenn es installiert ist, sonst dieselben Fallbacks.
 - **Größen:**
 
   | Element | Größe | Gewicht | Laufweite |
@@ -83,7 +83,7 @@ Fünf Klangsäulen links neben der Wortmarke: Höhen 10, 18, 26, 18 und 12 px, j
 - **Kopf eines Transkripts:**
   - Titel H1.
   - Darunter Datum, Dauer und die Legende der Spuren (Punkt in Spurfarbe, „Ich · Mikrofon“, „Gegenüber · Systemaudio“). Die Engine kennt das Gerät des Clients nicht, deshalb nennt die Legende die Art der Quelle, nicht das Gerät.
-  - Rechts die Symbolknöpfe Suchen und Herunterladen, dazu die Hauptaktion „Transkript kopieren“.
+  - Rechts die Symbolknöpfe Löschen (mit Rückfrage, in jedem Zustand), Suchen und Herunterladen, dazu die Hauptaktion „Transkript kopieren“.
   - Darunter der Hinweis mit Haken in `ok`: „Audio nach dem Transkribieren gelöscht“.
 - **Transkript mit zwei Spuren:**
   - Oben ein Streifen mit der doppelten Wellenform, eine Zeile je Spur, eingefärbt in `me` bzw. `them`. Die Beschriftung steht in `label` mit einem Punkt in Spurfarbe davor, denn der Streifen liegt auf `aside`, und Spurfarbe als Text ist nur auf `bg` und `card` erlaubt.
@@ -98,7 +98,7 @@ Fünf Klangsäulen links neben der Wortmarke: Höhen 10, 18, 26, 18 und 12 px, j
 
   | Zustand | Zeichen | Titel | Untertitel |
   |---|---|---|---|
-  | hört zu | Wellenform in Spektrumfarben | „Hört zu“ | „Ctrl+D loslassen zum Einfügen“ |
+  | hört zu | Wellenform in Spektrumfarben | „Hört zu“ | „Strg+D loslassen zum Einfügen“ (im Dauerdiktat „Strg+D antippen zum Einfügen“) |
   | transkribiert | drei Punkte | „Transkribiert“ | Dauer |
   | eingefügt | Haken auf `ok` | „Eingefügt“ | Ziel-App und Wortzahl |
   | Fehler | | „Nicht eingefügt“ | kurze Ursache, `rec` als Akzent |
@@ -110,7 +110,7 @@ Fünf Klangsäulen links neben der Wortmarke: Höhen 10, 18, 26, 18 und 12 px, j
   - Die Fußzeile zeigt den Stand des Uploads bzw. einen Hinweis bei einem Gerätewechsel.
 - **Einwilligungsdialog „Besprechung starten“:** Karte.
   - Geräteauswahl für das Besprechungs-Mikrofon (Hinweis „wie Diktat-Mikrofon“) und die Gegenüber-Quelle (Besprechungs-App oder Wiedergabegerät).
-  - Checkbox „Alle Teilnehmenden wissen, dass ich aufnehme.“
+  - Checkbox „Alle Teilnehmenden sind mit der Aufnahme einverstanden.“
   - Knöpfe: Abbrechen (sekundär) und „Aufnahme starten“ (`rec`, weißer Punkt).
 - **Einstellungen:** Karte.
   - Diktat-Hotkey als Tastenkappen (Mono, Innenschatten unten) mit dem Hinweis „halten diktiert · antippen reicht weiter“.

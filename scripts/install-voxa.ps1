@@ -58,12 +58,11 @@ function Write-VoxaBanner {
     param([switch]$DryRun)
     $mode = if ($DryRun) { 'DRY RUN' } else { 'LIVE' }
     Write-Host ''
-    Write-Host '  __   _____  __   __   _____   ' -ForegroundColor Cyan
-    Write-Host '  \ \ / / _ \ \ \ / /  / ____|  ' -ForegroundColor Cyan
-    Write-Host '   \ V / |_| | \ V /  | (___    ' -ForegroundColor Cyan
-    Write-Host '    > < \__, |  > <    \___ \   ' -ForegroundColor Cyan
-    Write-Host '   / . \  / /  / . \   ____) |  ' -ForegroundColor Cyan
-    Write-Host '  /_/ \_\/_/  /_/ \_\ |_____/   ' -ForegroundColor Cyan
+    Write-Host '  __     _____  __  __    _     ' -ForegroundColor Cyan
+    Write-Host '  \ \   / / _ \ \ \/ /   / \    ' -ForegroundColor Cyan
+    Write-Host '   \ \ / / | | | \  /   / _ \   ' -ForegroundColor Cyan
+    Write-Host '    \ V /| |_| | /  \  / ___ \  ' -ForegroundColor Cyan
+    Write-Host '     \_/  \___/ /_/\_\/_/   \_\ ' -ForegroundColor Cyan
     Write-Host ''
     Write-Host "  Client setup  $mode" -ForegroundColor $(if ($DryRun) { 'Yellow' } else { 'Green' })
     Write-Host "  Repo          $RepoRoot" -ForegroundColor DarkGray

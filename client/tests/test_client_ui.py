@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from voxa_client.audio import InputDevice
+from voxa_client.hotkey import parse_hotkey
 from voxa_client.overlay import (
     ERROR_HIDE_MS,
     INSERTED_HIDE_MS,
@@ -19,8 +22,11 @@ from voxa_client.tray import LOGO_HEIGHTS, logo_image
 
 
 def test_overlay_states_follow_design():
-    assert listening_content("Ctrl+D", False, None).subtitle == "Ctrl+D loslassen zum Einfügen"
-    assert listening_content("Ctrl+D", True, None).subtitle == "Ctrl+D antippen zum Einfügen"
+    assert listening_content("Ctrl+D", False, None).subtitle == "Strg+D loslassen zum Einfügen"
+    assert listening_content("Ctrl+D", True, None).subtitle == "Strg+D antippen zum Einfügen"
+    assert listening_content("Ctrl+Shift+Space", False, None).subtitle == (
+        "Strg+Umschalt+Space loslassen zum Einfügen"
+    )
     assert listening_content("Ctrl+D", False, "Hinweis").subtitle == "Hinweis"
     assert transcribing_content(75.4).subtitle == "1:15"
     inserted = inserted_content("Code", 1)
@@ -58,15 +64,27 @@ def test_tray_menu_entries():
 
     app = ClientApp.__new__(ClientApp)
     labels = [entry.text() for entry in ClientApp.menu_entries(app)]
-    assert labels == ["Einstellungen", "Web-UI öffnen", "Besprechung starten…", "Beenden"]
+    assert labels == [
+        "Einstellungen", "Web-UI öffnen", "Log-Ordner öffnen", "Besprechung starten…", "Beenden"
+    ]
 
 
 def test_hotkey_from_tk_events():
-    assert hotkey_from_tk("d", 0x0004) == "Ctrl+D"
-    assert hotkey_from_tk("space", 0x0004 | 0x0001) == "Ctrl+Shift+Space"
+    assert hotkey_from_tk("d", 0x0004) == "Strg+D"
+    assert hotkey_from_tk("space", 0x0004 | 0x0001) == "Strg+Umschalt+Space"
     assert hotkey_from_tk("F9", 0x20000) == "Alt+F9"
     assert hotkey_from_tk("Control_L", 0x0004) is None
     assert hotkey_from_tk("adiaeresis", 0x0004) is None
+    assert str(parse_hotkey(hotkey_from_tk("d", 0x0004))) == "Ctrl+D"  # stored as before
+
+
+def test_settings_dialog_has_no_personal_suggestion():
+    import voxa_client.settings as settings
+    import voxa_client.settings_dialog as dialog
+
+    source = Path(dialog.__file__).read_text(encoding="utf-8")
+    assert "stefan" not in source.lower()
+    assert not hasattr(settings, "EXCLUSION_SUGGESTION")
 
 
 def test_device_options_put_windows_default_first_and_keep_missing_device():

@@ -20,7 +20,7 @@ import httpx
 import pytest
 
 from voxa_client.audio import AudioApp, InputDevice, helper_devices
-from voxa_client.engine import EngineClient, EngineRejected, EngineUnavailable
+from voxa_client.engine import EngineClient, EngineError, EngineRejected, EngineUnavailable
 from voxa_client.meeting import (
     FINISHING,
     IDLE,
@@ -37,9 +37,11 @@ from voxa_client.meeting import (
     helper_arguments,
     main_process,
     recover_meetings,
+    start_failure,
     started_devices,
 )
 from voxa_client.meeting_dialog import (
+    CONSENT_TEXT,
     SAME_AS_DICTATION,
     counterpart_line,
     counterpart_options,
@@ -48,7 +50,7 @@ from voxa_client.meeting_dialog import (
     microphone_options,
     start_allowed,
 )
-from voxa_client.meeting_overlay import devices_text, mix, upload_text
+from voxa_client.meeting_overlay import MeetingScreens, devices_text, mix, upload_text
 from voxa_client.settings import ClientSettings, DeviceChoice, load_settings, save_settings
 from voxa_client.tray import MenuEntry
 
@@ -236,7 +238,7 @@ def engine(tmp_path):
     config = EngineConfig(database_path=tmp_path / "engine.sqlite3", work_dir=tmp_path / "engine-work")
     with TestClient(create_app(config, FakeTranscriber())) as test_client:
         transport = Switchable(test_client._transport)
-        client = EngineClient("http://testserver", transport=transport)
+        client = EngineClient("http://127.0.0.1", transport=transport)
         client.transport = transport
         yield client
         client.close()
@@ -560,8 +562,34 @@ def test_engine_away_at_start_is_reported_and_starts_nothing(engine, tmp_path):
     engine.transport.down = True
     assert controller.start(REQUEST)
     assert view.failed.wait(5)
-    assert view.named("start_failed")[0][0] == "Engine: Engine nicht erreichbar"
+    assert view.named("start_failed")[0][0] == "Engine nicht erreichbar. Engine starten und erneut versuchen."
     assert starter.calls == [] and controller.state == IDLE
+
+
+def test_start_failure_names_the_cause_once_and_what_to_do():
+    assert start_failure(EngineUnavailable("Engine antwortet nicht")) == (
+        "Engine antwortet nicht. Engine prüfen und erneut versuchen."
+    )
+    assert start_failure(EngineRejected(404, "Not Found")) == (
+        "Engine lehnt ab: Not Found. Engine-URL in den Einstellungen prüfen."
+    )
+    assert start_failure(EngineError("Unerwartete Antwort der Engine")) == (
+        "Unerwartete Antwort der Engine. Engine-URL in den Einstellungen prüfen."
+    )
+
+
+def test_start_failure_without_dialog_goes_to_the_tray_without_a_double_prefix():
+    notes: list[str] = []
+    screens = MeetingScreens(lambda show: show(), lambda: None, lambda: None, notify=notes.append)
+    screens.start_failed(start_failure(EngineUnavailable("Engine nicht erreichbar")))
+    assert notes == [
+        "Besprechung nicht gestartet: Engine nicht erreichbar. Engine starten und erneut versuchen."
+    ]
+    assert notes[0].count("Engine nicht erreichbar") == 1
+
+
+def test_consent_text():
+    assert CONSENT_TEXT == "Alle Teilnehmenden sind mit der Aufnahme einverstanden."
 
 
 def test_real_pipes_stdin_stays_open_until_stop(engine, tmp_path):

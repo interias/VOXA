@@ -15,6 +15,7 @@ from collections.abc import Callable
 from ctypes import wintypes
 from dataclasses import dataclass
 
+from .hotkey import display_hotkey
 from .theme import font_families, palette
 from .win32 import apps_use_light_theme
 
@@ -52,11 +53,16 @@ def format_duration(seconds: float) -> str:
 
 def listening_content(hotkey: str, latched: bool, hint: str | None) -> OverlayContent:
     action = "antippen" if latched else "loslassen"
-    return OverlayContent(LISTENING, "Hört zu", hint or f"{hotkey} {action} zum Einfügen")
+    return OverlayContent(LISTENING, "Hört zu", hint or f"{display_hotkey(hotkey)} {action} zum Einfügen")
 
 
 def transcribing_content(seconds: float) -> OverlayContent:
     return OverlayContent(TRANSCRIBING, "Transkribiert", format_duration(seconds))
+
+
+def microphone_lost_content() -> OverlayContent:
+    """Shown while what was recorded before the Diktat-Mikrofon dropped out is transcribed."""
+    return OverlayContent(TRANSCRIBING, "Mikrofon getrennt", "Das bisher Gesprochene wird eingefügt")
 
 
 def inserted_content(app: str, words: int) -> OverlayContent:
@@ -141,6 +147,9 @@ class Overlay:
 
     def transcribing(self, seconds: float) -> None:
         self._dispatcher.call(lambda: self.show(transcribing_content(seconds)))
+
+    def microphone_lost(self) -> None:
+        self._dispatcher.call(lambda: self.show(microphone_lost_content()))
 
     def inserted(self, app: str, words: int) -> None:
         self._dispatcher.call(lambda: self.show(inserted_content(app, words)))

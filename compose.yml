@@ -3,10 +3,18 @@
 #   docker compose -f compose.yml -f compose.gpu.yml up -d
 name: voxa
 
+# Container logs rotate: at most 3 files of 10 MB per service.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   speaches:
     image: ghcr.io/speaches-ai/speaches:latest-cpu
     restart: unless-stopped
+    logging: *logging
     environment:
       # Keep the model loaded once used (-1 = never unload).
       STT_MODEL_TTL: "-1"
@@ -19,15 +27,23 @@ services:
   engine:
     build: ./engine
     restart: unless-stopped
+    logging: *logging
     depends_on:
       - speaches
     environment:
+      # Time zone of the dates in the export; the python base image ships tzdata.
+      TZ: ${TZ:-Europe/Berlin}
       VOXA_SPEACHES_URL: http://speaches:8000
       VOXA_STT_MODEL: ${VOXA_STT_MODEL:-deepdml/faster-whisper-large-v3-turbo-ct2}
       VOXA_SPEACHES_DEVICE: cpu
+      VOXA_SPEACHES_TIMEOUT: ${VOXA_SPEACHES_TIMEOUT:-120}
       VOXA_LANGUAGE: de
       VOXA_VOCABULARY: ${VOXA_VOCABULARY:-}
       VOXA_DATABASE_PATH: /data/voxa-engine.sqlite3
+      # Empty: audio under /data/audio, next to the database.
+      VOXA_WORK_DIR: ${VOXA_WORK_DIR:-}
+      # Host names besides 127.0.0.1/localhost, comma-separated (reverse proxy).
+      VOXA_ALLOWED_HOSTS: ${VOXA_ALLOWED_HOSTS:-}
     volumes:
       - voxa-data:/data
     ports:

@@ -41,7 +41,7 @@ from pathlib import Path
 from typing import Protocol
 
 from .audio import CREATE_NO_WINDOW, HELPER
-from .engine import EngineClient, EngineError, EngineRejected, EngineUnavailable
+from .engine import UNREACHABLE, EngineClient, EngineError, EngineRejected, EngineUnavailable
 from .settings import DeviceChoice
 
 logger = logging.getLogger(__name__)
@@ -57,6 +57,16 @@ MEETING_APPS = {"ms-teams.exe": "Teams", "teams.exe": "Teams (klassisch)", "zoom
 TEAMS_EXES = ("ms-teams.exe", "teams.exe")
 
 IDLE, STARTING, RECORDING, FINISHING = "idle", "starting", "recording", "finishing"
+
+
+def start_failure(exc: EngineError) -> str:
+    """What the user reads when the engine refused or missed the start of a Besprechung."""
+    if isinstance(exc, EngineUnavailable):
+        action = "Engine starten" if str(exc) == UNREACHABLE else "Engine prüfen"
+        return f"{exc}. {action} und erneut versuchen."
+    if isinstance(exc, EngineRejected):
+        return f"Engine lehnt ab: {str(exc).rstrip('.')}. Engine-URL in den Einstellungen prüfen."
+    return f"{str(exc).rstrip('.')}. Engine-URL in den Einstellungen prüfen."
 
 
 def meetings_root() -> Path:
@@ -702,7 +712,7 @@ class MeetingController:
         try:
             meeting_id = engine.besprechung_anlegen()
         except EngineError as exc:
-            self._fail_start(f"Engine: {exc}")
+            self._fail_start(start_failure(exc))
             return
         directory = self._root() / meeting_id
         try:

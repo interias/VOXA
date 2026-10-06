@@ -21,6 +21,8 @@ class EngineConfig:
     work_dir: Path | None = None
     ffmpeg: str = "ffmpeg"
     ffprobe: str = "ffprobe"
+    # Host names besides 127.0.0.1/localhost under which the engine answers.
+    allowed_hosts: tuple[str, ...] = ()
 
     @property
     def audio_dir(self) -> Path:
@@ -37,6 +39,11 @@ class EngineConfig:
             for term in env.get("VOXA_VOCABULARY", "").split(",")
             if term.strip()
         )
+        allowed_hosts = tuple(
+            host.strip().lower()
+            for host in env.get("VOXA_ALLOWED_HOSTS", "").split(",")
+            if host.strip()
+        )
         return cls(
             speaches_url=env.get("VOXA_SPEACHES_URL", DEFAULT_SPEACHES_URL).rstrip("/"),
             model=env.get("VOXA_STT_MODEL", DEFAULT_MODEL),
@@ -48,4 +55,5 @@ class EngineConfig:
             work_dir=Path(env["VOXA_WORK_DIR"]) if env.get("VOXA_WORK_DIR") else None,
             ffmpeg=env.get("VOXA_FFMPEG") or "ffmpeg",
             ffprobe=env.get("VOXA_FFPROBE") or "ffprobe",
+            allowed_hosts=allowed_hosts,
         )

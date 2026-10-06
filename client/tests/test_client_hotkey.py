@@ -8,6 +8,7 @@ from voxa_client.hotkey import (
     HotkeyError,
     HotkeyMachine,
     State,
+    display_hotkey,
     modifier_of,
     parse_hotkey,
     pass_through_events,
@@ -274,6 +275,29 @@ def test_parse_hotkey_rejects_invalid(text):
         parse_hotkey(text)
 
 
+@pytest.mark.parametrize(
+    "stored, shown",
+    [
+        ("Ctrl+D", "Strg+D"),
+        ("Ctrl+Shift+Space", "Strg+Umschalt+Space"),
+        ("Alt+Win+F9", "Alt+Win+F9"),
+        ("Strg+D", "Strg+D"),
+    ],
+)
+def test_hotkey_is_shown_with_german_modifier_names_and_stored_as_before(stored, shown):
+    assert display_hotkey(stored) == shown
+    assert parse_hotkey(shown) == parse_hotkey(stored)  # what is shown parses back
+    assert str(parse_hotkey(shown)) == str(parse_hotkey(stored))
+
+
+def test_hotkey_messages_use_german_modifier_names():
+    assert display_hotkey("Ctrl+Foo") == "Ctrl+Foo"  # invalid text is shown as typed
+    for text in ("", "D", "Shift+D"):
+        with pytest.raises(HotkeyError) as error:
+            parse_hotkey(text)
+        assert "Ctrl" not in str(error.value) and "Shift" not in str(error.value)
+
+
 def test_lost_alt_key_up_does_not_block_the_hotkey():
     h = Harness()
     h.key(LALT, True)
@@ -287,3 +311,70 @@ def test_physically_held_extra_modifier_still_blocks_the_hotkey():
     h = Harness()
     h.key(LALT, True)
     assert h.press_combo() is False  # Ctrl+Alt+D belongs to the application
+
+
+@pytest.mark.parametrize("locked", [True, False])
+def test_first_press_after_unlock_starts_a_new_diktat(locked):
+    """Ctrl+D held, Win+L, unlock, Ctrl+D: the key-ups during the lock never reached the hook."""
+    h = Harness()
+    h.press_combo()
+    h.advance(0.31)
+    assert h.calls == ["start"]
+    h.lose_key_up(LCTRL)  # D went up unseen as well
+    if locked:
+        h.machine.reset()  # session watcher: screen locked
+        assert h.machine.state == State.IDLE
+    assert h.press_combo() is True
+    h.advance(0.31)
+    if locked:
+        assert h.calls == ["start", "start"]  # no stop: the Diktat flow discards the old one
+        assert h.machine.state == State.HOLDING
+    else:
+        assert h.calls == ["start"]  # swallowed as autorepeat
+
+
+def test_reset_leaves_a_latched_diktat_without_stop():
+    h = Harness()
+    h.press_combo()
+    h.advance(0.31)
+    h.advance(61.0)
+    h.key(D, False)
+    assert h.machine.state == State.LATCHED
+    h.machine.reset()
+    assert h.machine.state == State.IDLE
+    h.key(LCTRL, False)
+    assert h.press_combo() is True
+    h.advance(0.31)
+    assert h.calls == ["start", "latched", "start"]  # the next press starts, it does not stop
+
+
+@pytest.mark.parametrize("abandoned", [True, False])
+def test_microphone_loss_while_held_swallows_the_rest_of_the_press(abandoned):
+    h = Harness()
+    h.press_combo()
+    h.advance(0.31)
+    if abandoned:
+        h.machine.abandon()  # the Diktat flow ended the Diktat itself
+    assert all(h.repeat(0.5))  # autorepeat stays swallowed
+    assert h.key(D, False) is True
+    h.key(LCTRL, False)
+    assert h.calls == (["start"] if abandoned else ["start", "stop"])
+    assert h.machine.state == State.IDLE
+
+
+@pytest.mark.parametrize("abandoned", [True, False])
+def test_microphone_loss_while_latched_lets_the_next_tap_through(abandoned):
+    h = Harness()
+    h.press_combo()
+    h.advance(0.31)
+    h.advance(61.0)
+    h.key(D, False)
+    h.key(LCTRL, False)
+    if abandoned:
+        h.machine.abandon()
+        assert h.machine.state == State.IDLE
+    h.press_combo()
+    h.advance(0.1)
+    h.key(D, False)
+    expected = ("pass", ()) if abandoned else "stop"  # a tap no longer stops a Diktat that is gone
+    assert h.calls == ["start", "latched", expected]
