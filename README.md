@@ -24,7 +24,9 @@ Die vollständige Anleitung (WSL2, Docker Engine, NVIDIA Container Toolkit) steh
 docker compose -f compose.yml -f compose.gpu.yml up -d
 ```
 
-Ohne GPU genügt `docker compose up -d` (deutlich langsamer). Die Engine ist nur von diesem Rechner aus erreichbar, die Web-UI unter <http://127.0.0.1:8080>. Die Einstellungen der Engine (`VOXA_STT_MODEL`, `VOXA_VOCABULARY`, `VOXA_ENGINE_PORT`) stehen in [.env.example](.env.example).
+Ohne GPU genügt `docker compose up -d` (deutlich langsamer). Die Engine ist nur von diesem Rechner aus erreichbar, die Web-UI unter <http://127.0.0.1:8080>. Die Einstellungen der Engine (`VOXA_STT_MODEL`, `VOXA_VOCABULARY`, `VOXA_ENGINE_PORT`, `VOXA_SPEACHES_TIMEOUT`, `VOXA_WORK_DIR`, `VOXA_ALLOWED_HOSTS`, `TZ`) stehen in [.env.example](.env.example) und in [docs/setup-wsl2.md](docs/setup-wsl2.md#4-engine-starten). Wer `VOXA_ENGINE_PORT` ändert, trägt im Client unter **Einstellungen** die passende Engine-URL ein (z. B. `http://127.0.0.1:8090`); **Web-UI öffnen** folgt dieser URL.
+
+Die Engine hat keine eigene Anmeldung und ist nur über `127.0.0.1` erreichbar. Auf einem Server gehört sie hinter einen Reverse-Proxy mit Anmeldung; dessen Hostname kommt in `VOXA_ALLOWED_HOSTS`. Andere Hostnamen weist die Engine mit 400 ab, schreibende Anfragen von Seiten fremder Herkunft (Origin) mit 403.
 
 ## Client installieren
 
@@ -33,9 +35,9 @@ Voraussetzungen: Windows 10/11, Python 3.12 oder neuer, .NET Framework 4.8 (in W
 Im Repository-Root in PowerShell:
 
 ```powershell
-.\scripts\install-voxa.ps1 -DryRun     # nur prüfen, nichts ändern
-.\scripts\install-voxa.ps1             # .venv, client\requirements.txt, VoxaCapture.exe bauen
-.\scripts\install-voxa.ps1 -Autostart  # zusätzlich Verknüpfung im Autostart-Ordner
+powershell -ExecutionPolicy Bypass -File .\scripts\install-voxa.ps1 -DryRun     # nur prüfen, nichts ändern
+powershell -ExecutionPolicy Bypass -File .\scripts\install-voxa.ps1             # .venv, client\requirements.txt, VoxaCapture.exe bauen
+powershell -ExecutionPolicy Bypass -File .\scripts\install-voxa.ps1 -Autostart  # zusätzlich Verknüpfung VOXA.lnk im Autostart-Ordner
 ```
 
 Weitere Schalter: `-ForceRecreateVenv` legt `.venv` neu an, `-VerbosePip` zeigt die volle pip-Ausgabe.
@@ -51,14 +53,14 @@ cd client
 
 ### Diktat
 
-- **Halten** des Diktat-Hotkeys (Standard `Ctrl+D`, mindestens 300 ms) startet ein Diktat. Beim Loslassen wird der Text an der Cursorposition eingefügt.
+- **Halten** des Diktat-Hotkeys (Standard Strg+D, mindestens 300 ms) startet ein Diktat. Beim Loslassen wird der Text an der Cursorposition eingefügt.
 - **Kurzes Antippen** reicht die Tastenkombination unverändert an die Anwendung weiter.
 - **Dauerdiktat**: Hältst du länger als 60 s, läuft das Diktat nach dem Loslassen weiter, bis du den Hotkey erneut antippst.
 - **Ausnahmen**: In Anwendungen auf der Ausnahmeliste (Prozessname oder Teil des Fenstertitels) greift der Hotkey gar nicht.
 
 ### Besprechung
 
-Im Tray-Menü **Besprechung starten…** wählen. Im Dialog wählst du das Besprechungs-Mikrofon (Standard: wie Diktat-Mikrofon) und die Quelle der Gegenüber-Spur (Besprechungs-App oder Wiedergabegerät) und bestätigst, dass alle Teilnehmenden über die Aufnahme informiert sind. Erst nach dieser Einwilligungsbestätigung beginnt die Aufnahme. **Besprechung beenden** im Tray-Menü stoppt sie; der Client überträgt die restlichen Abschnitte, die Engine erstellt das Transkript.
+Im Tray-Menü **Besprechung starten…** wählen. Im Dialog wählst du das Besprechungs-Mikrofon (Standard: wie Diktat-Mikrofon) und die Quelle der Gegenüber-Spur (Besprechungs-App oder Wiedergabegerät) und bestätigst: „Alle Teilnehmenden sind mit der Aufnahme einverstanden.“ Erst nach dieser Einwilligungsbestätigung beginnt die Aufnahme. **Besprechung beenden** im Tray-Menü stoppt sie; der Client überträgt die restlichen Abschnitte, die Engine erstellt das Transkript.
 
 Ist die Engine während der Besprechung nicht erreichbar, läuft die Aufnahme weiter; die Abschnitte werden später übertragen, auch nach einem Neustart des Clients.
 
@@ -66,13 +68,68 @@ Ist die Engine während der Besprechung nicht erreichbar, läuft die Aufnahme we
 
 **Web-UI öffnen** im Tray-Menü führt zu <http://127.0.0.1:8080>: Besprechungen mit Transkript und Export, **Hochladen** einer vorhandenen Aufnahme, Fachbegriffe und Diagnose.
 
+Transkripte bleiben in der Engine, bis du die Besprechung löschst. Gelöscht wird mit dem Löschknopf in der Detailansicht der Besprechung; das Löschen ist endgültig und entfernt Transkript, Wellenform und noch vorhandenes Audio.
+
+Der Tooltip des Tray-Symbols zeigt, ob die Engine erreichbar ist („VOXA – Engine erreichbar“ bzw. „VOXA – Engine nicht erreichbar“).
+
 ## Einstellungen und Daten
 
 | Was | Wo |
 |---|---|
 | Einstellungen des Clients (Diktat-Hotkey, Ausnahmen, Diktat-Mikrofon, Engine-URL) | `%APPDATA%\VOXA\client.json`, bearbeitbar über **Einstellungen** im Tray-Menü |
 | Arbeitsverzeichnis laufender Besprechungen (Abschnitte bis zur Bestätigung durch die Engine) | `%LOCALAPPDATA%\VOXA\besprechungen\<id>` |
-| Datenbank und Audio der Engine | Docker-Volume `voxa-data` |
+| Logdatei des Clients (höchstens 1 MB, dazu drei ältere Dateien `client.log.1` bis `.3`; nie mit Text eines Diktats) | `%LOCALAPPDATA%\VOXA\client.log`, Ordner über **Log-Ordner öffnen** im Tray-Menü |
+| Datenbank und Audio der Engine | Docker-Volume `voxa_voxa-data` |
+| Modell der Spracherkennung | Docker-Volume `voxa_hf-hub-cache` |
+
+## Betrieb
+
+Die Docker-Befehle laufen in WSL im Repository. Ohne GPU entfällt jeweils `-f compose.yml -f compose.gpu.yml`.
+
+### Aktualisieren
+
+```bash
+git pull
+docker compose -f compose.yml -f compose.gpu.yml up -d --build
+```
+
+`--build` baut das Engine-Image neu; die Daten in den Volumes bleiben erhalten. Danach den Client über **Beenden** im Tray-Menü schließen, `powershell -ExecutionPolicy Bypass -File .\scripts\install-voxa.ps1` erneut ausführen (neue Abhängigkeiten, Aufnahme-Helfer) und den Client wieder starten.
+
+### Backup
+
+Zu sichern ist nur das Volume `voxa_voxa-data` (Datenbank mit allen Transkripten); das Modell in `voxa_hf-hub-cache` lädt speaches beim nächsten Start neu herunter. Die Engine dafür kurz anhalten, damit die Datenbank in sich stimmig ist:
+
+```bash
+docker compose stop engine
+docker run --rm -v voxa_voxa-data:/data:ro -v "$PWD":/backup ubuntu tar czf /backup/voxa-data.tar.gz -C /data .
+docker compose start engine
+```
+
+Zurückspielen mit gestoppter Engine: `docker run --rm -v voxa_voxa-data:/data -v "$PWD":/backup ubuntu tar xzf /backup/voxa-data.tar.gz -C /data`.
+
+### Autostart
+
+Den Client startet die Verknüpfung aus `install-voxa.ps1 -Autostart`. Für die Engine siehe [docs/setup-wsl2.md](docs/setup-wsl2.md#6-autostart).
+
+### Deinstallation
+
+1. Client über **Beenden** im Tray-Menü schließen.
+2. Autostart-Verknüpfung, `.venv` und die Daten des Clients entfernen (PowerShell, im Repository-Root):
+
+   ```powershell
+   Remove-Item "$([Environment]::GetFolderPath('Startup'))\VOXA.lnk" -ErrorAction SilentlyContinue
+   Remove-Item -Recurse -Force .venv, "$env:APPDATA\VOXA", "$env:LOCALAPPDATA\VOXA"
+   ```
+
+   `%LOCALAPPDATA%\VOXA` enthält auch noch nicht übertragene Abschnitte laufender Besprechungen.
+3. Engine mit Images und Volumes entfernen (WSL). Die Volumes enthalten alle Transkripte; vorher ein Backup ziehen, falls sie noch gebraucht werden.
+
+   ```bash
+   docker compose -f compose.yml -f compose.gpu.yml down --rmi all
+   docker volume rm voxa_voxa-data voxa_hf-hub-cache
+   ```
+
+4. Das Repository-Verzeichnis löschen.
 
 ## Entwicklung
 
