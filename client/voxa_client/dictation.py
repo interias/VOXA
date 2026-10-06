@@ -11,6 +11,8 @@ stays on the clipboard. Locking the screen, switching the session or suspending
 discards the Diktat (`discard`), including one still being transcribed.
 A timer checks the running recording; if the Diktat-Mikrofon stops delivering
 audio, the Diktat ends at once and what was recorded so far is inserted.
+When the engine was last seen unreachable and a short check confirms it, the
+Diktat does not start: no microphone, the overlay shows the error at once.
 """
 
 from __future__ import annotations
@@ -22,7 +24,7 @@ from collections.abc import Callable
 from typing import Protocol
 
 from .audio import AudioError, EndpointDirectory, Recorder, resolve_input_device
-from .engine import EngineClient, EngineError
+from .engine import UNREACHABLE, EngineClient, EngineError
 from .hotkey import Schedule, thread_timer
 from .inject import Inserter, InsertError
 from .settings import DeviceChoice
@@ -93,6 +95,8 @@ class DictationController:
         hotkey_text: Callable[[], str],
         window: Callable[[], int] = lambda: 0,
         on_microphone_lost: Callable[[], None] = lambda: None,
+        engine_ready: Callable[[], bool] = lambda: True,
+        on_engine_unreachable: Callable[[], None] = lambda: None,
         schedule: Schedule = thread_timer,
         notify: Callable[[str], None] = lambda message: None,
         audio_worker=None,
@@ -109,6 +113,8 @@ class DictationController:
         self._hotkey_text = hotkey_text
         self._window = window
         self._on_microphone_lost = on_microphone_lost
+        self._engine_ready = engine_ready
+        self._on_engine_unreachable = on_engine_unreachable
         self._schedule = schedule
         self._notify = notify
         self._audio = audio_worker or SerialWorker("voxa-audio")
@@ -145,6 +151,10 @@ class DictationController:
 
     def _start(self, window: int) -> None:
         if self._recorder.active:
+            return
+        if not self._engine_ready():  # may check the engine briefly; never on the hook thread
+            self._on_engine_unreachable()
+            self._overlay.error(UNREACHABLE)
             return
         choice = self._microphone()
         try:

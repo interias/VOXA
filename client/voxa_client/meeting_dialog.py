@@ -2,7 +2,7 @@
 
 Besprechungs-Mikrofon (default „wie Diktat-Mikrofon“), Gegenüber-Quelle
 (Besprechungs-App or Wiedergabegerät; Teams when it runs), the checkbox
-„Alle Teilnehmenden wissen, dass ich aufnehme.“ and „Aufnahme starten“, which
+„Alle Teilnehmenden sind mit der Aufnahme einverstanden.“ and „Aufnahme starten“, which
 stays disabled until the box is ticked. Under each choice the dialog names the
 device that will really record, including the fallback to the Windows-Standard
 for a device that is gone. Runs on the Tk thread; the device lists are loaded
@@ -25,7 +25,7 @@ from .win32 import apps_use_light_theme
 SAME_AS_DICTATION = "Wie Diktat-Mikrofon"
 APP_PREFIX = "Besprechungs-App: "
 DEVICE_PREFIX = "Wiedergabegerät: "
-CONSENT_TEXT = "Alle Teilnehmenden wissen, dass ich aufnehme."
+CONSENT_TEXT = "Alle Teilnehmenden sind mit der Aufnahme einverstanden."
 
 
 @dataclass(frozen=True)

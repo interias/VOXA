@@ -25,6 +25,8 @@ LATCH_SECONDS = 60.0
 
 MODIFIER_ORDER = ("ctrl", "shift", "alt", "win")
 MODIFIER_LABELS = {"ctrl": "Ctrl", "shift": "Shift", "alt": "Alt", "win": "Win"}
+# Shown to the user (German keyboard); the settings file keeps `MODIFIER_LABELS`.
+MODIFIER_DISPLAY = {"ctrl": "Strg", "shift": "Umschalt", "alt": "Alt", "win": "Win"}
 MODIFIER_VKS = {
     "ctrl": (0x11, 0xA2, 0xA3),
     "shift": (0x10, 0xA0, 0xA1),
@@ -91,15 +93,29 @@ class Hotkey:
         parts = [MODIFIER_LABELS[name] for name in MODIFIER_ORDER if name in self.modifiers]
         return "+".join([*parts, self.key])
 
+    @property
+    def display(self) -> str:
+        """The combination as shown to the user, e.g. `Strg+D`."""
+        parts = [MODIFIER_DISPLAY[name] for name in MODIFIER_ORDER if name in self.modifiers]
+        return "+".join([*parts, self.key])
 
-DEFAULT_HOTKEY = "Ctrl+D"
+
+DEFAULT_HOTKEY = "Ctrl+D"  # stored form; shown as `Strg+D`
+
+
+def display_hotkey(text: str) -> str:
+    """Hotkey text as shown to the user (`Ctrl+D` -> `Strg+D`); invalid text stays as it is."""
+    try:
+        return parse_hotkey(text).display
+    except HotkeyError:
+        return text
 
 
 def parse_hotkey(text: str) -> Hotkey:
     """Parse `Ctrl+Shift+Space` style text (German key names accepted)."""
     parts = [part.strip() for part in (text or "").split("+")]
     if not text or not text.strip() or any(not part for part in parts):
-        raise HotkeyError("Gib eine Tastenkombination ein, z. B. Ctrl+D.")
+        raise HotkeyError("Gib eine Tastenkombination ein, z. B. Strg+D.")
     modifiers: set[str] = set()
     key: str | None = None
     for part in parts:
@@ -117,10 +133,10 @@ def parse_hotkey(text: str) -> Hotkey:
         raise HotkeyError("Es fehlt eine Taste neben den Zusatztasten.")
     if not modifiers and key not in _STANDALONE_KEYS:
         raise HotkeyError(
-            "Der Diktat-Hotkey braucht eine Zusatztaste (Ctrl, Shift, Alt oder Win)."
+            "Der Diktat-Hotkey braucht eine Zusatztaste (Strg, Umschalt, Alt oder Win)."
         )
     if modifiers == {"shift"} and key not in _STANDALONE_KEYS:
-        raise HotkeyError("Shift allein würde das Schreiben verzögern. Nimm Ctrl, Alt oder Win dazu.")
+        raise HotkeyError("Umschalt allein würde das Schreiben verzögern. Nimm Strg, Alt oder Win dazu.")
     return Hotkey(frozenset(modifiers), key)
 
 

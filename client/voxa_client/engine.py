@@ -11,6 +11,8 @@ import httpx
 logger = logging.getLogger(__name__)
 
 DIKTAT_TIMEOUT_SECONDS = 120.0
+HEALTH_TIMEOUT_SECONDS = 3.0
+UNREACHABLE = "Engine nicht erreichbar"
 
 
 class EngineError(RuntimeError):
@@ -70,7 +72,7 @@ class EngineClient:
             raise EngineError("Engine antwortet nicht") from exc
         except httpx.HTTPError as exc:
             logger.warning("Engine nicht erreichbar: %s", exc)
-            raise EngineError("Engine nicht erreichbar") from exc
+            raise EngineError(UNREACHABLE) from exc
         if response.status_code != 200:
             logger.warning("Engine-Fehler %s: %s", response.status_code, response.text[:300])
             message = _STATUS_MESSAGES.get(response.status_code)
@@ -83,10 +85,10 @@ class EngineClient:
         except (ValueError, KeyError, TypeError) as exc:
             raise EngineError("Unerwartete Antwort der Engine") from exc
 
-    def health(self) -> dict | None:
+    def health(self, timeout: float = HEALTH_TIMEOUT_SECONDS) -> dict | None:
         """Health document, or None when the engine is not reachable."""
         try:
-            response = self._client.get("/api/health", timeout=5.0)
+            response = self._client.get("/api/health", timeout=timeout)
             response.raise_for_status()
             return response.json()
         except (httpx.HTTPError, ValueError):
@@ -144,7 +146,7 @@ class EngineClient:
         except httpx.TimeoutException as exc:
             raise EngineUnavailable("Engine antwortet nicht") from exc
         except httpx.HTTPError as exc:
-            raise EngineUnavailable("Engine nicht erreichbar") from exc
+            raise EngineUnavailable(UNREACHABLE) from exc
         if response.status_code >= 500:
             logger.warning("Engine-Fehler %s: %s", response.status_code, response.text[:300])
             raise EngineUnavailable(f"Engine-Fehler (HTTP {response.status_code})")
