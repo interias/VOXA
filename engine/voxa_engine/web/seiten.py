@@ -11,6 +11,7 @@ import re
 from html import escape
 
 from .. import __version__
+from ..besprechung import TITEL_MAX
 from .export import dauer_text, datum_text, titel_text, transkript_text, zeitstempel
 
 # Main navigation: (key, label, href); pages pass their key as `aktiv`.
@@ -66,6 +67,11 @@ _ICONS = {
         '<path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/>'
     ),
     "wiederholen": '<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/>',
+    "umbenennen": (
+        '<path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352'
+        'a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/><path d="m15 5 4 4"/>'
+    ),
+    "beenden": '<rect width="14" height="14" x="5" y="5" rx="2"/>',
 }
 
 
@@ -218,7 +224,7 @@ def seitenleiste(besprechungen: list[dict], ausgewaehlt: str | None, suche: str)
         aktuell = besprechung["id"] == ausgewaehlt
         chip = '<span class="chip">Gemischte Spur</span>' if _ist_gemischt(besprechung) else ""
         eintraege.append(
-            f'<li data-titel="{e(titel.lower())}"><a class="eintrag{" eintrag--ausgewaehlt" if aktuell else ""}"'
+            f'<li data-id="{e(besprechung["id"])}" data-titel="{e(titel.lower())}"><a class="eintrag{" eintrag--ausgewaehlt" if aktuell else ""}"'
             f' href="/besprechungen/{e(besprechung["id"])}"{_AKTUELL if aktuell else ""}>'
             f'<span class="eintrag__titel">{e(titel)}</span>'
             f'<span class="eintrag__meta">{_meta(besprechung)}</span>'
@@ -234,8 +240,8 @@ def seitenleiste(besprechungen: list[dict], ausgewaehlt: str | None, suche: str)
     return f"""<aside class="seitenleiste" id="seitenleiste" aria-label="Besprechungen">
 <h2 class="versal">Besprechungen</h2>
 <form class="listensuche" role="search" action="/besprechungen" method="get">
-<label class="sr-only" for="listensuche">Besprechungen nach Titel suchen</label>
-{icon("suchen")}<input id="listensuche" type="search" name="q" value="{e(suche)}" placeholder="Titel suchen" autocomplete="off">
+<label class="sr-only" for="listensuche">Besprechungen nach Titel oder Transkript suchen</label>
+{icon("suchen")}<input id="listensuche" type="search" name="q" value="{e(suche)}" placeholder="Titel oder Transkript suchen" autocomplete="off">
 </form>
 {liste}
 <p class="leer" data-liste-leer hidden>Keine Besprechung passt.</p>
@@ -321,6 +327,40 @@ def _legende(besprechung: dict) -> str:
     )
 
 
+def _laufend_aktionen(besprechung: dict, basis: str) -> str:
+    """Beenden and Verwerfen of a `laeuft` Besprechung, e.g. one whose client is gone."""
+    titel = titel_text(besprechung)
+    if _ist_gemischt(besprechung):
+        warnung = "Läuft das Hochladen noch, lehnt die Engine die Datei danach ab."
+    else:
+        warnung = (
+            "Nimmt der VOXA-Client diese Besprechung noch auf, "
+            "lehnt die Engine seine weiteren Abschnitte danach ab."
+        )
+    beenden = f"„{titel}“ beenden und transkribieren?\n{warnung}"
+    verwerfen = f"„{titel}“ verwerfen?\nEs entsteht kein Transkript, das Audio wird gelöscht. {warnung}"
+    return f"""<div class="formular__fuss">
+<span class="rueckmeldung" role="status" data-rueckmeldung></span>
+<button class="knopf knopf--sekundaer" type="button" data-aktion="{basis}/abbrechen" data-frage="{e(verwerfen)}">{icon("schliessen")}<span>Verwerfen</span></button>
+<button class="knopf knopf--primaer" type="button" data-aktion="{basis}/beenden" data-frage="{e(beenden)}">{icon("beenden")}<span>Beenden</span></button>
+</div>"""
+
+
+def _titelzeile(besprechung: dict, basis: str) -> str:
+    """H1 with a button that swaps it for a field; voxa.js saves it via PATCH."""
+    titel = titel_text(besprechung)
+    return f"""<div class="titelzeile">
+<h1>{e(titel)}</h1>
+<button class="symbolknopf" type="button" data-umbenennen aria-controls="umbenennen" aria-expanded="false" aria-label="Titel ändern" title="Titel ändern">{icon("umbenennen")}</button>
+</div>
+<form id="umbenennen" class="umbenennen" data-umbenennen-formular="{basis}" hidden>
+<label class="sr-only" for="titelfeld">Titel der Besprechung</label>
+<input id="titelfeld" class="feld" type="text" name="titel" value="{e(titel)}" maxlength="{TITEL_MAX}" required autocomplete="off">
+<span class="meta">Enter speichert, Esc bricht ab</span>
+<span class="rueckmeldung" role="status" data-rueckmeldung></span>
+</form>"""
+
+
 def besprechung_detail(
     besprechung: dict,
     transkript: dict | None,
@@ -368,11 +408,14 @@ def besprechung_detail(
         hauptteil = f"""<div class="karte zustand">
 <p>{status_html(besprechung)}</p>
 <p>Die Aufnahme wird hochgeladen und in Abschnitte umgewandelt. Danach wird sie transkribiert.</p>
+{_laufend_aktionen(besprechung, basis)}
 </div>"""
     elif status == "laeuft":
         hauptteil = f"""<div class="karte zustand">
 <p>{status_html(besprechung)}</p>
 <p>Die Besprechung läuft. Eingegangen: {besprechung["abschnitte_eingegangen"]} Abschnitte, transkribiert: {besprechung["abschnitte_transkribiert"]}.</p>
+<p class="meta">Läuft im VOXA-Client keine Aufnahme mehr, beende die Besprechung hier oder verwirf sie.</p>
+{_laufend_aktionen(besprechung, basis)}
 </div>"""
     elif status == "wird_transkribiert":
         hauptteil = f"""<div class="karte zustand">
@@ -404,7 +447,7 @@ def besprechung_detail(
     return f"""<article class="ansicht">
 <header class="kopf">
 <div class="kopf__text">
-<h1>{e(titel_text(besprechung))}</h1>
+{_titelzeile(besprechung, basis)}
 <p class="meta">{_meta(besprechung)}<span class="legenden">{_legende(besprechung)}</span></p>
 </div>
 {aktionen}
@@ -447,7 +490,7 @@ def hochladen() -> str:
 <span class="meta" data-dateiname>MP4, WAV oder M4A</span>
 </label>
 <label class="feldname" for="titel">Titel (optional, sonst der Dateiname)</label>
-<input id="titel" class="feld" type="text" name="titel" autocomplete="off">
+<input id="titel" class="feld" type="text" name="titel" maxlength="{TITEL_MAX}" autocomplete="off">
 <div class="formular__fuss">
 <span class="rueckmeldung" role="status" data-rueckmeldung></span>
 <button class="knopf knopf--primaer" type="submit">{icon("hochladen")}<span>Hochladen</span></button>
@@ -456,6 +499,7 @@ def hochladen() -> str:
 <div class="verlauf" data-verlauf hidden>
 <ol class="schritte">{schritte}</ol>
 <p class="rueckmeldung" role="status" aria-live="polite" data-meldung></p>
+<p class="meta" data-schliessen-hinweis hidden>Die Datei ist übertragen. Du kannst diese Seite schließen, das Transkript entsteht in der Engine weiter und steht danach unter Besprechungen.</p>
 <div class="formular__fuss">
 <button class="knopf knopf--sekundaer" type="button" data-abbrechen>{icon("schliessen")}<span>Abbrechen</span></button>
 <a class="knopf knopf--primaer" href="/besprechungen" data-zum-transkript hidden><span>Zum Transkript</span></a>

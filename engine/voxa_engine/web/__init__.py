@@ -36,10 +36,15 @@ def _html(body: str, status_code: int = 200) -> HTMLResponse:
 
 
 def _liste(request: Request, suche: str) -> list[dict]:
-    besprechungen = _pipeline(request).liste()
+    """Title or Transkript contains `suche`; the date title of an untitled one counts too."""
+    pipeline = _pipeline(request)
+    besprechungen = pipeline.liste()
     if suche:
+        treffer = {besprechung["id"] for besprechung in pipeline.liste(suche)}
         needle = suche.lower()
-        besprechungen = [b for b in besprechungen if needle in titel_text(b).lower()]
+        besprechungen = [
+            b for b in besprechungen if b["id"] in treffer or needle in titel_text(b).lower()
+        ]
     return besprechungen
 
 

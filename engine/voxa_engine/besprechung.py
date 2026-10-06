@@ -36,6 +36,7 @@ SPRECHER = {"eigene": "Ich", "gegenueber": "Gegenüber", "gemischt": None}
 SPUREN = tuple(SPRECHER)
 AUFGENOMMENE_SPUREN = ("eigene", "gegenueber")
 TERMINAL_STATUS = ("fertig", "fehler", "abgebrochen")
+TITEL_MAX = 200
 
 _SUFFIX = re.compile(r"\.[A-Za-z0-9]{1,5}")
 
@@ -127,6 +128,7 @@ class BesprechungPipeline:
         # Recorded: Eigene + Gegenüber-Spur; uploaded: one Gemischte Spur (CONTEXT.md).
         if sorted(spuren) not in (sorted(AUFGENOMMENE_SPUREN), ["gemischt"]):
             raise BesprechungError(400, "Ungültige Spuren.")
+        titel = _titel(titel) if titel and titel.strip() else None
         besprechung_id = uuid.uuid4().hex
         with self._lock, self._db:
             self._db.execute(
@@ -139,18 +141,38 @@ class BesprechungPipeline:
             )
             return self._snapshot(besprechung_id)
 
-    def liste(self) -> list[dict]:
+    def liste(self, suche: str = "") -> list[dict]:
+        """Newest first; `suche` matches the stored title or any Transkript segment."""
+        # `%` and `_` are literal; `casefold` (db.py) makes it case-insensitive beyond ASCII.
+        muster = "%" + re.sub(r"[!%_]", lambda zeichen: "!" + zeichen.group(), suche.casefold()) + "%"
         with self._lock:
             rows = self._db.execute(
-                """SELECT id FROM besprechungen WHERE user_id = ?
+                """SELECT id FROM besprechungen b WHERE user_id = ? AND (
+                       ? = '' OR casefold(titel) LIKE ? ESCAPE '!'
+                       OR EXISTS (
+                           SELECT 1 FROM transkript_segmente t
+                           JOIN transkripte k ON k.id = t.transkript_id
+                           WHERE k.besprechung_id = b.id AND casefold(t.text) LIKE ? ESCAPE '!'))
                    ORDER BY erstellt_am DESC, rowid DESC""",
-                (self._user_id,),
+                (self._user_id, suche, muster, muster),
             ).fetchall()
             return [self._snapshot(row["id"]) for row in rows]
 
     def abrufen(self, besprechung_id: str) -> dict:
         with self._lock:
             self._require(besprechung_id)
+            return self._snapshot(besprechung_id)
+
+    def umbenennen(self, besprechung_id: str, titel: str) -> dict:
+        """Set the title in any status; empty or longer than `TITEL_MAX` is refused (422)."""
+        titel = _titel(titel)
+        with self._lock:
+            self._require(besprechung_id)
+            with self._db:
+                self._db.execute(
+                    "UPDATE besprechungen SET titel = ? WHERE id = ?", (titel, besprechung_id)
+                )
+            self._notify(besprechung_id)
             return self._snapshot(besprechung_id)
 
     def abschnitt_annehmen(
@@ -723,6 +745,15 @@ class BesprechungPipeline:
             ],
             "umwandlung": umwandlung.zustand() if umwandlung is not None else None,
         }
+
+
+def _titel(titel: str) -> str:
+    titel = titel.strip()
+    if not titel:
+        raise BesprechungError(422, "Der Titel darf nicht leer sein.")
+    if len(titel) > TITEL_MAX:
+        raise BesprechungError(422, f"Der Titel darf höchstens {TITEL_MAX} Zeichen lang sein.")
+    return titel
 
 
 def _abschnitt_json(row: sqlite3.Row, besprechung_id: str, art: str) -> dict:

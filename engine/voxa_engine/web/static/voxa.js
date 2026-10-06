@@ -61,19 +61,41 @@
     }
   });
 
-  // Live filter of the list by title (the form also works without JS).
+  // Live filter of the list: the title right away, the Transkript through the API
+  // (the form also works without JS).
   const listensuche = document.getElementById("listensuche");
   if (listensuche) {
     const leer = document.querySelector("[data-liste-leer]");
-    listensuche.addEventListener("input", function () {
-      const needle = listensuche.value.trim().toLowerCase();
+    let warten = null;
+    let anfrage = 0;
+    function filtern(needle, treffer) {
       let sichtbar = 0;
       document.querySelectorAll(".liste > li").forEach(function (li) {
-        const passt = !needle || li.dataset.titel.indexOf(needle) !== -1;
+        const passt = !needle || li.dataset.titel.indexOf(needle) !== -1 ||
+          Boolean(treffer && treffer.has(li.dataset.id));
         li.hidden = !passt;
         if (passt) sichtbar += 1;
       });
-      if (leer) leer.hidden = sichtbar > 0 || !document.querySelector(".liste");
+      // "nothing found" only once the Transkript search answered
+      if (leer) leer.hidden = sichtbar > 0 || !document.querySelector(".liste") || Boolean(needle && !treffer);
+    }
+    listensuche.addEventListener("input", function () {
+      const needle = listensuche.value.trim().toLowerCase();
+      const nummer = ++anfrage;
+      filtern(needle, null);
+      clearTimeout(warten);
+      if (!needle) return;
+      warten = setTimeout(function () {
+        fetch("/api/besprechungen?q=" + encodeURIComponent(listensuche.value.trim()), { cache: "no-store" })
+          .then(function (response) { return response.json(); })
+          .then(function (body) {
+            if (nummer !== anfrage) return;
+            filtern(needle, new Set(body.besprechungen.map(function (b) { return b.id; })));
+          })
+          .catch(function () {
+            if (nummer === anfrage) filtern(needle, new Set());
+          });
+      }, 250);
     });
   }
 
@@ -265,6 +287,63 @@
     });
   }
 
+  // Rename inline: the button swaps the H1 for a field; Enter saves (PATCH), Esc cancels.
+  const umbenennen = document.querySelector("[data-umbenennen]");
+  const umbenennenFormular = document.querySelector("[data-umbenennen-formular]");
+  if (umbenennen && umbenennenFormular) {
+    const zeile = umbenennen.parentElement;
+    const titelfeld = umbenennenFormular.querySelector("input");
+    const meldung = umbenennenFormular.querySelector("[data-rueckmeldung]");
+    const bisher = titelfeld.value;
+    function bearbeiten(offen) {
+      zeile.hidden = offen;
+      umbenennenFormular.hidden = !offen;
+      umbenennen.setAttribute("aria-expanded", String(offen));
+      meldung.textContent = "";
+      if (offen) { titelfeld.focus(); titelfeld.select(); }
+      else { titelfeld.value = bisher; umbenennen.focus(); }
+    }
+    umbenennen.addEventListener("click", function () { bearbeiten(true); });
+    titelfeld.addEventListener("keydown", function (event) {
+      if (event.key === "Escape") { event.stopPropagation(); bearbeiten(false); }
+    });
+    umbenennenFormular.addEventListener("submit", function (event) {
+      event.preventDefault();
+      const titel = titelfeld.value.trim();
+      if (titel === bisher) { bearbeiten(false); return; }
+      titelfeld.disabled = true;
+      fetch(umbenennenFormular.dataset.umbenennenFormular, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ titel: titel }),
+      })
+        .then(antwortLesen)
+        .then(function () { window.location.reload(); })  // H1, list, copy text and file name
+        .catch(function (error) {
+          titelfeld.disabled = false;
+          titelfeld.focus();
+          meldung.textContent = error.message;
+        });
+    });
+  }
+
+  // Beenden / Verwerfen of a running Besprechung after asking (e.g. its client is gone).
+  document.querySelectorAll("[data-aktion]").forEach(function (knopf) {
+    const meldung = knopf.parentElement.querySelector("[data-rueckmeldung]");
+    knopf.addEventListener("click", function () {
+      if (!window.confirm(knopf.dataset.frage)) return;
+      knopf.disabled = true;
+      meldung.textContent = "";
+      fetch(knopf.dataset.aktion, { method: "POST" })
+        .then(antwortLesen)
+        .then(function () { window.location.reload(); })
+        .catch(function (error) {
+          knopf.disabled = false;
+          meldung.textContent = error.message;
+        });
+    });
+  });
+
   // Transcribe a failed Besprechung again (its audio is still there).
   const erneut = document.querySelector("[data-erneut]");
   if (erneut) {
@@ -297,6 +376,7 @@
     const meldung = verlauf.querySelector("[data-meldung]");
     const abbrechenKnopf = verlauf.querySelector("[data-abbrechen]");
     const zumTranskript = verlauf.querySelector("[data-zum-transkript]");
+    const schliessenHinweis = verlauf.querySelector("[data-schliessen-hinweis]");
     let datei = null;
     let besprechungId = null;
     let upload = null;
@@ -335,6 +415,7 @@
       if (quelle) { quelle.close(); quelle = null; }
       meldung.textContent = text;
       meldung.classList.toggle("ist-ok", ok);
+      schliessenHinweis.hidden = true;
       abbrechenKnopf.hidden = true;
       zumTranskript.hidden = !ok;
       if (!ok) {
@@ -416,6 +497,7 @@
         if (anfrage.status === 202) {
           schritt("hochladen", 100, "fertig");
           meldung.textContent = "Wird umgewandelt …";
+          schliessenHinweis.hidden = false;
           verfolgen();
         } else {
           ende(typeof body.detail === "string" ? body.detail : "Hochladen fehlgeschlagen.", false);
@@ -440,11 +522,12 @@
       abbrechenKnopf.hidden = false;
       abbrechenKnopf.disabled = false;
       zumTranskript.hidden = true;
+      schliessenHinweis.hidden = true;
       meldung.classList.remove("ist-ok");
       meldung.textContent = "Wird hochgeladen …";
       ["hochladen", "umwandeln", "transkribieren"].forEach(function (key) { schritt(key, 0, "wartet"); });
       schritt("hochladen", 0, "laeuft");
-      const titel = titelFeld.value.trim() || datei.name.replace(/\.[^.]+$/, "");
+      const titel = (titelFeld.value.trim() || datei.name.replace(/\.[^.]+$/, "")).slice(0, titelFeld.maxLength);
       fetch("/api/besprechungen", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -465,6 +548,9 @@
 
     abbrechenKnopf.addEventListener("click", function () {
       if (vorbei) return;
+      const frage = "Hochladen abbrechen?\nDie Besprechung wird verworfen: Es entsteht kein Transkript, " +
+        "die bereits übertragene Datei wird gelöscht.";
+      if (!window.confirm(frage) || vorbei) return;
       if (!besprechungId) { ende("Abgebrochen.", false); return; }
       abbrechenKnopf.disabled = true;
       const laufend = upload;

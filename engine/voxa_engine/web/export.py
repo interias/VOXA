@@ -57,8 +57,8 @@ def transkript_markdown(besprechung: dict, transkript: dict) -> str:
 
 
 def dateiname(besprechung: dict, endung: str) -> str:
-    """ASCII-safe file name from date and title, e.g. `2026-10-05-abstimmung.md`."""
-    datum = lokale_zeit(besprechung["erstellt_am"]).strftime("%Y-%m-%d")
+    """ASCII-safe file name from start time and title, e.g. `2026-10-05-1430-abstimmung.md`."""
+    datum = lokale_zeit(besprechung["erstellt_am"]).strftime("%Y-%m-%d-%H%M")
     titel = (besprechung["titel"] or "").translate(_UMLAUTE)
     titel = unicodedata.normalize("NFKD", titel).encode("ascii", "ignore").decode("ascii")
     slug = re.sub(r"[^a-z0-9]+", "-", titel.lower()).strip("-")[:60].rstrip("-")

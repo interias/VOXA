@@ -165,6 +165,7 @@ class MeetingRequest:
     microphone: DeviceChoice
     counterpart: CounterpartSource
     consent: bool  # Einwilligungsbestätigung
+    titel: str | None = None  # None: the engine's standard title
 
 
 def helper_arguments(out_dir: Path, request: MeetingRequest, section_seconds: float | None = None) -> list[str]:
@@ -710,7 +711,7 @@ class MeetingController:
             self._fail_start(str(exc))
             return
         try:
-            meeting_id = engine.besprechung_anlegen()
+            meeting_id = engine.besprechung_anlegen(request.titel)
         except EngineError as exc:
             self._fail_start(start_failure(exc))
             return
@@ -750,12 +751,20 @@ class MeetingController:
             self._set_state(IDLE)
         self._view.start_failed(message)
 
-    def _abandon(self, engine: EngineClient, meeting_id: str, directory: Path) -> None:
-        """Start failed: nothing was recorded, so the Besprechung is discarded."""
+    def _abandon(
+        self, engine: EngineClient, meeting_id: str, directory: Path, recorded: bool = False
+    ) -> None:
+        """Start failed: without audio the Besprechung is deleted, so no „Abgebrochen“ stays.
+
+        If the helper already reported an Abschnitt, it is only discarded (`abbrechen`).
+        """
         try:
-            engine.besprechung_abbrechen(meeting_id)
+            if recorded:
+                engine.besprechung_abbrechen(meeting_id)
+            else:
+                engine.besprechung_loeschen(meeting_id)
         except EngineError as exc:
-            logger.warning("Besprechung %s nicht abgebrochen: %s", meeting_id, exc)
+            logger.warning("Besprechung %s nicht verworfen: %s", meeting_id, exc)
         try:
             directory.rmdir()
         except OSError:
@@ -830,8 +839,9 @@ class MeetingController:
             return
         if not session.started:
             session.uploader.close()
+            recorded = any(session.journal.next_for(track)[0] for track in TRACKS)
             session.journal.remove()
-            self._abandon(self._engine(), session.journal.meeting_id, session.directory)
+            self._abandon(self._engine(), session.journal.meeting_id, session.directory, recorded)
             code = session.exit_code
             self._fail_start(session.start_error or f"Aufnahme-Helfer beendet (Exit {code})")
             return

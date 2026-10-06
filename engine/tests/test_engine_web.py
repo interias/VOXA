@@ -358,7 +358,7 @@ def test_download_md_and_txt(tmp_path):
     client, app = make_client(tmp_path)
     besprechung = fertige_besprechung(client, app, titel="Übergabe: Größe/Test")
     datum = datum_text(besprechung["erstellt_am"])
-    tag = lokale_zeit(besprechung["erstellt_am"]).strftime("%Y-%m-%d")
+    tag = lokale_zeit(besprechung["erstellt_am"]).strftime("%Y-%m-%d-%H%M")
 
     txt = client.get(f"/api/besprechungen/{besprechung['id']}/transkript.txt")
     assert txt.status_code == 200
@@ -388,7 +388,7 @@ def test_download_md_and_txt(tmp_path):
 def test_download_gemischte_spur_and_errors(tmp_path):
     client, app = make_client(tmp_path)
     besprechung = gemischte_besprechung(client, app)
-    tag = lokale_zeit(besprechung["erstellt_am"]).strftime("%Y-%m-%d")
+    tag = lokale_zeit(besprechung["erstellt_am"]).strftime("%Y-%m-%d-%H%M")
 
     txt = client.get(f"/api/besprechungen/{besprechung['id']}/transkript.txt")
     assert txt.text.endswith("\n\n[00:01] Erster Satz.\n[00:03] Zweiter Satz.\n")
@@ -415,7 +415,11 @@ def test_untitled_besprechung_gets_a_date_title_and_file_name(tmp_path):
     txt = client.get(f"/api/besprechungen/{besprechung['id']}/transkript.txt")
     assert txt.text.startswith(f"Besprechung vom {tag.strftime('%d.%m.%Y')}\n")
     assert txt.headers["content-disposition"] == (
-        f'attachment; filename="{tag.strftime("%Y-%m-%d")}-besprechung.txt"'
+        f'attachment; filename="{tag.strftime("%Y-%m-%d-%H%M")}-besprechung.txt"'
+    )
+    # JJJJ-MM-TT-HHMM: two Besprechungen of one day get different names
+    assert re.fullmatch(
+        r'attachment; filename="\d{4}-\d{2}-\d{2}-\d{4}-besprechung\.txt"', txt.headers["content-disposition"]
     )
     assert f"<h1>Besprechung vom {tag.strftime('%d.%m.%Y')}</h1>" in client.get(
         f"/besprechungen/{besprechung['id']}"
@@ -458,6 +462,112 @@ def test_fehler_with_audio_offers_erneut_transkribieren(tmp_path):
     app.state.besprechungen.wait_idle()
     page = client.get(f"/besprechungen/{besprechung['id']}").text
     assert "Transkript kopieren" in page and "Erneut transkribieren" not in page
+
+
+# -- Besprechungen verwalten: Beenden/Verwerfen, Umbenennen, Suche -------------------
+
+
+AKTION = re.compile(r'data-aktion="([^"]+)" data-frage="([^"]*)"')
+
+
+def test_running_besprechung_offers_beenden_and_verwerfen_with_a_warning(tmp_path):
+    client, app = make_client(tmp_path)
+    laeuft = client.post("/api/besprechungen", json={"titel": "Verwaist"}).json()
+    page = client.get(f"/besprechungen/{laeuft['id']}").text
+    aktionen = dict(AKTION.findall(page))
+    basis = f"/api/besprechungen/{laeuft['id']}"
+    assert set(aktionen) == {f"{basis}/beenden", f"{basis}/abbrechen"}
+    assert ">Beenden</span>" in page and ">Verwerfen</span>" in page
+    for frage in aktionen.values():
+        assert "„Verwaist“" in frage
+        assert "lehnt die Engine seine weiteren Abschnitte danach ab" in frage
+    assert "kein Transkript" in aktionen[f"{basis}/abbrechen"]
+
+    # What the buttons call: Verwerfen discards, Beenden transcribes; afterwards they are gone.
+    assert client.post(f"{basis}/abbrechen").status_code == 200
+    assert "data-aktion" not in client.get(f"/besprechungen/{laeuft['id']}").text
+    zweite = client.post("/api/besprechungen", json={"titel": "Ohne Client"}).json()
+    upload(client, zweite["id"], "eigene", 0, 0.0, EIGENE)
+    beenden = dict(AKTION.findall(client.get(f"/besprechungen/{zweite['id']}").text))
+    assert f"/api/besprechungen/{zweite['id']}/beenden" in beenden
+    assert client.post(f"/api/besprechungen/{zweite['id']}/beenden").status_code == 202
+    app.state.besprechungen.wait_idle()
+    assert "data-aktion" not in client.get(f"/besprechungen/{zweite['id']}").text
+
+
+def test_beenden_and_verwerfen_only_while_running(tmp_path):
+    client, app = make_client(tmp_path)
+    fertig = fertige_besprechung(client, app)
+    hochgeladen = client.post("/api/besprechungen", json={"titel": 'Datei "<b>"', "spuren": ["gemischt"]}).json()
+    assert "data-aktion" not in client.get(f"/besprechungen/{fertig['id']}").text
+    gemischt = dict(AKTION.findall(client.get(f"/besprechungen/{hochgeladen['id']}").text))
+    assert len(gemischt) == 2
+    assert all("Läuft das Hochladen noch" in frage for frage in gemischt.values())
+    assert all("„Datei &quot;&lt;b&gt;&quot;“" in frage for frage in gemischt.values())  # escaped
+
+
+def test_detail_has_inline_rename_in_every_status(tmp_path):
+    client, app = make_client(tmp_path)
+    fertig = fertige_besprechung(client, app, titel='Alt <"neu">')
+    laeuft = client.post("/api/besprechungen").json()
+    for item in (fertig, laeuft):
+        page = client.get(f"/besprechungen/{item['id']}").text
+        assert 'data-umbenennen aria-controls="umbenennen"' in page
+        assert 'aria-label="Titel ändern" title="Titel ändern"' in page
+        assert f'data-umbenennen-formular="/api/besprechungen/{item["id"]}" hidden' in page
+        assert 'maxlength="200" required' in page
+    page = client.get(f"/besprechungen/{fertig['id']}").text
+    assert 'value="Alt &lt;&quot;neu&quot;&gt;"' in page
+
+    client.patch(f"/api/besprechungen/{fertig['id']}", json={"titel": "Neu benannt"})
+    page = client.get(f"/besprechungen/{fertig['id']}").text
+    assert "<h1>Neu benannt</h1>" in page
+    assert "Neu benannt\n" in page  # copy text
+    txt = client.get(f"/api/besprechungen/{fertig['id']}/transkript.txt")
+    assert txt.text.startswith("Neu benannt\n")
+    assert txt.headers["content-disposition"].endswith('-neu-benannt.txt"')
+
+
+def test_list_search_finds_a_word_that_is_only_in_the_transkript(tmp_path):
+    client, app = make_client(tmp_path)
+    treffer = fertige_besprechung(client, app, titel="Abstimmung Release")
+    andere = client.post("/api/besprechungen", json={"titel": "Planung 100% fertig_neu"}).json()
+
+    # "hallo" is in two segments of one Besprechung: listed once, case-insensitive
+    for wort in ("zusammen", "HALLO", "Wie Geht"):
+        ids = [b["id"] for b in client.get("/api/besprechungen", params={"q": wort}).json()["besprechungen"]]
+        assert ids == [treffer["id"]], wort
+        page = client.get("/besprechungen", params={"q": wort}).text
+        assert "Abstimmung Release" in page and "Planung" not in page, wort
+    # Title still counts; % and _ are literal characters, not wildcards.
+    for wort in ("planung", "100%", "ng_1"):
+        ids = [b["id"] for b in client.get("/api/besprechungen", params={"q": wort}).json()["besprechungen"]]
+        assert ids == ([andere["id"]] if wort != "ng_1" else []), wort
+    assert client.get("/api/besprechungen", params={"q": "%"}).json()["besprechungen"][0]["id"] == andere["id"]
+    assert len(client.get("/api/besprechungen", params={"q": "%"}).json()["besprechungen"]) == 1
+    assert len(client.get("/api/besprechungen").json()["besprechungen"]) == 2
+    page = client.get("/besprechungen", params={"q": "nirgends"}).text
+    assert "Keine Besprechung passt zu „nirgends“." in page
+    assert f'data-id="{treffer["id"]}"' in client.get("/besprechungen").text
+    assert 'placeholder="Titel oder Transkript suchen"' in page
+
+
+def test_list_search_folds_umlauts(tmp_path):
+    fake = FakeTranscriber(segments_for=lambda _name: (Segment(0.0, 1.0, "Die ÜBERGABE ist erledigt."),))
+    client, app = make_client(tmp_path, fake)
+    besprechung = fertige_besprechung(client, app, titel="Größe")
+    for wort in ("übergabe", "GRÖSSE", "größe"):
+        ids = [b["id"] for b in client.get("/api/besprechungen", params={"q": wort}).json()["besprechungen"]]
+        assert ids == [besprechung["id"]], wort
+
+
+def test_upload_page_has_the_close_hint_and_the_title_limit(tmp_path):
+    client, _ = make_client(tmp_path)
+    page = client.get("/hochladen").text
+    assert '<p class="meta" data-schliessen-hinweis hidden>Die Datei ist übertragen. Du kannst diese Seite schließen' in page
+    assert 'id="titel" class="feld" type="text" name="titel" maxlength="200"' in page
+    script = client.get("/static/voxa.js").text
+    assert "Hochladen abbrechen?" in script and "schliessenHinweis.hidden = false" in script
 
 
 # -- No requests to other servers ---------------------------------------------------
