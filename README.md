@@ -66,6 +66,10 @@ Im Tray-Menü **Besprechung starten…** wählen. Im Dialog wählst du das Bespr
 
 Ist die Engine während der Besprechung nicht erreichbar, läuft die Aufnahme weiter; die Abschnitte werden später übertragen, auch nach einem Neustart des Clients.
 
+Ist die Engine schon beim Start nicht erreichbar, beginnt die Aufnahme trotzdem; der Client legt die Besprechung an, sobald die Engine erreichbar ist, und überträgt dann alle Abschnitte. Nimmt eine Besprechung nach einem Absturz des Clients keine Abschnitte mehr an (z. B. weil sie in der Web-UI beendet wurde) oder kennt die Engine sie nicht mehr, landen die restlichen Abschnitte in einer neuen Besprechung „… (wiederhergestellt)“. Wurde sie in der Web-UI verworfen, entfernt der Client die lokalen Dateien und meldet das einmal. Eine Besprechung ganz ohne Ton wird verworfen.
+
+Nach dem Beenden meldet der Client „Transkript fertig“ bzw. „Transkript fehlgeschlagen“ (er fragt höchstens 30 Minuten lang nach). **Letzte Besprechung öffnen** im Tray-Menü zeigt die Besprechung in der Web-UI.
+
 ### Web-UI
 
 **Web-UI öffnen** im Tray-Menü führt zu <http://127.0.0.1:8080>: Besprechungen mit Transkript und Export, **Hochladen** einer vorhandenen Aufnahme, Fachbegriffe und Diagnose. Die Suche der Liste findet Besprechungen über Titel und Transkript; den Titel änderst du mit dem Stift-Knopf neben der Überschrift.

@@ -70,7 +70,7 @@ def test_tray_menu_entries():
     labels = [entry.text() for entry in ClientApp.menu_entries(app)]
     assert labels == [
         "Einstellungen", "Letztes Diktat erneut senden", "Web-UI öffnen", "Log-Ordner öffnen",
-        "Besprechung starten…", "Beenden",
+        "Letzte Besprechung öffnen", "Besprechung starten…", "Beenden",
     ]
 
 

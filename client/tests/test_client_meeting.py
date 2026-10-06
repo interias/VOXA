@@ -215,16 +215,23 @@ class Switchable(httpx.BaseTransport):
         self.inner = inner
         self.down = False
         self.lose_next_put_response = False
+        self.lose_next_post_response = False
+        self.before: list = []  # called with each request before it reaches the engine
         self.delivered: list[tuple[str, str]] = []  # (method, path) that reached the engine
 
     def handle_request(self, request: httpx.Request) -> httpx.Response:
         if self.down:
             raise httpx.ConnectError("connection refused", request=request)
+        for check in self.before:
+            check(request)
         response = self.inner.handle_request(request)
         self.delivered.append((request.method, request.url.path))
         if self.lose_next_put_response and request.method == "PUT":
             self.lose_next_put_response = False
             raise httpx.ReadError("connection reset", request=request)
+        if self.lose_next_post_response and request.method == "POST":
+            self.lose_next_post_response = False
+            raise httpx.ReadTimeout("timed out", request=request)
         return response
 
 
@@ -654,14 +661,17 @@ def test_meeting_title_is_trimmed_limited_or_none():
     assert REQUEST.titel is None  # default: the engine's standard title
 
 
-def test_engine_away_at_start_is_reported_and_starts_nothing(engine, tmp_path):
+def test_engine_refusing_the_start_is_reported_and_starts_nothing(engine, tmp_path):
+    """A 4xx (e.g. a wrong engine URL) still refuses the start; only „not reachable“ records locally."""
     starter, view = Starter(), View()
     controller = controller_for(engine, tmp_path, starter, view)
-    engine.transport.down = True
+
+    engine._client.base_url = "http://127.0.0.1/falsch"  # the engine answers 404
     assert controller.start(REQUEST)
     assert view.failed.wait(5)
-    assert view.named("start_failed")[0][0] == "Engine nicht erreichbar. Engine starten und erneut versuchen."
+    assert view.named("start_failed")[0][0].startswith("Engine lehnt ab: ")
     assert starter.calls == [] and controller.state == IDLE
+    assert not (tmp_path / "besprechungen").exists() or list((tmp_path / "besprechungen").iterdir()) == []
 
 
 def test_start_failure_names_the_cause_once_and_what_to_do():
@@ -735,6 +745,9 @@ class SpyEngine:
         self.status = status
         self.uploads: list[tuple] = []
         self.ended: list[str] = []
+        self.created: list[str | None] = []  # titles of besprechung_anlegen
+        self.deleted: list[str] = []
+        self.titel: str | None = None
         self.down_for = 0
 
     def besprechung_abrufen(self, meeting_id):
@@ -743,7 +756,14 @@ class SpyEngine:
             raise EngineUnavailable("Engine nicht erreichbar")
         if self.status is None:
             raise EngineRejected(404, "Besprechung nicht gefunden.")
-        return {"id": meeting_id, "status": self.status}
+        if isinstance(self.status, Exception):
+            raise self.status
+        return {"id": meeting_id, "status": self.status, "titel": self.titel,
+                "erstellt_am": "2026-10-05T08:00:00Z"}
+
+    def besprechung_anlegen(self, titel=None):
+        self.created.append(titel)
+        return f"neu{len(self.created)}"
 
     def abschnitt_hochladen(self, meeting_id, track, index, file, start_seconds):
         self.uploads.append((track, index, round(start_seconds, 3)))
@@ -751,6 +771,9 @@ class SpyEngine:
 
     def besprechung_beenden(self, meeting_id):
         self.ended.append(meeting_id)
+
+    def besprechung_loeschen(self, meeting_id):
+        self.deleted.append(meeting_id)
 
 
 def crashed_meeting(root: Path) -> Path:
@@ -812,13 +835,14 @@ def test_recovery_does_not_wait_for_an_old_part_file(tmp_path):
     assert sleeps == [] and spy.ended == ["abc123"]
 
 
-@pytest.mark.parametrize("status", ["fertig", None])
+@pytest.mark.parametrize("status", [EngineRejected(403, "Verboten."), "unbekannter_status"])
 def test_recovery_never_deletes_audio_of_a_meeting_that_does_not_run(tmp_path, status):
+    """Any other refusal or status: nothing is sent anywhere, the files stay."""
     directory = crashed_meeting(tmp_path)
     spy, notes = SpyEngine(status), []
     recover_meetings(root=tmp_path, engine_for=lambda url: spy, notify=notes.append,
                      repair=lambda files: set(files), backoff=lambda attempt: 0.0)
-    assert spy.uploads == [] and spy.ended == []
+    assert spy.uploads == [] and spy.ended == [] and spy.created == []
     assert (directory / "eigene-00000.wav").exists() and (directory / "eigene-00001.wav.part").exists()
     assert str(directory) in notes[-1]
 
@@ -1079,3 +1103,492 @@ def test_recovery_waits_at_most_a_minute_for_a_part_file_then_skips(tmp_path, ca
     assert spy.uploads == [] and spy.ended == []  # skipped for this start
     assert part.exists() and (directory / "besprechung.json").exists()  # the next start tries again
     assert "nächster Start versucht es erneut" in caplog.text
+
+
+# -- Besprechung ohne Engine, Abschluss ohne Abschnitt, Ergebnis ---------------------------
+
+
+def journal_data(directory: Path) -> dict:
+    return json.loads((directory / "besprechung.json").read_text(encoding="utf-8"))
+
+
+def posts(transport) -> list[str]:
+    return [path for method, path in transport.delivered if method == "POST" and path == "/api/besprechungen"]
+
+
+def test_engine_away_at_start_records_locally_and_creates_exactly_one_besprechung_later(engine, tmp_path):
+    starter, view, notes = Starter(), View(), []
+    controller = controller_for(engine, tmp_path, starter, view, notify=notes.append)
+    engine.transport.down = True
+    assert controller.start(MeetingRequest(REQUEST.microphone, TEAMS, consent=True, titel="Jour fixe"))
+    assert starter.ready.wait(5)  # the helper runs without engine
+    process = starter.process
+    process.emit(gestartet(process.out_dir))
+    wait_until(lambda: notes)  # the reader thread reports the local start right after `started`
+    assert not view.failed.is_set() and controller.state == RECORDING
+    assert ("Engine nicht erreichbar – wird lokal aufgenommen und später übergeben.",) in view.named("problem")
+    assert notes == ["Engine nicht erreichbar – wird lokal aufgenommen und später übergeben."]
+    data = journal_data(process.out_dir)
+    assert data["id"] is None and data["titel"] == "Jour fixe"  # local id: the directory name
+    events = [process.section("eigene", 0, 0.0), process.section("gegenueber", 0, 0.0),
+              process.section("eigene", 1, 0.1)]
+    assert view.offline.wait(5)
+    process.emit({"event": "pegel", "eigene": {"rms": 0.0}, "gegenueber": {"rms": 0.0}})
+    wait_until(lambda: view.named("levels"))  # the reader recorded all three Abschnitte
+    assert posts(engine.transport) == [] and all(Path(event["file"]).exists() for event in events)
+
+    # Read on the upload thread only (it writes the journal itself, so no write runs meanwhile).
+    ids_at_upload = []
+    engine.transport.before.append(
+        lambda request: request.method == "PUT" and ids_at_upload.append(journal_data(process.out_dir)["id"]))
+    engine.transport.down = False
+    wait_until(lambda: not any(Path(event["file"]).exists() for event in events))
+    meeting_id = ids_at_upload[0]
+    assert meeting_id and ids_at_upload == [meeting_id] * 3  # in the journal before the first upload
+    assert posts(engine.transport) == ["/api/besprechungen"]
+    assert puts(engine.transport) == ["eigene/abschnitte/0", "gegenueber/abschnitte/0", "eigene/abschnitte/1"]
+    assert all(path.startswith(f"/api/besprechungen/{meeting_id}/")
+               for method, path in engine.transport.delivered if method == "PUT")
+    wait_until(lambda: view.named("problem")[-1] == ("",))  # the local-start hint is gone
+    controller.stop()
+    assert view.done.wait(5)
+    assert view.named("finished")[-1][0] is True and not process.out_dir.exists()
+    assert len(posts(engine.transport)) == 1
+    besprechungen = engine._client.get("/api/besprechungen").json()["besprechungen"]
+    assert [(b["id"], b["titel"], b["abschnitte_eingegangen"]) for b in besprechungen] == [
+        (meeting_id, "Jour fixe", 3)]
+    assert besprechungen[0]["status"] in ("wird_transkribiert", "fertig")
+
+
+def test_lost_answer_to_create_never_creates_again_once_the_id_is_in_the_journal(engine, tmp_path):
+    """A timeout of `anlegen` may leave one empty Besprechung (accepted); after that, never a second POST."""
+    starter, view = Starter(), View()
+    controller = controller_for(engine, tmp_path, starter, view)
+    engine.transport.down = True
+    process = start_recording(controller, starter, view)
+    engine.transport.lose_next_post_response = True
+    engine.transport.down = False
+    process.section("eigene", 0, 0.0)
+    wait_until(lambda: len(puts(engine.transport)) == 1)
+    assert len(posts(engine.transport)) == 2  # the first answer was lost: one empty Besprechung stays
+    engine.transport.lose_next_put_response = True  # later trouble, with the id in the journal
+    process.section("eigene", 1, 0.1)
+    wait_until(lambda: len(puts(engine.transport)) == 3)
+    engine.transport.down = True
+    process.section("gegenueber", 0, 0.0)
+    assert view.offline.wait(5)
+    engine.transport.down = False
+    controller.stop()
+    assert view.done.wait(5) and view.named("finished")[-1][0] is True
+    assert len(posts(engine.transport)) == 2
+    besprechungen = engine._client.get("/api/besprechungen").json()["besprechungen"]
+    assert sorted(b["abschnitte_eingegangen"] for b in besprechungen) == [0, 3]
+
+
+def test_uploader_writes_the_new_id_before_the_first_upload_and_creates_once(tmp_path):
+    from voxa_client.meeting import Section, Uploader
+
+    journal = Journal.create(tmp_path, None, "", "Jour fixe")
+    sections = [Section("eigene", index, write_wav(tmp_path / f"eigene-{index:05d}.wav"), index * 0.1)
+                for index in range(3)]
+    for section in sections:  # recorded before the upload thread runs: no reader during a write
+        journal.record(section, 0.1)
+
+    class Checking(SpyEngine):
+        def abschnitt_hochladen(self, meeting_id, track, index, file, start_seconds):
+            assert journal_data(tmp_path)["id"] == meeting_id == "neu1"
+            return super().abschnitt_hochladen(meeting_id, track, index, file, start_seconds)
+
+    spy, results = Checking(), []
+    uploader = Uploader(lambda: spy, journal, on_done=results.append, backoff=lambda attempt: 0.0)
+    for section in sections:
+        uploader.add(section)
+    uploader.finish()
+    uploader.join(5)
+    assert spy.created == ["Jour fixe"] and len(spy.uploads) == 3 and spy.ended == ["neu1"]
+    assert results[0].ok and results[0].meeting_id == "neu1"
+    assert Journal.load(tmp_path).meeting_id == "neu1"
+
+
+def test_stop_without_any_abschnitt_deletes_the_besprechung_instead_of_beenden(engine, tmp_path):
+    starter, view, notes = Starter(), View(), []
+    controller = controller_for(engine, tmp_path, starter, view, notify=notes.append)
+    process = start_recording(controller, starter, view)
+    meeting_id = journal_data(process.out_dir)["id"]
+    controller.stop()
+    assert view.done.wait(5)
+    assert view.named("finished")[-1] == (False, "Besprechung ohne Ton – nichts übergeben.")
+    assert notes[-1] == "Besprechung ohne Ton – nichts übergeben."
+    assert ("DELETE", f"/api/besprechungen/{meeting_id}") in engine.transport.delivered
+    assert not any(path.endswith("/beenden") for _method, path in engine.transport.delivered)
+    assert not process.out_dir.exists() and controller.state == IDLE
+    assert controller.last_meeting_url is None
+    with pytest.raises(EngineRejected) as missing:
+        engine.besprechung_abrufen(meeting_id)
+    assert missing.value.status == 404
+
+
+def test_stop_without_abschnitt_after_a_start_without_engine_creates_nothing(engine, tmp_path):
+    starter, view = Starter(), View()
+    controller = controller_for(engine, tmp_path, starter, view)
+    engine.transport.down = True
+    process = start_recording(controller, starter, view)
+    engine.transport.down = False
+    controller.stop()
+    assert view.done.wait(5)
+    assert view.named("finished")[-1] == (False, "Besprechung ohne Ton – nichts übergeben.")
+    assert engine.transport.delivered == [] and not process.out_dir.exists()
+
+
+def test_recovery_of_a_journal_without_abschnitte_deletes_instead_of_trying_again(tmp_path):
+    directory = tmp_path / "abc123"
+    directory.mkdir()
+    Journal.create(directory, "abc123", "http://engine")
+    spy, notes = SpyEngine("laeuft"), []
+    for _ in range(2):  # the second start finds nothing left
+        recover_meetings(root=tmp_path, engine_for=lambda url: spy, notify=notes.append,
+                         backoff=lambda attempt: 0.0)
+    assert spy.deleted == ["abc123"] and spy.ended == [] and spy.uploads == []
+    assert notes == ["Besprechung ohne Ton – nichts übergeben."]
+    assert not directory.exists()
+
+
+def test_old_journal_with_a_recorded_abschnitt_is_never_deleted_in_the_engine(tmp_path):
+    """Journals without `delivered` (older client): a recorded Abschnitt may be at the engine."""
+    directory = crashed_meeting(tmp_path)
+    data = journal_data(directory)
+    del data["delivered"], data["titel"]
+    data["sections"] = {}
+    (directory / "besprechung.json").write_text(json.dumps(data), encoding="utf-8")
+    for leftover in directory.glob("*.wav*"):
+        leftover.unlink()
+    spy = SpyEngine()
+    recover_meetings(root=tmp_path, engine_for=lambda url: spy, notify=lambda text: None,
+                     backoff=lambda attempt: 0.0)
+    assert spy.deleted == [] and spy.ended == ["abc123"]
+
+
+@pytest.mark.parametrize("status", ["wird_transkribiert", "fertig", "fehler"])
+def test_recovery_hands_abschnitte_the_engine_no_longer_takes_to_a_restored_besprechung(tmp_path, status):
+    directory = crashed_meeting(tmp_path)
+    spy, notes = SpyEngine(status), []
+    spy.titel = "Jour fixe"
+    recover_meetings(root=tmp_path, engine_for=lambda url: spy, notify=notes.append,
+                     repair=lambda files: set(files), backoff=lambda attempt: 0.0)
+    assert spy.created == ["Jour fixe (wiederhergestellt)"]
+    assert sorted(spy.uploads) == [("eigene", 0, 0.0), ("eigene", 1, 0.5), ("gegenueber", 1, 0.5)]
+    assert spy.ended == ["neu1"] and not directory.exists()
+    assert notes[-1] == ("Abgebrochene Besprechung als „Jour fixe (wiederhergestellt)“ nachgeliefert, "
+                         "Transkript wird erstellt.")
+
+
+def test_restored_title_uses_the_standard_title_and_keeps_the_limit():
+    from datetime import datetime, timezone
+
+    from voxa_client.meeting import restored_title
+
+    day = datetime(2026, 10, 5, 8, tzinfo=timezone.utc).astimezone().strftime("%d.%m.%Y")
+    assert restored_title({"titel": None, "erstellt_am": "2026-10-05T08:00:00Z"}) == (
+        f"Besprechung vom {day} (wiederhergestellt)")
+    long = restored_title({"titel": "x" * TITLE_MAX_LENGTH})
+    assert len(long) == TITLE_MAX_LENGTH and long.endswith("x (wiederhergestellt)")
+
+
+def test_recovery_without_an_id_creates_the_besprechung_with_the_journal_title(tmp_path):
+    """Engine away at the start, then the client crashed (or crashed between restore and create)."""
+    from voxa_client.meeting import Section
+
+    directory = tmp_path / "lokal"
+    directory.mkdir()
+    journal = Journal.create(directory, None, "http://engine", "Jour fixe")
+    journal.record(Section("eigene", 0, write_wav(directory / "eigene-00000.wav"), 0.0), 0.1)
+    spy = SpyEngine()
+    spy.down_for = 99  # never asked: without an id there is no status to query
+    recover_meetings(root=tmp_path, engine_for=lambda url: spy, notify=lambda text: None,
+                     backoff=lambda attempt: 0.0)
+    assert spy.created == ["Jour fixe"] and spy.uploads == [("eigene", 0, 0.0)] and spy.ended == ["neu1"]
+    assert not directory.exists()
+
+
+class StatusEngine:
+    """`besprechung_abrufen` answers from a list; the last answer repeats."""
+
+    def __init__(self, *answers) -> None:
+        self.answers = list(answers)
+        self.calls = 0
+
+    def besprechung_abrufen(self, meeting_id):
+        self.calls += 1
+        answer = self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
+        if isinstance(answer, Exception):
+            raise answer
+        return {"id": meeting_id, **answer}
+
+
+def watch_with(engine, notes) -> list[float]:
+    """Runs a TranscriptWatch on a fake clock; returns the waits."""
+    from voxa_client.meeting import TranscriptWatch
+
+    now, waits = [0.0], []
+
+    def wait(seconds):
+        waits.append(seconds)
+        now[0] += seconds
+        return len(waits) > 1000  # a broken limit must not hang the test
+
+    watch = TranscriptWatch(engine, "m1", notes.append, clock=lambda: now[0], wait=wait)
+    watch.join(5)
+    assert not watch.running
+    return waits
+
+
+def test_status_query_reports_transcript_ready_after_unreachable_and_running_answers():
+    engine, notes = StatusEngine({"status": "wird_transkribiert"}, EngineUnavailable("weg"),
+                                 {"status": "fertig"}), []
+    waits = watch_with(engine, notes)
+    assert waits == [5.0, 5.0, 5.0] and engine.calls == 3
+    assert notes == ["Transkript fertig. Im Tray-Menü: „Letzte Besprechung öffnen“."]
+
+
+def test_status_query_reports_a_failed_transcript_with_its_reason():
+    engine, notes = StatusEngine({"status": "fehler", "fehlergrund": "Spracherkennung fehlgeschlagen."}), []
+    watch_with(engine, notes)
+    assert notes == ["Transkript fehlgeschlagen: Spracherkennung fehlgeschlagen. "
+                     "Im Tray-Menü: „Letzte Besprechung öffnen“."]
+
+
+@pytest.mark.parametrize("answer", [{"status": "abgebrochen"}, EngineRejected(404, "Besprechung nicht gefunden.")])
+def test_status_query_ends_silently_when_discarded_or_deleted(answer):
+    engine, notes = StatusEngine(answer), []
+    watch_with(engine, notes)
+    assert engine.calls == 1 and notes == []
+
+
+def test_status_query_gives_up_after_30_minutes():
+    engine, notes = StatusEngine({"status": "wird_transkribiert"}), []
+    waits = watch_with(engine, notes)
+    assert engine.calls == 360 and sum(waits) == 1800.0 and notes == []
+
+
+def test_status_query_stops_with_the_client():
+    from voxa_client.meeting import TranscriptWatch
+
+    engine = StatusEngine({"status": "wird_transkribiert"})
+    watch = TranscriptWatch(engine, "m1", lambda text: None, interval=0.01)
+    wait_until(lambda: engine.calls >= 1)
+    watch.stop()
+    watch.join(5)
+    assert not watch.running
+
+
+def test_after_stop_the_result_is_reported_and_the_last_besprechung_can_be_opened(engine, tmp_path):
+    from voxa_client.meeting import TranscriptWatch
+
+    starter, view, notes, watches = Starter(), View(), [], []
+
+    def watch(*args):
+        watches.append(TranscriptWatch(*args, interval=0.01))
+        return watches[-1]
+
+    controller = controller_for(engine, tmp_path, starter, view, notify=notes.append, watch=watch)
+    assert controller.last_meeting_url is None
+    process = start_recording(controller, starter, view)
+    meeting_id = journal_data(process.out_dir)["id"]
+    process.section("eigene", 0, 0.0)
+    assert controller.last_meeting_url is None  # only an ended Besprechung
+    controller.stop()
+    assert view.done.wait(5)
+    assert controller.last_meeting_url == f"http://127.0.0.1/besprechungen/{meeting_id}"
+    wait_until(lambda: "Transkript fertig. Im Tray-Menü: „Letzte Besprechung öffnen“." in notes)
+    assert len(watches) == 1
+    watches[0].join(5)
+    assert not controller.uses(engine)
+
+
+def test_client_quit_stops_the_status_query(engine, tmp_path):
+    from voxa_client.meeting import TranscriptWatch
+
+    starter, view, watches = Starter(), View(), []
+
+    def watch(*args):
+        watches.append(TranscriptWatch(*args, interval=30))
+        return watches[-1]
+
+    controller = controller_for(engine, tmp_path, starter, view, watch=watch)
+    process = start_recording(controller, starter, view)
+    process.section("eigene", 0, 0.0)
+    controller.stop()
+    assert view.done.wait(5)
+    wait_until(lambda: watches)  # started right after the result
+    assert watches[0].running and controller.uses(engine)  # an old engine client stays open meanwhile
+    controller.shutdown()
+    watches[0].join(5)
+    assert not watches[0].running
+
+
+def test_tray_entry_last_besprechung_is_enabled_only_with_one(tmp_path, monkeypatch):
+    from voxa_client import app as app_module
+    from voxa_client.app import ClientApp
+
+    opened = []
+    monkeypatch.setattr(app_module.webbrowser, "open", opened.append)
+    app = ClientApp(tmp_path / "client.json")
+    entry = next(e for e in app.menu_entries() if e.text() == "Letzte Besprechung öffnen")
+    assert entry.enabled() is False  # no controller yet
+    app.meeting = type("Meeting", (), {"last_meeting_url": None, "state": IDLE})()
+    assert entry.enabled() is False
+    entry.action()
+    assert opened == []
+    app.meeting.last_meeting_url = "http://127.0.0.1:8080/besprechungen/abc"
+    assert entry.enabled() is True
+    entry.action()
+    assert opened == ["http://127.0.0.1:8080/besprechungen/abc"]
+
+
+# -- journal errors and the recovery of discarded or unknown Besprechungen -------------------
+
+
+class FailingJournal(Journal):
+    """A journal whose `fail` method cannot be written (e.g. a virus scanner holds the file)."""
+
+    fail = "mark_delivered"
+
+    def __getattribute__(self, name):
+        if name == object.__getattribute__(self, "fail"):
+            def broken(*args, **kwargs):
+                raise PermissionError("[WinError 5] Zugriff verweigert")
+            return broken
+        return object.__getattribute__(self, name)
+
+
+def failing_journal(directory: Path, fail: str, meeting_id: str | None = "m") -> Journal:
+    journal = Journal.create(directory, meeting_id, "", "Jour fixe")
+    journal.__class__ = FailingJournal
+    journal.fail = fail
+    return journal
+
+
+@pytest.mark.parametrize("fail", ["mark_delivered", "confirm"])
+def test_journal_error_after_an_upload_ends_with_a_result_and_keeps_the_file(tmp_path, fail):
+    from voxa_client.meeting import Section, Uploader
+
+    journal = failing_journal(tmp_path, fail)
+    section = Section("eigene", 0, write_wav(tmp_path / "eigene-00000.wav"), 0.0)
+    journal.record(section, 0.1)
+    spy, results = SpyEngine(), []
+    uploader = Uploader(lambda: spy, journal, on_done=results.append, backoff=lambda attempt: 0.0)
+    uploader.add(section)
+    uploader.finish()
+    uploader.join(5)
+    assert not uploader.running
+    assert len(results) == 1 and not results[0].ok and not results[0].discarded
+    assert "Zugriff verweigert" in results[0].message
+    assert journal.known(section.file.name) and spy.ended == [] and spy.deleted == []
+    if fail == "mark_delivered":
+        assert section.file.exists()  # the next start delivers it again (200 duplicate)
+
+
+def test_journal_error_when_creating_is_no_unreadable_abschnitt_and_never_discards(tmp_path):
+    from voxa_client.meeting import Section, Uploader
+
+    journal = failing_journal(tmp_path, "assign", meeting_id=None)
+    section = Section("eigene", 0, write_wav(tmp_path / "eigene-00000.wav"), 0.0)
+    journal.record(section, 0.1)
+    spy, results = SpyEngine(), []
+    uploader = Uploader(lambda: spy, journal, on_done=results.append, backoff=lambda attempt: 0.0)
+    uploader.add(section)
+    uploader.finish()
+    uploader.join(5)
+    assert len(results) == 1 and not results[0].ok and not results[0].discarded
+    assert results[0].message != "Besprechung ohne Ton – nichts übergeben."
+    assert uploader.lost == 0 and spy.deleted == [] and spy.uploads == []
+    assert section.file.exists() and journal.known(section.file.name)
+
+
+def test_journal_error_in_a_running_besprechung_leaves_the_controller_ready(engine, tmp_path, monkeypatch):
+    starter, view = Starter(), View()
+    controller = controller_for(engine, tmp_path, starter, view)
+    process = start_recording(controller, starter, view)
+
+    def broken(self):
+        raise PermissionError("[WinError 5] Zugriff verweigert")
+
+    monkeypatch.setattr(Journal, "mark_delivered", broken)
+    event = process.section("eigene", 0, 0.0)
+    controller.stop()
+    assert view.done.wait(5)
+    assert view.named("finished")[-1][0] is False and controller.state == IDLE
+    assert Path(event["file"]).exists() and (process.out_dir / "besprechung.json").exists()
+
+
+def recover_in_thread(**options) -> list[str]:
+    """recover_meetings with a time limit: a hang fails the test instead of blocking it."""
+    notes: list[str] = []
+    thread = threading.Thread(
+        target=recover_meetings, kwargs={"notify": notes.append, "backoff": lambda attempt: 0.0, **options},
+        daemon=True)
+    thread.start()
+    thread.join(10)
+    assert not thread.is_alive(), "recovery hangs"
+    return notes
+
+
+def test_recovery_ends_when_the_upload_thread_dies_without_a_result(tmp_path, monkeypatch):
+    from voxa_client import meeting
+
+    directory = crashed_meeting(tmp_path)
+    monkeypatch.setattr(meeting.Uploader, "_run", lambda self: None)  # ends without `on_done`
+    spy = SpyEngine()
+    notes = recover_in_thread(root=tmp_path, engine_for=lambda url: spy, repair=lambda files: set(files))
+    assert notes == [f"Besprechung nicht nachgeliefert. Audiodateien liegen in {directory}."]
+    assert (directory / "besprechung.json").exists() and (directory / "eigene-00000.wav").exists()
+
+
+def test_recovery_with_a_journal_error_tells_the_user_and_keeps_everything(tmp_path, monkeypatch):
+    directory = crashed_meeting(tmp_path)
+
+    def broken(self, section):
+        raise PermissionError("[WinError 5] Zugriff verweigert")
+
+    monkeypatch.setattr(Journal, "confirm", broken)
+    spy = SpyEngine()
+    notes = recover_in_thread(root=tmp_path, engine_for=lambda url: spy, repair=lambda files: set(files))
+    assert notes[-1].startswith("Upload abgebrochen: ") and str(directory) in notes[-1]
+    assert (directory / "besprechung.json").exists() and spy.ended == []
+
+
+def test_recovery_of_a_besprechung_discarded_in_the_web_ui_removes_the_files_and_tells_once(tmp_path):
+    directory = crashed_meeting(tmp_path)
+    spy, notes = SpyEngine("abgebrochen"), []
+    for _ in range(2):  # the second start finds nothing left
+        recover_meetings(root=tmp_path, engine_for=lambda url: spy, notify=notes.append,
+                         repair=lambda files: set(files), backoff=lambda attempt: 0.0)
+    assert notes == ["Besprechung wurde in der Web-UI verworfen – lokale Dateien entfernt."]
+    assert not directory.exists()
+    assert spy.uploads == [] and spy.created == [] and spy.ended == []
+
+
+def test_recovery_of_a_besprechung_the_engine_does_not_know_restores_it(tmp_path):
+    directory = crashed_meeting(tmp_path)
+    spy, notes = SpyEngine(None), []  # 404, e.g. a reset database
+    recover_meetings(root=tmp_path, engine_for=lambda url: spy, notify=notes.append,
+                     repair=lambda files: set(files), backoff=lambda attempt: 0.0)
+    assert len(spy.created) == 1
+    assert spy.created[0].startswith("Besprechung vom ") and spy.created[0].endswith(" (wiederhergestellt)")
+    assert sorted(spy.uploads) == [("eigene", 0, 0.0), ("eigene", 1, 0.5), ("gegenueber", 1, 0.5)]
+    assert spy.ended == ["neu1"] and not directory.exists()
+
+def test_a_result_handler_that_fails_gets_only_one_result(tmp_path):
+    from voxa_client.meeting import Uploader
+
+    journal = Journal.create(tmp_path, "m", "")
+    results = []
+
+    def failing(result):
+        results.append(result)
+        raise RuntimeError("handler broke")
+
+    uploader = Uploader(lambda: SpyEngine(), journal, on_done=failing, backoff=lambda attempt: 0.0)
+    uploader.finish()
+    uploader.join(5)
+    assert [result.discarded for result in results] == [True]

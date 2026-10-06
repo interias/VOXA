@@ -7,7 +7,16 @@ arrival order and deletes a file as soon as the engine confirmed it (202 new,
 200 duplicate). While the engine is away the files stay in the work directory
 and are delivered later with backoff; the recording goes on. After the helper
 ended, the remaining Abschnitte are delivered, then `beenden` is called and the
-empty work directory is removed.
+empty work directory is removed. A Besprechung without any delivered Abschnitt
+is deleted instead (the engine refuses `beenden` without Abschnitte).
+
+Engine away at the start: the recording starts anyway under a local id, the
+journal keeps `id: null` and the title. On the first contact the upload thread
+creates the Besprechung, writes its id into the journal before the first
+upload (so it is never created twice) and delivers all Abschnitte.
+
+After `beenden` a `TranscriptWatch` asks for the status every 5 s (at most
+30 min) and tells the user „Transkript fertig“ or „Transkript fehlgeschlagen“.
 
 Work directory: %LOCALAPPDATA%\\VOXA\\besprechungen\\<id> (local, not roaming;
 an hour is about 600 MB). A small journal (`besprechung.json`) keeps the id,
@@ -17,12 +26,15 @@ contiguous (the helper fills gaps with silence), so a file the client never
 heard of (client crashed, helper finished on EOF) or a repaired `.part`
 continues at that end; its length comes from the WAV header. On the next start
 `recover_meetings` delivers such leftovers if the Besprechung still `laeuft`
-in the engine and otherwise tells the user where the files are; it never
-deletes audio the engine has not confirmed.
+in the engine. If it no longer takes Abschnitte (`wird_transkribiert`,
+`fertig`, `fehler`) or the engine does not know it (404), they go to a new
+Besprechung „… (wiederhergestellt)“. Audio the engine has not confirmed is
+deleted only when the user discarded the Besprechung in the Web-UI.
 
 Threads: the controller's worker (engine call to create, helper start), one
 reader per helper process (stdout events), one upload thread per Besprechung,
-and the recovery thread. The view is called from these threads.
+one status thread per ended Besprechung, and the recovery thread. The view is
+called from these threads.
 """
 
 from __future__ import annotations
@@ -31,13 +43,16 @@ import json
 import logging
 import os
 import re
+import shutil
 import subprocess
 import threading
 import time
+import uuid
 import wave
 from collections import deque
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Protocol
 
@@ -52,12 +67,25 @@ TRACK_LABELS = {"eigene": "Ich", "gegenueber": "Gegenüber"}
 SPUR_NAMES = {"eigene": "Eigene Spur", "gegenueber": "Gegenüber-Spur"}
 SECTION_NAME = re.compile(r"^(eigene|gegenueber)-(\d{5,})\.wav$", re.IGNORECASE)
 JOURNAL_NAME = "besprechung.json"
+JOURNAL_WRITE_TRIES = 20  # about one second
 
 # Besprechungs-Apps found by process name; the first ones are Teams (default source).
 MEETING_APPS = {"ms-teams.exe": "Teams", "teams.exe": "Teams (klassisch)", "zoom.exe": "Zoom"}
 TEAMS_EXES = ("ms-teams.exe", "teams.exe")
 
 IDLE, STARTING, RECORDING, FINISHING = "idle", "starting", "recording", "finishing"
+
+TITLE_MAX_LENGTH = 200  # as the engine allows
+RESTORED_SUFFIX = " (wiederhergestellt)"
+# The engine no longer takes Abschnitte, but the user did not discard the Besprechung.
+RESTORABLE_STATUS = ("wird_transkribiert", "fertig", "fehler")
+GONE = "unbekannt"  # 404 at the recovery: restored as well, so no audio is lost
+DISCARDED_TEXT = "Besprechung wurde in der Web-UI verworfen – lokale Dateien entfernt."
+LOCAL_START_TEXT = "Engine nicht erreichbar – wird lokal aufgenommen und später übergeben."
+NO_AUDIO_TEXT = "Besprechung ohne Ton – nichts übergeben."
+LAST_MEETING_HINT = "Im Tray-Menü: „Letzte Besprechung öffnen“."
+POLL_INTERVAL_SECONDS = 5.0
+POLL_LIMIT_SECONDS = 30 * 60.0
 
 
 def start_failure(exc: EngineError) -> str:
@@ -68,6 +96,29 @@ def start_failure(exc: EngineError) -> str:
     if isinstance(exc, EngineRejected):
         return f"Engine lehnt ab: {str(exc).rstrip('.')}. Engine-URL in den Einstellungen prüfen."
     return f"{str(exc).rstrip('.')}. Engine-URL in den Einstellungen prüfen."
+
+
+def restored_title(snapshot: dict) -> str:
+    """Title of the new Besprechung for Abschnitte the old one no longer takes."""
+    base = snapshot.get("titel")
+    if not base:  # the engine's standard title, as the Web-UI shows it
+        try:
+            created = datetime.fromisoformat(str(snapshot["erstellt_am"]).replace("Z", "+00:00")).astimezone()
+        except (KeyError, ValueError):
+            created = datetime.now()
+        base = f"Besprechung vom {created.strftime('%d.%m.%Y')}"
+    return base[: TITLE_MAX_LENGTH - len(RESTORED_SUFFIX)].rstrip() + RESTORED_SUFFIX
+
+
+def transcript_text(snapshot: dict) -> str | None:
+    """Notification for a final status after `beenden`; None while it is still running."""
+    status = snapshot.get("status")
+    if status == "fertig":
+        return f"Transkript fertig. {LAST_MEETING_HINT}"
+    if status == "fehler":
+        reason = str(snapshot.get("fehlergrund") or "").rstrip(".")
+        return f"Transkript fehlgeschlagen{': ' + reason if reason else ''}. {LAST_MEETING_HINT}"
+    return None
 
 
 def meetings_root() -> Path:
@@ -256,10 +307,15 @@ class Journal:
         self._lock = threading.Lock()
 
     @classmethod
-    def create(cls, directory: Path, meeting_id: str, engine_url: str) -> Journal:
+    def create(
+        cls, directory: Path, meeting_id: str | None, engine_url: str, titel: str | None = None
+    ) -> Journal:
+        """`meeting_id` None: the engine was away, the upload thread creates the Besprechung."""
         journal = cls(directory / JOURNAL_NAME, {
             "id": meeting_id,
             "engine_url": engine_url,
+            "titel": titel,
+            "delivered": False,  # an Abschnitt reached the engine
             "tracks": {track: {"next_index": 0, "next_start": 0.0} for track in TRACKS},
             "sections": {},
         })
@@ -271,21 +327,51 @@ class Journal:
         path = directory / JOURNAL_NAME
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
-            if not isinstance(data.get("id"), str) or not isinstance(data.get("sections"), dict):
+            meeting_id = data.get("id", 0)  # null: not created in the engine yet
+            if not (meeting_id is None or isinstance(meeting_id, str)) or not isinstance(data.get("sections"), dict):
                 return None
             for track in TRACKS:
                 data.setdefault("tracks", {}).setdefault(track, {"next_index": 0, "next_start": 0.0})
+            # Older journals: any recorded Abschnitt may have reached the engine.
+            data.setdefault("delivered", any(int(info["next_index"]) for info in data["tracks"].values()))
             return cls(path, data)
-        except (OSError, ValueError, AttributeError):
+        except (OSError, ValueError, AttributeError, KeyError, TypeError):
             return None
 
     @property
-    def meeting_id(self) -> str:
+    def meeting_id(self) -> str | None:
         return self._data["id"]
 
     @property
     def engine_url(self) -> str:
         return self._data.get("engine_url") or ""
+
+    @property
+    def titel(self) -> str | None:
+        return self._data.get("titel")
+
+    @property
+    def delivered(self) -> bool:
+        return bool(self._data.get("delivered"))
+
+    def assign(self, meeting_id: str) -> None:
+        """The engine created the Besprechung; written before the first upload goes there."""
+        with self._lock:
+            self._data["id"] = meeting_id
+            self._data["delivered"] = False
+            self._write()
+
+    def restore(self, titel: str) -> None:
+        """The Besprechung takes no more Abschnitte: the rest goes to a new one with `titel`."""
+        with self._lock:
+            self._data.update(id=None, titel=titel, delivered=False)
+            self._write()
+
+    def mark_delivered(self) -> None:
+        with self._lock:
+            if not self._data.get("delivered"):
+                self._data["delivered"] = True
+                self._write()
 
     def next_for(self, track: str) -> tuple[int, float]:
         with self._lock:
@@ -328,7 +414,14 @@ class Journal:
     def _write(self) -> None:
         temporary = self.path.with_name(self.path.name + ".tmp")
         temporary.write_text(json.dumps(self._data, ensure_ascii=False), encoding="utf-8")
-        os.replace(temporary, self.path)
+        for attempt in range(JOURNAL_WRITE_TRIES):
+            try:
+                os.replace(temporary, self.path)
+                return
+            except PermissionError:  # Windows: a reader (virus scanner, indexer) has it open
+                if attempt == JOURNAL_WRITE_TRIES - 1:
+                    raise
+                time.sleep(0.05)
 
 
 def wav_seconds(path: Path) -> float:
@@ -429,10 +522,20 @@ def remove_if_empty(directory: Path, journal: Journal) -> bool:
 class UploadResult:
     ok: bool
     message: str
+    meeting_id: str | None = None  # the ended Besprechung (ok)
+    discarded: bool = False  # nothing reached the engine: deleted there, nothing to keep
+
+
+class _Unreadable(Exception):
+    """The file of an Abschnitt cannot be read (OSError while uploading it)."""
 
 
 class Uploader:
-    """One thread: Abschnitte in order, then `beenden`; retries while the engine is away."""
+    """One thread: creates the Besprechung if needed, Abschnitte in order, then `beenden`.
+
+    Retries while the engine is away. Without any delivered Abschnitt the
+    Besprechung is deleted instead of ended.
+    """
 
     def __init__(
         self,
@@ -441,17 +544,20 @@ class Uploader:
         *,
         on_progress: Callable[[int, bool], None] = lambda pending, offline: None,
         on_done: Callable[[UploadResult], None] = lambda result: None,
+        on_created: Callable[[str], None] = lambda meeting_id: None,
         backoff: Callable[[int], float] = default_backoff,
     ) -> None:
         self._engine = engine
         self._journal = journal
         self._on_progress = on_progress
         self._on_done = on_done
+        self._on_created = on_created
         self._backoff = backoff
         self._pending: deque[Section] = deque()
         self._cond = threading.Condition()
         self._finishing = False
         self._closed = False
+        self._done = False  # `on_done` was called
         self.offline = False  # last try found the engine away
         self.lost = 0
         self._thread = threading.Thread(target=self._run, name="voxa-meeting-upload", daemon=True)
@@ -482,25 +588,65 @@ class Uploader:
     def join(self, timeout: float | None = None) -> None:
         self._thread.join(timeout)
 
+    @property
+    def running(self) -> bool:
+        return self._thread.is_alive()
+
     def _sleep(self, seconds: float) -> bool:
         """Wait for the next try; True when closed meanwhile."""
         with self._cond:
             return self._cond.wait_for(lambda: self._closed, timeout=seconds)
 
+    def _discard(self, meeting_id: str | None) -> None:
+        """No Abschnitt reached the engine: `beenden` would be refused, so delete it."""
+        if meeting_id is None:
+            return  # never created
+        try:
+            self._engine().besprechung_loeschen(meeting_id)
+        except EngineRejected as exc:  # already gone: nothing to deliver anyway
+            logger.warning("Besprechung %s nicht gelöscht: %s", meeting_id, exc)
+
     def _run(self) -> None:
+        """`on_done` comes in any case, except after `close`; journal and files then stay."""
+        try:
+            self._deliver()
+        except Exception as exc:  # e.g. the journal cannot be written
+            logger.exception("Upload abgebrochen")
+            if not self._closed:
+                self._finish(UploadResult(False, f"Upload abgebrochen: {exc}"))
+
+    def _finish(self, result: UploadResult) -> None:
+        if self._done:  # a failing result handler must not report a second result
+            return
+        self._done = True
+        self._on_done(result)
+
+    def _deliver(self) -> None:
         attempt = 0
-        meeting_id = self._journal.meeting_id
         while True:
             with self._cond:
                 self._cond.wait_for(lambda: self._pending or self._finishing or self._closed)
                 if self._closed:
                     return
                 section = self._pending[0] if self._pending else None
+            meeting_id = self._journal.meeting_id
             try:
+                if section is None and not self._journal.delivered:
+                    self._discard(meeting_id)
+                    self._finish(UploadResult(False, NO_AUDIO_TEXT, discarded=True))
+                    return
+                if meeting_id is None:
+                    # Into the journal before the first upload: never created twice.
+                    meeting_id = self._engine().besprechung_anlegen(self._journal.titel)
+                    self._journal.assign(meeting_id)
+                    self._on_created(meeting_id)
                 if section is not None:
-                    self._engine().abschnitt_hochladen(
-                        meeting_id, section.track, section.index, section.file, section.start_seconds
-                    )
+                    try:
+                        self._engine().abschnitt_hochladen(
+                            meeting_id, section.track, section.index, section.file, section.start_seconds
+                        )
+                    except OSError as exc:  # only reading the Abschnitt, never a journal error
+                        raise _Unreadable(exc) from exc
                 else:
                     self._engine().besprechung_beenden(meeting_id)
             except EngineUnavailable as exc:
@@ -513,10 +659,10 @@ class Uploader:
                 continue
             except EngineRejected as exc:
                 logger.warning("Engine lehnt ab: %s", exc)
-                self._on_done(UploadResult(False, f"Engine nimmt die Besprechung nicht an: {exc}"))
+                self._finish(UploadResult(False, f"Engine nimmt die Besprechung nicht an: {exc}"))
                 return
-            except OSError as exc:  # the file vanished or is unreadable: skip it, never delete it
-                logger.warning("Abschnitt %s nicht lesbar: %s", section and section.file, exc)
+            except _Unreadable as exc:  # the file vanished or is unreadable: skip it, never delete it
+                logger.warning("Abschnitt %s nicht lesbar: %s", section.file, exc)
                 self.lost += 1
                 attempt = 0
                 with self._cond:
@@ -524,8 +670,8 @@ class Uploader:
                 self._on_progress(self.pending, False)
                 continue
             except Exception as exc:
-                logger.exception("Upload fehlgeschlagen")
-                self._on_done(UploadResult(False, f"Upload fehlgeschlagen: {exc}"))
+                logger.exception("Upload fehlgeschlagen")  # e.g. the journal: files stay, never discarded
+                self._finish(UploadResult(False, f"Upload fehlgeschlagen: {exc}"))
                 return
             attempt = 0
             self.offline = False
@@ -533,8 +679,9 @@ class Uploader:
                 message = "Besprechung übergeben, Transkript wird erstellt."
                 if self.lost:
                     message += f" {self.lost} Abschnitt(e) waren lokal nicht mehr lesbar."
-                self._on_done(UploadResult(True, message))
+                self._finish(UploadResult(True, message, meeting_id))
                 return
+            self._journal.mark_delivered()  # before the file goes: a crash then never deletes the Besprechung
             try:
                 section.file.unlink(missing_ok=True)  # delete first: a crash then never resends stale data
             except OSError as exc:
@@ -543,6 +690,70 @@ class Uploader:
             with self._cond:
                 self._pending.popleft()
             self._on_progress(self.pending, False)
+
+
+class TranscriptWatch:
+    """One thread after `beenden`: asks for the status every 5 s, at most 30 min.
+
+    Ends at `fertig` or `fehler` (with a notification), at `abgebrochen`, when
+    the Besprechung is gone (404) or another refusal, at the time limit and on `stop`.
+    """
+
+    def __init__(
+        self,
+        engine: EngineClient,
+        meeting_id: str,
+        notify: Callable[[str], None],
+        *,
+        interval: float = POLL_INTERVAL_SECONDS,
+        limit: float = POLL_LIMIT_SECONDS,
+        clock: Callable[[], float] = time.monotonic,
+        wait: Callable[[float], bool] | None = None,
+    ) -> None:
+        self.engine = engine
+        self._meeting_id = meeting_id
+        self._notify = notify
+        self._interval = interval
+        self._limit = limit
+        self._clock = clock
+        self._stopped = threading.Event()
+        self._wait = wait or self._stopped.wait  # True when stopped meanwhile
+        self._thread = threading.Thread(target=self._run, name="voxa-meeting-status", daemon=True)
+        self._thread.start()
+
+    @property
+    def running(self) -> bool:
+        return self._thread.is_alive()
+
+    def stop(self) -> None:
+        self._stopped.set()
+
+    def join(self, timeout: float | None = None) -> None:
+        self._thread.join(timeout)
+
+    def _run(self) -> None:
+        started = self._clock()
+        while not self._wait(self._interval) and not self._stopped.is_set():
+            try:
+                snapshot = self.engine.besprechung_abrufen(self._meeting_id)
+            except EngineUnavailable:
+                snapshot = {}
+            except EngineRejected as exc:
+                logger.info("Status von %s nicht mehr abrufbar: %s", self._meeting_id, exc)
+                return
+            except Exception as exc:  # e.g. the engine client was closed meanwhile
+                logger.warning("Status von %s nicht abrufbar: %s", self._meeting_id, exc)
+                return
+            text = transcript_text(snapshot)
+            if text is not None:
+                self._notify(text)
+                return
+            if snapshot.get("status") == "abgebrochen":
+                return
+            if self._clock() - started >= self._limit:
+                logger.info("Transkript von %s nach %.0f min nicht fertig, keine Meldung",
+                            self._meeting_id, self._limit / 60)
+                return
 
 
 # -- helper process -------------------------------------------------------------
@@ -619,8 +830,12 @@ class MeetingController:
         backoff: Callable[[int], float] = default_backoff,
         section_seconds: float | None = None,
         stop_timeout: float = STOP_TIMEOUT_SECONDS,
+        watch: Callable[..., TranscriptWatch] = TranscriptWatch,
     ) -> None:
         self._stop_timeout = stop_timeout
+        self._watch = watch
+        self._watches: list[TranscriptWatch] = []
+        self._last: tuple[EngineClient, str] | None = None  # last ended Besprechung
         self._engine = engine
         self._view = view
         self._notify = notify
@@ -641,10 +856,18 @@ class MeetingController:
     def state(self) -> str:
         return self._state
 
+    @property
+    def last_meeting_url(self) -> str | None:
+        """Web-UI page of the last ended Besprechung; None before the first one."""
+        last = self._last
+        return last[0].besprechung_url(last[1]) if last is not None else None
+
     def uses(self, engine: EngineClient) -> bool:
-        """The running Besprechung still sends to this engine client."""
+        """The running Besprechung, or a status query, still sends to this engine client."""
         session = self._session
-        return session is not None and session.engine is engine
+        if session is not None and session.engine is engine:
+            return True
+        return any(watch.engine is engine and watch.running for watch in self._watches)
 
     def _set_state(self, state: str) -> None:
         self._state = state
@@ -680,6 +903,8 @@ class MeetingController:
         Nothing more is uploaded; the recovery at the next start delivers the files.
         """
         self._shutting_down = True
+        for watch in self._watches:
+            watch.stop()
         session = self._session
         if session is None:
             return
@@ -722,13 +947,17 @@ class MeetingController:
             return
         try:
             meeting_id = engine.besprechung_anlegen(request.titel)
+        except EngineUnavailable as exc:
+            # Recorded locally under a local id; the upload thread creates it later.
+            logger.info("%s: Besprechung wird lokal aufgenommen", exc)
+            meeting_id = None
         except EngineError as exc:
             self._fail_start(start_failure(exc))
             return
-        directory = self._root() / meeting_id
+        directory = self._root() / (meeting_id or uuid.uuid4().hex)
         try:
             directory.mkdir(parents=True, exist_ok=True)
-            journal = Journal.create(directory, meeting_id, engine.base_url)
+            journal = Journal.create(directory, meeting_id, engine.base_url, request.titel)
         except OSError as exc:
             self._abandon(engine, meeting_id, directory)
             self._fail_start(f"Arbeitsverzeichnis nicht nutzbar: {exc}")
@@ -736,7 +965,7 @@ class MeetingController:
         # The whole Besprechung goes to this engine, even if the URL changes meanwhile.
         uploader = Uploader(
             lambda: engine, journal, on_progress=self._view.upload,
-            on_done=self._uploaded, backoff=self._backoff,
+            on_done=self._uploaded, on_created=self._created, backoff=self._backoff,
         )
         session = _Session(directory, journal, uploader, engine=engine)
         try:
@@ -763,14 +992,17 @@ class MeetingController:
         self._view.start_failed(message)
 
     def _abandon(
-        self, engine: EngineClient, meeting_id: str, directory: Path, recorded: bool = False
+        self, engine: EngineClient, meeting_id: str | None, directory: Path, recorded: bool = False
     ) -> None:
         """Start failed: without audio the Besprechung is deleted, so no „Abgebrochen“ stays.
 
         If the helper already reported an Abschnitt, it is only discarded (`abbrechen`).
+        Without an id it was never created in the engine.
         """
         try:
-            if recorded:
+            if meeting_id is None:
+                pass
+            elif recorded:
                 engine.besprechung_abbrechen(meeting_id)
             else:
                 engine.besprechung_loeschen(meeting_id)
@@ -815,6 +1047,9 @@ class MeetingController:
             session.started = True
             self._set_state(RECORDING)
             self._view.started(started_devices(event))
+            if session.journal.meeting_id is None:
+                self._view.problem(LOCAL_START_TEXT)
+                self._notify(LOCAL_START_TEXT)
         elif kind == "pegel":
             me = (event.get("eigene") or {}).get("rms", 0.0)
             them = (event.get("gegenueber") or {}).get("rms", 0.0)
@@ -879,6 +1114,13 @@ class MeetingController:
         self._view.problem(text)
         self._notify(text)
 
+    def _created(self, meeting_id: str) -> None:
+        """The upload thread created the Besprechung after a start without engine."""
+        logger.info("Besprechung %s in der Engine angelegt", meeting_id)
+        session = self._session
+        if session is not None and session.started:
+            self._view.problem(session.problems[-1] if session.problems else "")  # drop the local-start hint
+
     def _uploaded(self, result: UploadResult) -> None:
         session = self._session
         if session is None:
@@ -896,15 +1138,20 @@ class MeetingController:
 
     def _complete(self, session: _Session, result: UploadResult) -> None:
         message = result.message
-        if not result.ok or not remove_if_empty(session.directory, session.journal):
+        if not (result.ok or result.discarded) or not remove_if_empty(session.directory, session.journal):
             message += f" Lokale Dateien bleiben in {session.directory}."
         if result.ok and session.problems:
             message += f" Hinweis: {session.problems[-1]}."
         with self._lock:
+            if result.ok and result.meeting_id is not None:
+                self._last = (session.engine, result.meeting_id)
             self._session = None
             self._set_state(IDLE)
         self._view.finished(result.ok, message)
         self._notify(message)
+        if result.ok and result.meeting_id is not None and not self._shutting_down:
+            self._watches = [watch for watch in self._watches if watch.running]
+            self._watches.append(self._watch(session.engine, result.meeting_id, self._notify))
 
 
 # -- recovery after a crash ----------------------------------------------------------
@@ -922,8 +1169,12 @@ def recover_meetings(
 ) -> None:
     """Deliver Abschnitte left behind by a crash; runs once at client start (blocking).
 
-    Only a Besprechung that still `laeuft` in the engine is delivered and ended;
-    for any other case the user is told where the files are. Waits for the
+    A Besprechung that still `laeuft` (or was never created) gets its Abschnitte
+    and is ended; one in `RESTORABLE_STATUS` or unknown to the engine (404)
+    hands them to a new Besprechung „… (wiederhergestellt)“; without any
+    delivered Abschnitt it is deleted. One discarded in the Web-UI
+    (`abgebrochen`) loses its local files, with one notification. For any other
+    case the user is told where the files are. Waits for the
     engine with backoff (it may start after the client at logon), and for
     `.part` files younger than `PART_SETTLE_SECONDS`.
     """
@@ -938,6 +1189,15 @@ def recover_meetings(
         except Exception:
             logger.exception("Wiederaufnahme von %s fehlgeschlagen", directory)
             notify(f"Nicht gelieferte Besprechung in {directory}")
+
+
+def _created_at(directory: Path) -> str:
+    """When the work directory was made (Windows: creation time), for the standard title."""
+    try:
+        stamp = directory.stat().st_ctime
+    except OSError:
+        stamp = time.time()
+    return datetime.fromtimestamp(stamp, timezone.utc).isoformat()
 
 
 def _part_wait(directory: Path, now: float) -> float:
@@ -961,10 +1221,13 @@ def _recover_one(directory, engine_for, notify, repair, backoff, sleep, clock) -
         return
     engine = engine_for(journal.engine_url)
     attempt, waiting_told = 0, False
-    while True:
+    snapshot: dict = {}
+    # Without an id (engine away at the start) the Uploader creates the Besprechung.
+    status = "laeuft" if journal.meeting_id is None else None
+    while status is None:
         try:
-            status = engine.besprechung_abrufen(journal.meeting_id).get("status")
-            break
+            snapshot = engine.besprechung_abrufen(journal.meeting_id)
+            status = snapshot.get("status")
         except EngineUnavailable:
             attempt += 1
             if not waiting_told:
@@ -972,14 +1235,31 @@ def _recover_one(directory, engine_for, notify, repair, backoff, sleep, clock) -
                 waiting_told = True
             sleep(backoff(attempt))
         except EngineRejected as exc:
-            status = f"unbekannt ({exc})"
-            break
+            if exc.status == 404:  # the engine no longer knows it (e.g. database reset): keep the audio
+                status = GONE
+                snapshot = {"titel": journal.titel, "erstellt_am": _created_at(directory)}
+            else:
+                status = f"unbekannt ({exc})"
+    restored = None
     if status != "laeuft":
         has_audio = any(SECTION_NAME.match(p.name) or p.name.endswith(".part") for p in directory.iterdir())
         if not has_audio and remove_if_empty(directory, journal):
             return  # the crash came after the last confirmation: nothing lost
-        notify(f"Besprechung nicht nachgeliefert (Engine: {status}). Audiodateien liegen in {directory}.")
-        return
+        if status == "abgebrochen":  # the user discarded it in the Web-UI
+            try:
+                shutil.rmtree(directory)
+            except OSError as exc:
+                logger.warning("%s nicht entfernt: %s", directory, exc)
+                notify(f"Besprechung wurde in der Web-UI verworfen. Lokale Dateien liegen noch in {directory}.")
+                return
+            notify(DISCARDED_TEXT)
+            return
+        if status not in RESTORABLE_STATUS + (GONE,):
+            notify(f"Besprechung nicht nachgeliefert (Engine: {status}). Audiodateien liegen in {directory}.")
+            return
+        # It takes no more Abschnitte: they go to a new Besprechung (kept in the journal).
+        restored = restored_title(snapshot)
+        journal.restore(restored)
     # A young `.part` may still be written (the helper finishes on EOF): skip it, try later.
     # A file touched all the time (or dated in the future) waits only up to a limit.
     waited = 0.0
@@ -998,13 +1278,30 @@ def _recover_one(directory, engine_for, notify, repair, backoff, sleep, clock) -
         outcome.append(result)
         done.set()
 
-    uploader = Uploader(lambda: engine, journal, on_done=finished, backoff=backoff)
+    def progress(pending: int, offline: bool) -> None:
+        nonlocal waiting_told
+        if offline and not waiting_told:  # once per Besprechung, also without an id
+            notify("Nicht gelieferte Besprechung gefunden, warte auf die Engine.")
+            waiting_told = True
+
+    uploader = Uploader(lambda: engine, journal, on_progress=progress, on_done=finished, backoff=backoff)
     for section in sorted(sections, key=lambda s: (s.start_seconds, s.track)):
         uploader.add(section)
     uploader.finish()
-    done.wait()
+    while not done.wait(1.0):
+        if not uploader.running:  # ended without a result: journal and files stay
+            done.wait(1.0)
+            break
+    if not outcome:
+        notify(f"Besprechung nicht nachgeliefert. Audiodateien liegen in {directory}.")
+        return
     result = outcome[0]
-    if result.ok and remove_if_empty(directory, journal):
-        notify("Abgebrochene Besprechung nachgeliefert, Transkript wird erstellt.")
+    if (result.ok or result.discarded) and remove_if_empty(directory, journal):
+        if result.discarded:
+            notify(result.message)
+        elif restored is not None:
+            notify(f"Abgebrochene Besprechung als „{restored}“ nachgeliefert, Transkript wird erstellt.")
+        else:
+            notify("Abgebrochene Besprechung nachgeliefert, Transkript wird erstellt.")
     else:
         notify(f"{result.message} Audiodateien liegen in {directory}.")

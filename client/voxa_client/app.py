@@ -13,8 +13,9 @@ Threads:
 - voxa-engine-status: checks whether the engine is reachable (start, new
   engine URL, then every 60 s); the result goes to the tray tooltip via Tk.
 - pystray: tray icon with its own message loop; menu actions go to Tk.
-- Besprechung (meeting.py): start worker, helper reader, upload thread and
-  the recovery of leftovers at start; they reach Tk via `MeetingScreens`.
+- Besprechung (meeting.py): start worker, helper reader, upload thread, the
+  status query after `beenden` and the recovery of leftovers at start; they
+  reach Tk via `MeetingScreens` (the status query only notifies).
 """
 
 from __future__ import annotations
@@ -67,7 +68,10 @@ LOG_MAX_BYTES = 1_000_000
 LOG_BACKUPS = 3
 TITLE_REACHABLE = "VOXA – Engine erreichbar"
 TITLE_UNREACHABLE = "VOXA – Engine nicht erreichbar"
-ENGINE_AWAY_NOTE = "Engine nicht erreichbar – Diktat und Besprechung gehen erst, wenn sie läuft."
+ENGINE_AWAY_NOTE = (
+    "Engine nicht erreichbar – Diktat geht erst, wenn sie läuft; "
+    "eine Besprechung wird lokal aufgenommen und später übergeben."
+)
 
 
 class ClientApp:
@@ -172,6 +176,8 @@ class ClientApp:
                       enabled=lambda: self.dictation.can_retry),
             MenuEntry("Web-UI öffnen", lambda: webbrowser.open(self.engine.web_url)),
             MenuEntry("Log-Ordner öffnen", open_log_directory),
+            MenuEntry("Letzte Besprechung öffnen", self.open_last_meeting,
+                      enabled=lambda: self.meeting is not None and self.meeting.last_meeting_url is not None),
             MenuEntry(self._meeting_label, lambda: self.ui.call(self.meeting_menu_action),
                       enabled=lambda: self.meeting is None or self.meeting.state != FINISHING),
             MenuEntry("Beenden", lambda: self.ui.call(self.root.quit)),
@@ -290,6 +296,13 @@ class ClientApp:
             self.open_meeting_dialog()
         elif self.meeting.state != FINISHING:
             self.meeting.stop()
+
+    def open_last_meeting(self) -> None:
+        """Tray entry: the Web-UI page of the last ended Besprechung (a click on the
+        notification is not reported reliably by pystray)."""
+        url = self.meeting.last_meeting_url if self.meeting is not None else None
+        if url is not None:
+            webbrowser.open(url)
 
     def open_meeting_dialog(self) -> None:
         from .meeting_dialog import ConsentDialog
