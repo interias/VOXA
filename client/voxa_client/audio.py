@@ -37,6 +37,10 @@ SAMPLE_RATE = 16000
 SILENT_STREAM_SECONDS = 1.0
 # Before the first block a device may still be waking up (Bluetooth profile switch).
 FIRST_AUDIO_SECONDS = 3.0
+# Shorter or quieter Diktate do not go to the engine ("Nichts gehört"): the RMS
+# of the loudest audio block, in 16-bit sample units (about -50 dBFS).
+MIN_DIKTAT_SECONDS = 0.5
+SILENCE_RMS = 100.0
 WINDOWS_DEFAULT = "Windows-Standard"
 HELPER = Path(__file__).resolve().parent.parent / "capture" / "bin" / "VoxaCapture.exe"
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -102,15 +106,19 @@ def wav_bytes(pcm: bytes, rate: int, channels: int = 1) -> bytes:
     return buffer.getvalue()
 
 
-def pcm_level(pcm: bytes) -> float:
-    """Rough loudness 0..1 of 16-bit PCM (every 4th sample is enough for a meter)."""
+def pcm_rms(pcm: bytes) -> float:
+    """RMS of 16-bit PCM in sample units (every 4th sample is enough)."""
     samples = array("h")
     samples.frombytes(pcm[: len(pcm) - len(pcm) % 2])
     picked = samples[::4]
     if not picked:
         return 0.0
-    mean_square = sum(value * value for value in picked) / len(picked)
-    return min(1.0, (mean_square ** 0.5) / 8000.0) ** 0.5
+    return (sum(value * value for value in picked) / len(picked)) ** 0.5
+
+
+def pcm_level(pcm: bytes) -> float:
+    """Rough loudness 0..1 of 16-bit PCM for a meter."""
+    return min(1.0, pcm_rms(pcm) / 8000.0) ** 0.5
 
 
 # -- capture helper --------------------------------------------------------
@@ -273,10 +281,6 @@ class SoundDeviceBackend:
                 last_error = exc
         raise AudioError(f"Diktat-Mikrofon lässt sich nicht öffnen: {last_error}")
 
-    def device_list(self) -> list[InputDevice]:
-        devices, default = self.inputs()
-        return [InputDevice(None, device.name, device.index == default) for device in devices]
-
 
 class Recorder:
     """One Diktat at a time, kept in memory only."""
@@ -288,6 +292,7 @@ class Recorder:
         self._stream = None
         self._rate = SAMPLE_RATE
         self._last_audio = 0.0
+        self._loudest = 0.0
         self.level = 0.0
 
     @property
@@ -299,12 +304,15 @@ class Recorder:
             raise AudioError("Kein Mikrofon gefunden.")
         self._chunks = []
         self.level = 0.0
+        self._loudest = 0.0
         self._last_audio = self._clock()
         self._stream, self._rate = self._backend.open(index, self._on_audio)
 
     def _on_audio(self, pcm: bytes) -> None:
         self._chunks.append(pcm)
-        self.level = pcm_level(pcm)
+        rms = pcm_rms(pcm)
+        self._loudest = max(self._loudest, rms)
+        self.level = min(1.0, rms / 8000.0) ** 0.5
         self._last_audio = self._clock()
 
     def lost(self) -> bool:
@@ -324,6 +332,11 @@ class Recorder:
     def seconds(self) -> float:
         return sum(len(chunk) for chunk in self._chunks) / 2 / self._rate
 
+    @property
+    def heard(self) -> bool:
+        """Long and loud enough to send: at least 0.5 s and one block above the silence level."""
+        return self.seconds >= MIN_DIKTAT_SECONDS and self._loudest >= SILENCE_RMS
+
     def stop(self) -> bytes:
         """Close the stream and return the Diktat as WAV bytes."""
         stream, self._stream = self._stream, None
@@ -336,16 +349,3 @@ class Recorder:
         self.level = 0.0
         return wav_bytes(pcm, self._rate)
 
-
-def list_input_devices(
-    directory: EndpointDirectory, backend: SoundDeviceBackend | None
-) -> list[InputDevice]:
-    """Device list for the settings dialog (Windows-Standard is added by the dialog).
-
-    Prefers the capture helper (stable endpoint IDs); without it, the
-    sounddevice names are listed without ID.
-    """
-    devices = directory.refresh()
-    if devices is not None:
-        return devices
-    return backend.device_list() if backend is not None else []

@@ -29,7 +29,7 @@ import time
 import webbrowser
 from pathlib import Path
 
-from .audio import EndpointDirectory, Recorder, SoundDeviceBackend, helper_devices, list_input_devices
+from .audio import EndpointDirectory, Recorder, SoundDeviceBackend, helper_devices
 from .dictation import DictationController
 from .engine import EngineClient
 from .engine_status import EngineStatus
@@ -110,7 +110,7 @@ class ClientApp:
             devices=self.backend,
             directory=self.directory,
             engine=lambda: self.engine,
-            inserter=Inserter(self.keyboard, Win32Clipboard()),
+            inserter=Inserter(self.keyboard, Win32Clipboard(), elevated=self.foreground.elevated),
             overlay=self.overlay,
             foreground=self.foreground.info,
             microphone=lambda: self.settings.dictation_microphone,
@@ -119,6 +119,7 @@ class ClientApp:
             on_microphone_lost=lambda: self.machine.abandon(),
             engine_ready=self.engine_status.ready,
             on_engine_unreachable=lambda: self.machine.abandon(),
+            on_retry_changed=lambda: self.ui.call(self.tray.refresh),
             notify=self.tray.notify,
         )
         self.machine = HotkeyMachine(
@@ -128,6 +129,8 @@ class ClientApp:
             on_start=self.dictation.start,
             on_stop=self.dictation.stop,
             on_latched=self.dictation.latched,
+            on_cancel=self.dictation.cancel,
+            busy=self.dictation.busy,
             pass_through=self._pass_through,
             is_excluded=self.is_excluded,
             modifiers_held=self.keyboard.held_modifiers,
@@ -165,6 +168,8 @@ class ClientApp:
         """Tray menu; further entries go before „Beenden“."""
         return [
             MenuEntry("Einstellungen", lambda: self.ui.call(self.open_settings), default=True),
+            MenuEntry("Letztes Diktat erneut senden", lambda: self.dictation.retry(),
+                      enabled=lambda: self.dictation.can_retry),
             MenuEntry("Web-UI öffnen", lambda: webbrowser.open(self.engine.web_url)),
             MenuEntry("Log-Ordner öffnen", open_log_directory),
             MenuEntry(self._meeting_label, lambda: self.ui.call(self.meeting_menu_action),
@@ -205,12 +210,22 @@ class ClientApp:
         self._dialog = SettingsDialog(
             self.root,
             self.settings,
-            load_devices=lambda: list_input_devices(self.directory, self.backend),
+            load_devices=self._load_devices,
             dispatch=self.ui.call,
             on_save=self.apply_settings,
             on_capture=self._set_capturing,
             on_close=self._dialog_closed,
         )
+
+    def _load_devices(self):
+        """Device list for the dialog (its loader thread).
+
+        PortAudio is read again only on the audio worker, never during a
+        recording; the capture helper's list with stable IDs is preferred.
+        """
+        portaudio = self.dictation.device_list()
+        devices = self.directory.refresh()
+        return devices if devices is not None else portaudio
 
     def _set_capturing(self, active: bool) -> None:
         self._capturing = active

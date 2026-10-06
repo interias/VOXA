@@ -7,12 +7,16 @@ from pathlib import Path
 from voxa_client.audio import InputDevice
 from voxa_client.hotkey import parse_hotkey
 from voxa_client.overlay import (
-    ERROR_HIDE_MS,
     INSERTED_HIDE_MS,
+    NOTICE_HIDE_MS,
+    REPLACED_HIDE_MS,
+    cancelled_content,
+    copied_content,
     error_content,
     format_duration,
     inserted_content,
     listening_content,
+    nothing_heard_content,
     transcribing_content,
 )
 from voxa_client.settings import DeviceChoice
@@ -28,12 +32,12 @@ def test_overlay_states_follow_design():
         "Strg+Umschalt+Space loslassen zum Einfügen"
     )
     assert listening_content("Ctrl+D", False, "Hinweis").subtitle == "Hinweis"
-    assert transcribing_content(75.4).subtitle == "1:15"
+    assert transcribing_content(75.4).subtitle == "Aufnahme 1:15 · Wartezeit 0:00"
     inserted = inserted_content("Code", 1)
     assert (inserted.title, inserted.subtitle, inserted.hide_after_ms) == ("Eingefügt", "Code · 1 Wort", 1500)
     assert INSERTED_HIDE_MS == 1500
     error = error_content("Engine nicht erreichbar")
-    assert (error.title, error.hide_after_ms) == ("Nicht eingefügt", ERROR_HIDE_MS)
+    assert (error.title, error.hide_after_ms) == ("Nicht eingefügt", None)  # stays until clicked
     assert listening_content("Ctrl+D", False, None).hide_after_ms is None
 
 
@@ -65,7 +69,8 @@ def test_tray_menu_entries():
     app = ClientApp.__new__(ClientApp)
     labels = [entry.text() for entry in ClientApp.menu_entries(app)]
     assert labels == [
-        "Einstellungen", "Web-UI öffnen", "Log-Ordner öffnen", "Besprechung starten…", "Beenden"
+        "Einstellungen", "Letztes Diktat erneut senden", "Web-UI öffnen", "Log-Ordner öffnen",
+        "Besprechung starten…", "Beenden",
     ]
 
 
@@ -99,3 +104,23 @@ def test_device_options_put_windows_default_first_and_keep_missing_device():
 def test_fonts_fall_back_to_windows():
     assert font_families(["Segoe UI", "Consolas"]) == ("Segoe UI", "Consolas")
     assert font_families(["Geist", "Geist Mono"]) == ("Geist", "Geist Mono")
+
+
+def test_waiting_time_counts_up_and_says_when_the_engine_is_slow():
+    assert transcribing_content(3.2, 1.4).subtitle == "Aufnahme 0:03 · Wartezeit 0:01"
+    assert transcribing_content(3.2, 4.4).subtitle == "Aufnahme 0:03 · Wartezeit 0:04"
+    slow = transcribing_content(3.2, 5.0)
+    assert slow.subtitle == "Wartezeit 0:05 · Engine langsam – Modell wird ggf. geladen"
+    assert slow.title == "Transkribiert" and slow.hide_after_ms is None
+
+
+def test_notices_and_clipboard_results():
+    cancelled = cancelled_content()
+    assert (cancelled.title, cancelled.hide_after_ms) == ("Diktat verworfen", NOTICE_HIDE_MS)
+    nothing = nothing_heard_content()
+    assert (nothing.title, nothing.hide_after_ms) == ("Nichts gehört", NOTICE_HIDE_MS)
+    copied = copied_content(3)
+    assert (copied.title, copied.subtitle) == ("In der Zwischenablage", "3 Wörter")
+    replaced = inserted_content("Code", 2, replaced=True)
+    assert replaced.subtitle == "Code · 2 Wörter · Zwischenablage überschrieben"
+    assert replaced.hide_after_ms == REPLACED_HIDE_MS > INSERTED_HIDE_MS

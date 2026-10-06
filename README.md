@@ -57,6 +57,8 @@ cd client
 - **Kurzes Antippen** reicht die Tastenkombination unverändert an die Anwendung weiter.
 - **Dauerdiktat**: Hältst du länger als 60 s, läuft das Diktat nach dem Loslassen weiter, bis du den Hotkey erneut antippst.
 - **Ausnahmen**: In Anwendungen auf der Ausnahmeliste (Prozessname oder Teil des Fenstertitels) greift der Hotkey gar nicht.
+- **Esc** verwirft ein laufendes Diktat; scheitert es an der Engine, legt **Letztes Diktat erneut senden** im Tray-Menü den Text in die Zwischenablage.
+- **Mikrofonwechsel**: Stellst du in Windows ein anderes Standardmikrofon ein, nutzt VOXA es ab dem nächsten Öffnen der **Einstellungen** (oder nach einem Gerätefehler).
 
 ### Besprechung
 

@@ -219,3 +219,27 @@ def test_diktat_text_never_reaches_the_log(tmp_path, log_handlers):
     log = (tmp_path / "VOXA" / "client.log").read_text(encoding="utf-8")
     assert "Engine-Fehler 502" in log  # the log works ...
     assert "Zebra" not in log  # ... but holds no Diktat
+
+
+@pytest.mark.parametrize("helper", [True, False])
+def test_settings_dialog_reads_portaudio_only_through_the_diktat_flow(helper):
+    """The dialog's loader thread never re-initialises PortAudio itself."""
+    from types import SimpleNamespace
+
+    from voxa_client.audio import InputDevice
+
+    calls = []
+    app = ClientApp.__new__(ClientApp)
+    app.dictation = SimpleNamespace(
+        device_list=lambda: calls.append("audio worker") or [InputDevice(None, "Webcam", True)]
+    )
+    app.directory = SimpleNamespace(
+        refresh=lambda: [InputDevice("{id}", "Webcam", True)] if helper else None
+    )
+    app.backend = SimpleNamespace(
+        inputs=lambda refresh=True: pytest.fail("PortAudio read on the dialog thread"),
+        device_list=lambda: pytest.fail("PortAudio read on the dialog thread"),
+    )
+    devices = app._load_devices()
+    assert calls == ["audio worker"]
+    assert devices == [InputDevice("{id}" if helper else None, "Webcam", True)]
