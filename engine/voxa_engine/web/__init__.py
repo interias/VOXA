@@ -68,6 +68,12 @@ def besprechungen_seite(request: Request, q: str = "") -> HTMLResponse:
     )
 
 
+@router.get("/besprechungen/liste", response_class=HTMLResponse, include_in_schema=False)
+def besprechungen_liste(request: Request, ausgewaehlt: str = "") -> HTMLResponse:
+    """The list of the Seitenleiste as a fragment, fetched by voxa.js to show new Besprechungen and status changes."""
+    return _html(seiten.liste_block(_pipeline(request).liste(), ausgewaehlt or None, ""))
+
+
 @router.get(
     "/besprechungen/{besprechung_id}", response_class=HTMLResponse, include_in_schema=False
 )

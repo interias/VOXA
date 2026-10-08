@@ -1089,3 +1089,207 @@ def test_script_follows_the_rows_in_view_when_rows_arrive_above_them(tmp_path):
         phasen=["zeilen"],
     )
     assert lauf["nachZeilen"]["scrollTo"] == [380]
+
+
+# -- The list refreshes itself (Story 8) ----------------------------------------------
+
+SIGNATUR = re.compile(r'data-liste-signatur="([0-9a-f]+)"')
+
+
+def signatur(text: str) -> str:
+    return SIGNATUR.search(text).group(1)
+
+
+def test_list_fragment_has_a_signature_that_changes_only_with_the_list(tmp_path):
+    client, app = make_client(tmp_path)
+    leer = client.get("/besprechungen/liste")
+    assert leer.status_code == 200 and leer.headers["content-type"].startswith("text/html")
+    assert leer.text.startswith('<p class="leer" data-liste-signatur="') and "Noch keine Besprechungen." in leer.text
+
+    fertig = fertige_besprechung(client, app)
+    laufend = laufende_besprechung(client, "Planung")
+    erste = client.get("/besprechungen/liste").text
+    assert erste.startswith('<ul class="liste" data-liste-signatur="') and erste.endswith("</ul>")
+    assert "<html" not in erste and "<form" not in erste  # the list only, not the page
+    assert erste.index("Planung") < erste.index("Abstimmung Release")
+    assert "Wird aufgenommen" in erste and "Fertig" in erste
+    assert signatur(erste) != signatur(leer.text)
+    # The page carries the same signature: voxa.js compares what it shows with what it fetches.
+    seite = client.get("/besprechungen").text
+    assert signatur(seite) == signatur(erste) and erste in seite
+
+    # Without a change the signature is the same ...
+    assert signatur(client.get("/besprechungen/liste").text) == signatur(erste)
+    # ... and each change shows in it: a new Besprechung, a new status, a new title.
+    neu = laufende_besprechung(client, "Neue Runde")
+    mit_neuer = client.get("/besprechungen/liste").text
+    assert "Neue Runde" in mit_neuer and signatur(mit_neuer) != signatur(erste)
+    upload(client, laufend["id"], "eigene", 0, 0.0, EIGENE)
+    assert client.post(f"/api/besprechungen/{laufend['id']}/beenden").status_code == 202
+    app.state.besprechungen.wait_idle()
+    nach_status = client.get("/besprechungen/liste").text
+    assert mit_neuer.count("Wird aufgenommen") == 2 and nach_status.count("Wird aufgenommen") == 1
+    assert signatur(nach_status) != signatur(mit_neuer)
+    client.patch(f"/api/besprechungen/{neu['id']}", json={"titel": "Zweite Runde"})
+    nach_titel = client.get("/besprechungen/liste").text
+    assert "Zweite Runde" in nach_titel and signatur(nach_titel) != signatur(nach_status)
+    assert signatur(client.get("/besprechungen/liste").text) == signatur(nach_titel)
+
+    # The selected one is marked as on the detail page, whose list is the same fragment.
+    gewaehlt = client.get("/besprechungen/liste", params={"ausgewaehlt": fertig["id"]}).text
+    assert gewaehlt.count("eintrag--ausgewaehlt") == 1 and nach_titel.count("eintrag--ausgewaehlt") == 0
+    detail = client.get(f"/besprechungen/{fertig['id']}").text
+    assert gewaehlt in detail and signatur(detail) == signatur(gewaehlt)
+
+
+def test_list_fragment_is_not_taken_for_a_besprechung_and_follows_the_host_protection(tmp_path):
+    client, app = make_client(tmp_path)
+    fertige_besprechung(client, app)
+    assert client.get("/besprechungen/unbekannt").status_code == 404
+    assert client.get("/besprechungen/liste").status_code == 200
+    for host in ("evil.example", "127.0.0.1.evil.example", "testserver"):
+        antwort = client.get("/besprechungen/liste", headers={"Host": host})
+        assert antwort.status_code == 400 and "Abstimmung Release" not in antwort.text, host
+    assert client.get("/besprechungen/liste", headers={"Host": "localhost:8080"}).status_code == 200
+
+
+def test_list_fragment_escapes_the_title(tmp_path):
+    client, _ = make_client(tmp_path)
+    boese = '<img src=x onerror="alert(1)"> & <script>'
+    laufende_besprechung(client, boese)
+    fragment = client.get("/besprechungen/liste").text
+    assert "<img" not in fragment and "<script>" not in fragment and html.escape(boese) in fragment
+
+
+def liste_node_lauf(tmp_path, name, **szenario) -> dict:
+    datei = tmp_path / f"{name}.json"
+    datei.write_text(json.dumps(szenario), encoding="utf-8")
+    ergebnis = subprocess.run(
+        ["node", str(LISTE_HARNESS), str(VOXA_JS), str(datei)],
+        capture_output=True, text=True, encoding="utf-8", timeout=60,
+    )
+    assert ergebnis.returncode == 0, ergebnis.stderr
+    return json.loads(ergebnis.stdout)
+
+
+LISTE_HARNESS = Path(__file__).with_name("liste_harness.js")
+
+
+def test_script_swaps_the_list_without_reloading_and_keeps_search_scroll_and_focus(tmp_path):
+    script = VOXA_JS.read_text(encoding="utf-8")
+    # The pieces, also checked where node is not at hand.
+    assert '"/besprechungen/liste"' in script and "data-liste-signatur" in script
+    assert 'document.visibilityState === "visible"' in script and "}, 5000);" in script
+    assert "if (listeHolt) { listeNochmal = true; return; }" in script
+    assert "neu[1] === alt.dataset.listeSignatur" in script
+    assert "window.scrollTo(0, hoehe)" in script and "seitenleiste.scrollTop = leistenHoehe" in script
+
+    if shutil.which("node") is None:
+        pytest.skip("node is not installed: behaviour of voxa.js not run")
+    client, app = make_client(tmp_path)
+    alt = fertige_besprechung(client, app)
+    laufend = laufende_besprechung(client, "Planung")
+    start = client.get("/besprechungen/liste", params={"ausgewaehlt": alt["id"]}).text
+    neu = laufende_besprechung(client, "Neue Runde")
+    mit_neuer = client.get("/besprechungen/liste", params={"ausgewaehlt": alt["id"]}).text
+    abfrage = f"/besprechungen/liste?ausgewaehlt={alt['id']}"
+
+    # Positive and negative: an unchanged list is fetched but not swapped (nothing flickers).
+    gleich = liste_node_lauf(
+        tmp_path, "gleich", start=start, fragmente=[start], scroll=400, leiste=120, phasen=["unveraendert"],
+    )
+    assert gleich["intervall"] == 5000
+    assert gleich["unveraendert"]["fetches"] == [abfrage]
+    assert gleich["unveraendert"]["gesetzt"] == 0 and gleich["unveraendert"]["neuGeladen"] == 0
+
+    # A new Besprechung: swapped once, the page is not reloaded, the positions are put back.
+    lauf = liste_node_lauf(
+        tmp_path, "neu", start=start, fragmente=[mit_neuer], scroll=400, leiste=120, phasen=["neu"],
+    )
+    assert lauf["fetchesVorAntwort"] == [abfrage]
+    danach = lauf["nachNeu"]
+    assert danach["gesetzt"] == 1 and danach["neuGeladen"] == 0
+    assert [eintrag[0] for eintrag in danach["versteckt"]] == [neu["id"], laufend["id"], alt["id"]]
+    assert danach["scrollY"] == 400 and danach["leiste"] == 120
+    # The new running Besprechung gets its status source; the ones that run already keep theirs.
+    assert f"/api/besprechungen/{neu['id']}/status" in lauf["quellenNachNeu"]
+    assert lauf["quellenNachNeu"].count(f"/api/besprechungen/{laufend['id']}/status") == 1
+
+    # The search stays: the typed word, the title filter and the Transkript hit found by the API.
+    suche = liste_node_lauf(
+        tmp_path, "suche", start=start, fragmente=[mit_neuer], scroll=400, leiste=120,
+        api={"zzz": [laufend["id"]]}, tippen="zzz", phasen=["tippen", "neu"],
+    )
+    assert suche["nachTippen"]["versteckt"] == [[laufend["id"], False], [alt["id"], True]]
+    sofort = suche["nachNeuSofort"]  # the new list is in, the Transkript search is not answered yet
+    assert sofort["suchwert"] == "zzz" and sofort["fokus"] == []  # nobody took the focus from the field
+    assert sofort["versteckt"] == [[neu["id"], True], [laufend["id"], False], [alt["id"], True]]
+    assert suche["nachNeu"]["versteckt"] == sofort["versteckt"]
+    assert suche["nachNeu"]["fetches"].count("/api/besprechungen?q=zzz") == 2  # asked again for the new list
+    assert suche["nachNeu"]["scrollY"] == 400 and suche["nachNeu"]["leiste"] == 120
+    # Without a word nothing is hidden.
+    assert [h for _, h in lauf["nachNeu"]["versteckt"]] == [False, False, False]
+
+    # The focus on an entry of the list stays on that entry.
+    fokus = liste_node_lauf(
+        tmp_path, "fokus", start=start, fragmente=[mit_neuer], scroll=0, leiste=0, fokus=alt["id"], phasen=["neu"],
+    )
+    assert fokus["nachNeu"]["fokus"] == [alt["id"]]
+
+    # A running Besprechung that is gone from the list (deleted): its status source is closed, not left open.
+    ohne_laufende = seiten.liste_block(
+        [b for b in app.state.besprechungen.liste() if b["id"] != laufend["id"]], alt["id"], ""
+    )
+    weg = liste_node_lauf(
+        tmp_path, "weg", start=start, fragmente=[ohne_laufende], scroll=0, leiste=0, phasen=["neu"],
+    )
+    assert weg["quellenGeschlossen"] == [f"/api/besprechungen/{laufend['id']}/status"]
+
+    # Only while the page is visible; coming back fetches at once.
+    verborgen = liste_node_lauf(
+        tmp_path, "verborgen", start=start, fragmente=[mit_neuer], scroll=0, leiste=0, phasen=["verborgen"],
+    )
+    assert verborgen["fetchesWaehrendVerborgen"] == 0 and verborgen["fetchesBeimZurueckkommen"] == 1
+
+    # A burst: never two requests at once, one follow-up.
+    schub = liste_node_lauf(
+        tmp_path, "schub", start=start, fragmente=[start], scroll=0, leiste=0, phasen=["schub"],
+    )
+    assert schub["maxGleichzeitig"] == 1 and schub["fetchesImSchub"] == 2
+
+
+def test_script_swaps_the_list_when_a_status_changes_but_reloads_the_page_of_its_own_besprechung(tmp_path):
+    script = VOXA_JS.read_text(encoding="utf-8")
+    assert "seitenleiste.contains(el)" in script and "listeAktualisieren();" in script
+
+    if shutil.which("node") is None:
+        pytest.skip("node is not installed: behaviour of voxa.js not run")
+    client, app = make_client(tmp_path)
+    fertige_besprechung(client, app)
+    laufend = laufende_besprechung(client, "Planung")
+    start = client.get("/besprechungen/liste").text
+    liste = app.state.besprechungen.liste()
+    umgestellt = [{**b, "status": "wird_transkribiert"} if b["id"] == laufend["id"] else b for b in liste]
+    danach = seiten.liste_block(umgestellt, None, "")
+    assert 'data-status="wird_transkribiert"' in danach and signatur(danach) != signatur(start)
+    quelle = f"/api/besprechungen/{laufend['id']}/status"
+
+    # On the list page (or another Besprechung's page) only the list changes.
+    lauf = liste_node_lauf(
+        tmp_path, "status", start=start, fragmente=[danach], scroll=300, leiste=40,
+        statusId=laufend["id"], statusNeu="wird_transkribiert", phasen=["status"],
+    )
+    assert lauf["quelleGefunden"] and lauf["neuGeladen"] == 0
+    assert lauf["fetchesNachStatus"] == ["/besprechungen/liste"]
+    assert lauf["nachStatus"]["gesetzt"] == 1 and lauf["nachStatus"]["neuGeladen"] == 0
+    assert lauf["nachStatus"]["scrollY"] == 300 and lauf["nachStatus"]["leiste"] == 40
+    # The old source is closed, the one for the new state is opened: it goes on with the progress.
+    assert lauf["quellenGeschlossen"] == [quelle] and lauf["quellenNachStatus"].count(quelle) == 2
+
+    # On its own page the main part changes with the status: that page is loaded again, the list is not fetched.
+    eigene = liste_node_lauf(
+        tmp_path, "eigene", start=start, fragmente=[danach], scroll=300, leiste=40,
+        haupt={"id": laufend["id"], "status": "laeuft"},
+        statusId=laufend["id"], statusNeu="wird_transkribiert", phasen=["status"],
+    )
+    assert eigene["neuGeladen"] == 1 and eigene["fetchesNachStatus"] == []
