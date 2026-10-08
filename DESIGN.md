@@ -114,6 +114,7 @@ Fünf Klangsäulen links neben der Wortmarke: Höhen 10, 18, 26, 18 und 12 px, j
   - Darunter eine Pegelzeile je Spur, „Ich“ in `overlay-me` und „Gegenüber“ in `overlay-them`.
   - Die Fußzeile zeigt den Stand des Uploads bzw. einen Hinweis bei einem Gerätewechsel.
 - **Einwilligungsdialog „Besprechung starten“:** Karte.
+  - Unter der Überschrift der Hinweis „Headset empfohlen – ohne Headset nimmt das Mikrofon auch den Lautsprecher auf“ (Meta-Schrift, `muted`).
   - Optionales Feld „Titel“ mit dem Hinweis „Leer bleibt der Standardtitel „Besprechung vom …“.“
   - Geräteauswahl für das Besprechungs-Mikrofon (Hinweis „wie Diktat-Mikrofon“) und die Gegenüber-Quelle (Besprechungs-App oder Wiedergabegerät).
   - Checkbox „Alle Teilnehmenden sind mit der Aufnahme einverstanden.“

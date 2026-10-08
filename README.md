@@ -71,7 +71,7 @@ cd client
 
 ### Besprechung
 
-Im Tray-Menü **Besprechung starten…** wählen. Im Dialog wählst du das Besprechungs-Mikrofon (Standard: wie Diktat-Mikrofon) und die Quelle der Gegenüber-Spur (Besprechungs-App oder Wiedergabegerät) und bestätigst: „Alle Teilnehmenden sind mit der Aufnahme einverstanden.“ Erst nach dieser Einwilligungsbestätigung beginnt die Aufnahme. **Besprechung beenden** im Tray-Menü stoppt sie; der Client überträgt die restlichen Abschnitte, die Engine erstellt das Transkript.
+Im Tray-Menü **Besprechung starten…** wählen. Im Dialog wählst du das Besprechungs-Mikrofon (Standard: wie Diktat-Mikrofon) und die Quelle der Gegenüber-Spur (Besprechungs-App oder Wiedergabegerät) und bestätigst: „Alle Teilnehmenden sind mit der Aufnahme einverstanden.“ Erst nach dieser Einwilligungsbestätigung beginnt die Aufnahme. Ohne Headset nimmt das Mikrofon auch den Lautsprecher auf; doppelte Texte blendet die Web-UI aus. **Besprechung beenden** im Tray-Menü stoppt sie; der Client überträgt die restlichen Abschnitte, die Engine erstellt das Transkript.
 
 Ist die Engine während der Besprechung nicht erreichbar, läuft die Aufnahme weiter; die Abschnitte werden später übertragen, auch nach einem Neustart des Clients.
 
