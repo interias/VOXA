@@ -107,6 +107,7 @@
     const texte = Array.from(document.querySelectorAll(".zelle__text"));
     texte.forEach(function (el) { el.dataset.original = el.textContent; });
     const treffer = suche.querySelector(".treffer");
+    const doppelteLink = document.querySelector(".hinweis-doppelt a");
 
     function markieren(el, needle) {
       const original = el.dataset.original;
@@ -141,6 +142,13 @@
       if (needle) url.searchParams.set("q", suchfeld.value.trim());
       else url.searchParams.delete("q");
       window.history.replaceState(null, "", url);
+      if (doppelteLink) {
+        // Showing or hiding the doppelte Ich segments keeps the current search.
+        const ziel = new URL(doppelteLink.href);
+        if (needle) ziel.searchParams.set("q", suchfeld.value.trim());
+        else ziel.searchParams.delete("q");
+        doppelteLink.href = ziel.pathname + ziel.search;
+      }
     }
 
     suchfeld.addEventListener("input", anwenden);

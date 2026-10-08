@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import html
 import io
 import math
 import re
@@ -647,3 +648,132 @@ def test_diagnose_page_says_what_to_do_when_the_model_is_missing(tmp_path):
     assert "Modell fehlt oder wird noch geladen (erster Start)" in page
     assert "<code>docker compose logs model-init</code>" in page
     assert "erneut starten" in page
+
+
+# -- Doppelte Ich segments --------------------------------------------------------
+
+# Without a headset the Besprechungs-Mikrofon picks up two sentences of the Gegenüber.
+ECHO_SEGMENTS = {
+    "eigene-00000.wav": (
+        Segment(0.2, 1.5, "Hallo zusammen."),
+        Segment(3.1, 5.0, "Wir verschieben das Release auf Freitag."),
+        Segment(6.2, 8.0, "der Test fehlt noch komplett"),
+        Segment(9.0, 10.0, "Klingt gut, machen wir."),
+    ),
+    "gegenueber-00000.wav": (
+        Segment(0.0, 2.0, "Wir verschieben das Release auf Freitag."),
+        Segment(3.0, 5.0, "Denn der Test fehlt noch komplett."),
+    ),
+}
+
+
+def echo_besprechung(client, app) -> dict:
+    besprechung = client.post("/api/besprechungen", json={"titel": "Ohne Headset"}).json()
+    assert upload(client, besprechung["id"], "eigene", 0, 0.0, EIGENE).status_code == 202
+    assert upload(client, besprechung["id"], "gegenueber", 0, 3.0, GEGENUEBER).status_code == 202
+    client.post(f"/api/besprechungen/{besprechung['id']}/beenden")
+    app.state.besprechungen.wait_idle()
+    return client.get(f"/api/besprechungen/{besprechung['id']}").json()
+
+
+def test_doppelte_ich_segmente_are_hidden_behind_a_hint(tmp_path):
+    client, app = make_client(tmp_path, FakeTranscriber(segments_for=ECHO_SEGMENTS.__getitem__))
+    besprechung = echo_besprechung(client, app)
+    pfad = f"/besprechungen/{besprechung['id']}"
+
+    page = client.get(pfad).text
+    rows = re.findall(r'<div class="zeile(?: zeile--doppelt)?"[^>]*>(.*?)</div></div>', page)
+    assert len(rows) == 4
+    assert "zeile--doppelt" not in page
+    assert sum("zelle--eigene" in row for row in rows) == 2  # Hallo zusammen., Klingt gut
+    assert (
+        f'<p class="hinweis-doppelt">2 doppelte Ich-Segmente ausgeblendet · '
+        f'<a href="{pfad}?doppelte=zeigen">Anzeigen</a></p>'
+    ) in page
+    assert 'name="doppelte"' not in page
+
+    shown = client.get(pfad, params={"doppelte": "zeigen"}).text
+    rows = re.findall(r'<div class="zeile(?: zeile--doppelt)?"[^>]*>(.*?)</div></div>', shown)
+    assert len(rows) == 6
+    doppelt = re.findall(r'<div class="zeile zeile--doppelt">(.*?)</div></div>', shown)
+    assert len(doppelt) == 2 and all("zelle--eigene" in row for row in doppelt)
+    assert "Wir verschieben das Release auf Freitag." in doppelt[0]
+    assert "Doppelt, steht auch beim Gegenüber" in doppelt[1]
+    assert (
+        f'<p class="hinweis-doppelt">2 doppelte Ich-Segmente eingeblendet · '
+        f'<a href="{pfad}">Ausblenden</a></p>'
+    ) in shown
+    assert '<input type="hidden" name="doppelte" value="zeigen">' in shown  # search keeps them
+    # The live search writes its term into the link, too.
+    script = client.get("/static/voxa.js").text
+    assert 'document.querySelector(".hinweis-doppelt a")' in script
+    assert 'ziel.searchParams.set("q", suchfeld.value.trim())' in script
+
+    # The search keeps its term in the link and counts only what is shown.
+    gesucht = client.get(pfad, params={"q": "freitag"}).text
+    assert f'<a href="{pfad}?doppelte=zeigen&amp;q=freitag">Anzeigen</a>' in gesucht
+    assert "1 Treffer" in gesucht
+    gesucht = client.get(pfad, params={"q": "freitag", "doppelte": "zeigen"}).text
+    assert f'<a href="{pfad}?q=freitag">Ausblenden</a>' in gesucht
+    assert "2 Treffer" in gesucht
+
+
+def test_one_doppeltes_ich_segment_and_none(tmp_path):
+    segments = {**ECHO_SEGMENTS, "eigene-00000.wav": ECHO_SEGMENTS["eigene-00000.wav"][:2]}
+    client, app = make_client(tmp_path, FakeTranscriber(segments_for=segments.__getitem__))
+    page = client.get(f"/besprechungen/{echo_besprechung(client, app)['id']}").text
+    assert "1 doppeltes Ich-Segment ausgeblendet" in page
+
+    client, app = make_client(tmp_path / "ohne")
+    for besprechung in (fertige_besprechung(client, app), gemischte_besprechung(client, app)):
+        page = client.get(f"/besprechungen/{besprechung['id']}").text
+        assert "hinweis-doppelt" not in page and "zeile--doppelt" not in page
+
+
+def test_copy_text_and_download_follow_the_switch(tmp_path):
+    client, app = make_client(tmp_path, FakeTranscriber(segments_for=ECHO_SEGMENTS.__getitem__))
+    besprechung = echo_besprechung(client, app)
+    datum = datum_text(besprechung["erstellt_am"])
+    basis = f"/api/besprechungen/{besprechung['id']}"
+    ohne = (
+        f"Ohne Headset\n{datum}\n\n"
+        "[00:00] Ich: Hallo zusammen.\n"
+        "[00:03] Gegenüber: Wir verschieben das Release auf Freitag.\n"
+        "[00:06] Gegenüber: Denn der Test fehlt noch komplett.\n"
+        "[00:09] Ich: Klingt gut, machen wir.\n"
+    )
+    mit = (
+        f"Ohne Headset\n{datum}\n\n"
+        "[00:00] Ich: Hallo zusammen.\n"
+        "[00:03] Gegenüber: Wir verschieben das Release auf Freitag.\n"
+        "[00:03] Ich: Wir verschieben das Release auf Freitag.\n"
+        "[00:06] Gegenüber: Denn der Test fehlt noch komplett.\n"
+        "[00:06] Ich: der Test fehlt noch komplett\n"
+        "[00:09] Ich: Klingt gut, machen wir.\n"
+    )
+
+    # Hidden on the page (the default): copy and download leave them out.
+    assert client.get(f"{basis}/transkript.txt").text == ohne
+    md = client.get(f"{basis}/transkript.md").text
+    assert "Ich:** Wir verschieben" not in md and "Ich:** der Test" not in md
+    assert "**[00:03] Gegenüber:** Wir verschieben das Release auf Freitag." in md
+    assert "**[00:09] Ich:** Klingt gut, machen wir." in md
+    page = client.get(f"/besprechungen/{besprechung['id']}").text
+    kopiertext = re.search(r'<textarea id="kopiertext"[^>]*>(.*?)</textarea>', page, re.S).group(1)
+    assert html.unescape(kopiertext) == ohne
+    assert f'<a href="{basis}/transkript.md" download>' in page
+    assert f'<a href="{basis}/transkript.txt" download>' in page
+    assert "transkript.txt?doppelte" not in page
+
+    # Shown on the page: copy and download contain them, too.
+    zeigen = {"doppelte": "zeigen"}
+    assert client.get(f"{basis}/transkript.txt", params=zeigen).text == mit
+    md = client.get(f"{basis}/transkript.md", params=zeigen).text
+    assert "**[00:03] Ich:** Wir verschieben das Release auf Freitag." in md
+    assert "**[00:06] Ich:** der Test fehlt noch komplett" in md
+    page = client.get(f"/besprechungen/{besprechung['id']}", params=zeigen).text
+    kopiertext = re.search(r'<textarea id="kopiertext"[^>]*>(.*?)</textarea>', page, re.S).group(1)
+    assert html.unescape(kopiertext) == mit
+    assert f'<a href="{basis}/transkript.md?doppelte=zeigen" download>' in page
+    assert f'<a href="{basis}/transkript.txt?doppelte=zeigen" download>' in page
+    assert f'<a href="{basis}/transkript.txt?doppelte=zeigen" download>.txt</a>' in page  # noscript

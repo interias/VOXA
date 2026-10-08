@@ -9,10 +9,18 @@ from __future__ import annotations
 import math
 import re
 from html import escape
+from urllib.parse import urlencode
 
 from .. import __version__
 from ..besprechung import TITEL_MAX
-from .export import dauer_text, datum_text, titel_text, transkript_text, zeitstempel
+from .export import (
+    dauer_text,
+    datum_text,
+    sichtbare_segmente,
+    titel_text,
+    transkript_text,
+    zeitstempel,
+)
 
 # Main navigation: (key, label, href); pages pass their key as `aktiv`.
 NAVIGATION: list[tuple[str, str, str]] = [
@@ -279,13 +287,17 @@ def _wellenform(wellenform: dict) -> str:
     return f'<section class="wellen" aria-label="Wellenform">{"".join(zeilen)}</section>'
 
 
-def _transkript_raster(besprechung: dict, transkript: dict, suche: str) -> str:
+def _transkript_raster(
+    besprechung: dict, transkript: dict, suche: str, doppelte_zeigen: bool
+) -> str:
     gemischt = _ist_gemischt(besprechung)
     arten = [spur["spur"] for spur in besprechung["spuren"]]
     zeilen = []
-    for segment in transkript["segmente"]:
+    for segment in sichtbare_segmente(transkript, doppelte_zeigen):
         treffer = not suche or suche.lower() in segment["text"].lower()
         text = f'<p class="zelle__text">{_hervorheben(segment["text"], suche)}</p>'
+        if segment["doppelt"]:
+            text += '<span class="meta">Doppelt, steht auch beim Gegenüber</span>'
         if gemischt:
             zellen = f'<div class="zelle zelle--gemischt">{text}</div>'
         else:
@@ -298,8 +310,9 @@ def _transkript_raster(besprechung: dict, transkript: dict, suche: str) -> str:
                 else '<div class="zelle-leer"></div>'
                 for art in arten
             )
+        zeile_klasse = "zeile zeile--doppelt" if segment["doppelt"] else "zeile"
         zeilen.append(
-            f'<div class="zeile"{"" if treffer else " hidden"}>'
+            f'<div class="{zeile_klasse}"{"" if treffer else " hidden"}>'
             f'<span class="zeit mono">{zeitstempel(segment["start"])}</span>{zellen}</div>'
         )
     if not zeilen:
@@ -315,6 +328,28 @@ def _transkript_raster(besprechung: dict, transkript: dict, suche: str) -> str:
         )
         klasse = "transkript transkript--zwei"
     return f'<section class="{klasse}" aria-label="Transkript">{kopf}{"".join(zeilen)}</section>'
+
+
+def _doppelte_hinweis(besprechung: dict, transkript: dict, suche: str, zeigen: bool) -> str:
+    """Count of the doppelte Ich segments with a link that shows or hides them.
+
+    A plain link with `?doppelte=zeigen`, so it works without JavaScript; hidden
+    segments are not rendered, the live search must not reveal them. The live
+    search keeps `q` of the link up to date.
+    """
+    anzahl = sum(1 for s in transkript["segmente"] if s["doppelt"])
+    if not anzahl:
+        return ""
+    menge = "doppeltes Ich-Segment" if anzahl == 1 else "doppelte Ich-Segmente"
+    parameter = {"doppelte": "zeigen"} if not zeigen else {}
+    if suche:
+        parameter["q"] = suche
+    href = f'/besprechungen/{besprechung["id"]}' + (f"?{urlencode(parameter)}" if parameter else "")
+    if zeigen:
+        text, link = f"{anzahl} {menge} eingeblendet", "Ausblenden"
+    else:
+        text, link = f"{anzahl} {menge} ausgeblendet", "Anzeigen"
+    return f'<p class="hinweis-doppelt">{e(text)} · <a href="{e(href)}">{link}</a></p>'
 
 
 def _legende(besprechung: dict) -> str:
@@ -367,6 +402,7 @@ def besprechung_detail(
     wellenform: dict,
     suche: str,
     erneut_transkribierbar: bool,
+    doppelte_zeigen: bool = False,
 ) -> str:
     status = besprechung["status"]
     basis = f'/api/besprechungen/{e(besprechung["id"])}'
@@ -378,32 +414,40 @@ def besprechung_detail(
     aktionen = f'<div class="kopf__aktionen">\n{loeschen}\n</div>'
     hauptteil = ""
     if status == "fertig" and transkript is not None:
+        # Copy and download follow the page: doppelte Ich segments only when shown.
+        export = "?doppelte=zeigen" if doppelte_zeigen else ""
         aktionen = f"""<div class="kopf__aktionen">
 {loeschen}
 <button class="symbolknopf" type="button" data-suche-umschalten aria-controls="suche" aria-expanded="{"true" if suche else "false"}" aria-label="Im Transkript suchen" title="Im Transkript suchen">{icon("suchen")}</button>
 <div class="download">
 <button class="symbolknopf" type="button" data-download aria-haspopup="true" aria-expanded="false" aria-controls="download-menue" aria-label="Transkript herunterladen" title="Transkript herunterladen">{icon("herunterladen")}</button>
 <div class="menue" id="download-menue" hidden>
-<a href="{basis}/transkript.md" download>Markdown (.md)</a>
-<a href="{basis}/transkript.txt" download>Text (.txt)</a>
+<a href="{basis}/transkript.md{export}" download>Markdown (.md)</a>
+<a href="{basis}/transkript.txt{export}" download>Text (.txt)</a>
 </div>
-<noscript><a href="{basis}/transkript.md" download>.md</a> <a href="{basis}/transkript.txt" download>.txt</a></noscript>
+<noscript><a href="{basis}/transkript.md{export}" download>.md</a> <a href="{basis}/transkript.txt{export}" download>.txt</a></noscript>
 </div>
 <button class="knopf knopf--primaer" type="button" data-kopieren>{icon("kopieren", "icon icon--kopieren")}{icon("haken", "icon icon--kopiert")}<span class="knopf__text">Transkript kopieren</span></button>
 </div>"""
         treffer = sum(
-            1 for s in transkript["segmente"] if suche and suche.lower() in s["text"].lower()
+            1
+            for s in sichtbare_segmente(transkript, doppelte_zeigen)
+            if suche and suche.lower() in s["text"].lower()
+        )
+        doppelte_feld = (
+            '\n<input type="hidden" name="doppelte" value="zeigen">' if doppelte_zeigen else ""
         )
         hauptteil = f"""<p class="hinweis-ok">{icon("haken")}Audio nach dem Transkribieren gelöscht</p>
 <form id="suche" class="suchleiste" role="search" method="get"{"" if suche else " hidden"}>
 <label class="sr-only" for="suchfeld">Im Transkript suchen</label>
 {icon("suchen")}<input id="suchfeld" type="search" name="q" value="{e(suche)}" placeholder="Im Transkript suchen" autocomplete="off">
-<span class="treffer" aria-live="polite">{f"{treffer} Treffer" if suche else ""}</span>
+<span class="treffer" aria-live="polite">{f"{treffer} Treffer" if suche else ""}</span>{doppelte_feld}
 </form>
 {_wellenform(wellenform)}
-{_transkript_raster(besprechung, transkript, suche)}
+{_doppelte_hinweis(besprechung, transkript, suche, doppelte_zeigen)}
+{_transkript_raster(besprechung, transkript, suche, doppelte_zeigen)}
 <label class="sr-only" for="kopiertext">Transkript als Text</label>
-<textarea id="kopiertext" class="kopiertext" readonly hidden>{e(transkript_text(besprechung, transkript))}</textarea>"""
+<textarea id="kopiertext" class="kopiertext" readonly hidden>{e(transkript_text(besprechung, transkript, doppelte_zeigen))}</textarea>"""
     elif status == "laeuft" and _ist_gemischt(besprechung):
         hauptteil = f"""<div class="karte zustand">
 <p>{status_html(besprechung)}</p>

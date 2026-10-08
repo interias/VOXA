@@ -71,7 +71,9 @@ def besprechungen_seite(request: Request, q: str = "") -> HTMLResponse:
 @router.get(
     "/besprechungen/{besprechung_id}", response_class=HTMLResponse, include_in_schema=False
 )
-def besprechung_seite(request: Request, besprechung_id: str, q: str = "") -> HTMLResponse:
+def besprechung_seite(
+    request: Request, besprechung_id: str, q: str = "", doppelte: str = ""
+) -> HTMLResponse:
     pipeline = _pipeline(request)
     besprechungen = pipeline.liste()
     leiste = seiten.seitenleiste(besprechungen, besprechung_id, "")
@@ -91,6 +93,7 @@ def besprechung_seite(request: Request, besprechung_id: str, q: str = "") -> HTM
         pipeline.wellenform(besprechung_id),
         q.strip(),
         pipeline.erneut_transkribierbar(besprechung_id),
+        doppelte_zeigen=doppelte == "zeigen",
     )
     return _html(
         seiten.seite(titel_text(besprechung), "besprechungen", inhalt, seitenleiste=leiste)
@@ -131,7 +134,9 @@ def diagnose_seite(request: Request) -> HTMLResponse:
 
 
 @router.get("/api/besprechungen/{besprechung_id}/transkript.{endung}")
-def transkript_herunterladen(request: Request, besprechung_id: str, endung: str) -> Response:
+def transkript_herunterladen(
+    request: Request, besprechung_id: str, endung: str, doppelte: str = ""
+) -> Response:
     if endung not in DOWNLOAD_FORMATE:
         raise HTTPException(status_code=404, detail="Unbekanntes Format.")
     pipeline = _pipeline(request)
@@ -142,7 +147,7 @@ def transkript_herunterladen(request: Request, besprechung_id: str, endung: str)
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
     media_type, render = DOWNLOAD_FORMATE[endung]
     return Response(
-        render(besprechung, transkript),
+        render(besprechung, transkript, doppelte == "zeigen"),
         media_type=media_type,
         headers={
             "Content-Disposition": f'attachment; filename="{dateiname(besprechung, endung)}"'

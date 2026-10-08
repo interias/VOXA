@@ -3,14 +3,18 @@ from __future__ import annotations
 import io
 import json
 import math
+import random
 import sqlite3
 import struct
 import threading
+import time
 import wave
 
 from fastapi.testclient import TestClient
 
+import voxa_engine.besprechung as besprechung_modul
 from voxa_engine.app import create_app
+from voxa_engine.besprechung import doppelte_ich_segmente, verzahnen
 from voxa_engine.config import EngineConfig
 from voxa_engine.db import DEFAULT_USER_ID
 from voxa_engine.transcriber import FakeTranscriber, Segment, TranscriberError
@@ -708,3 +712,248 @@ def test_missing_model_sets_fehler_with_a_plain_reason_and_beenden_retries(tmp_p
     assert client.post(f"/api/besprechungen/{besprechung_id}/beenden").status_code == 202
     app.state.besprechungen.wait_idle()
     assert client.get(f"/api/besprechungen/{besprechung_id}").json()["status"] == "fertig"
+
+
+# -- Verzahnung and doppelte Ich segments ---------------------------------------
+
+
+def test_verzahnen_orders_by_start_then_spur_abschnitt_and_position(tmp_path):
+    # Equal starts everywhere: the tie-breakers decide the whole order.
+    segments = {
+        "eigene-00000.wav": (Segment(1.0, 1.5, "Ich 0/0"), Segment(1.0, 1.2, "Ich 0/1")),
+        "eigene-00001.wav": (Segment(0.5, 1.0, "Ich 1/0"),),
+        "gegenueber-00000.wav": (Segment(1.0, 2.0, "Gegenüber 0/0"), Segment(0.2, 0.4, "Gegenüber früh")),
+    }
+    client, app = make_client(tmp_path, FakeTranscriber(segments_for=segments.__getitem__))
+    besprechung_id = client.post("/api/besprechungen").json()["id"]
+    assert upload(client, besprechung_id, "gegenueber", 0, 0.0, GEGENUEBER[0]).status_code == 202
+    assert upload(client, besprechung_id, "eigene", 1, 0.5, EIGENE[1]).status_code == 202
+    assert upload(client, besprechung_id, "eigene", 0, 0.0, EIGENE[0]).status_code == 202
+    app.state.besprechungen.wait_idle()
+    expected = [
+        ("gegenueber", 0.2, "Gegenüber früh"),
+        ("eigene", 1.0, "Ich 0/0"),
+        ("eigene", 1.0, "Ich 0/1"),
+        ("eigene", 1.0, "Ich 1/0"),
+        ("gegenueber", 1.0, "Gegenüber 0/0"),
+    ]
+
+    # Running Besprechung: what is transcribed so far, already interleaved.
+    with app.state.database_lock:
+        rows = verzahnen(app.state.database, besprechung_id)
+    assert [(row["spur"], row["start"], row["text"]) for row in rows] == expected
+
+    client.post(f"/api/besprechungen/{besprechung_id}/beenden")
+    app.state.besprechungen.wait_idle()
+    transkript = client.get(f"/api/besprechungen/{besprechung_id}/transkript").json()
+    assert [(s["spur"], s["start"], s["text"]) for s in transkript["segmente"]] == expected
+
+
+def ich(start, end, text):
+    return {"spur": "eigene", "start": start, "end": end, "text": text}
+
+
+def gegenueber(start, end, text):
+    return {"spur": "gegenueber", "start": start, "end": end, "text": text}
+
+
+SATZ = "Wir verschieben das Release auf Freitag."
+
+
+def test_doppeltes_ich_segment_overlapping_in_time_and_text():
+    assert doppelte_ich_segmente([gegenueber(10.0, 14.0, SATZ), ich(10.3, 14.2, SATZ)]) == {1}
+    # The echo is a little late, and each Spur cuts its segments on its own.
+    assert doppelte_ich_segmente([gegenueber(10.0, 14.0, SATZ), ich(10.4, 14.3, SATZ)]) == {1}
+    assert doppelte_ich_segmente([gegenueber(10.0, 14.0, SATZ), ich(9.6, 12.5, SATZ)]) == {1}
+    # Upper/lower case, punctuation and spaces do not count.
+    echo = "wir VERSCHIEBEN, das  Release – auf freitag!"
+    assert doppelte_ich_segmente([gegenueber(10.0, 14.0, SATZ), ich(10.3, 14.2, echo)]) == {1}
+    # A recognition slip in the echo still matches at about 80 %.
+    assert doppelte_ich_segmente(
+        [gegenueber(10.0, 14.0, SATZ), ich(10.3, 14.2, "Wir verschieben das Relief auf Freitag.")]
+    ) == {1}
+
+
+def test_ich_segment_apart_in_time_or_different_text_stays():
+    # Said after the Gegenüber, right away or while it ends: an answer, not an echo.
+    assert doppelte_ich_segmente([gegenueber(10.0, 14.0, SATZ), ich(14.0, 17.0, SATZ)]) == set()
+    assert doppelte_ich_segmente([gegenueber(10.0, 14.0, SATZ), ich(15.5, 18.0, SATZ)]) == set()
+    assert doppelte_ich_segmente([gegenueber(10.0, 14.0, SATZ), ich(13.0, 16.0, SATZ)]) == set()
+    assert doppelte_ich_segmente([gegenueber(10.0, 14.0, SATZ), ich(16.5, 19.0, SATZ)]) == set()
+    assert doppelte_ich_segmente([gegenueber(10.0, 14.0, SATZ), ich(40.0, 44.0, SATZ)]) == set()
+    assert doppelte_ich_segmente(
+        [gegenueber(10.0, 14.0, SATZ), ich(10.3, 14.2, "Montag passt mir besser als Freitag.")]
+    ) == set()
+
+
+def test_ich_segment_inside_a_longer_or_across_several_gegenueber_segments():
+    lang = "Also, ich denke wir verschieben das Release auf Freitag, weil der Test noch fehlt."
+    assert doppelte_ich_segmente([gegenueber(10.0, 18.0, lang), ich(11.0, 14.0, SATZ)]) == {1}
+    geteilt = [
+        gegenueber(10.0, 12.0, "Wir verschieben das"),
+        ich(10.2, 14.1, SATZ),
+        gegenueber(12.0, 14.0, "Release auf Freitag."),
+    ]
+    assert doppelte_ich_segmente(geteilt) == {1}
+
+
+def test_ich_segment_must_lie_at_least_half_within_the_gegenueber():
+    angebot = "Wir sollten das Angebot morgen schicken."
+    # 3 s long, 1.8 s within the Gegenüber (with the edge of 0.3 s): doppelt.
+    assert doppelte_ich_segmente([gegenueber(10.0, 13.0, angebot), ich(11.5, 14.5, angebot)]) == {1}
+    # 0.8 s of 3 s: the Nutzerin repeats it after the Gegenüber.
+    assert doppelte_ich_segmente([gegenueber(10.0, 13.0, angebot), ich(12.5, 15.5, angebot)]) == set()
+    # The edge bridges a short pause the Gegenüber Spur was cut at.
+    pause = [
+        gegenueber(10.0, 11.5, "Wir verschieben das"),
+        ich(11.3, 12.5, "verschieben das Release"),
+        gegenueber(12.3, 14.0, "Release auf Freitag."),
+    ]
+    assert doppelte_ich_segmente(pause) == {1}
+
+
+ANGEBOT = "Wir sollten das Angebot morgen schicken."
+
+
+def test_answers_after_the_gegenueber_stay_and_the_same_sentences_as_echo_go():
+    for antwort in (
+        "Nein, wir sollten das Angebot nicht morgen schicken.",
+        "Wir sollten das Angebot übermorgen schicken.",
+        "Du meinst, wir sollen das Angebot morgen schicken?",
+    ):
+        # The Nutzerin answers 0.5 s after the Gegenüber.
+        nachher = [gegenueber(10.0, 13.0, ANGEBOT), ich(13.5, 16.0, antwort)]
+        assert doppelte_ich_segmente(nachher) == set(), antwort
+        # The Gegenüber says that very sentence and the Besprechungs-Mikrofon picks it up.
+        echo = [gegenueber(10.0, 13.0, antwort), ich(10.05, 13.1, antwort)]
+        assert doppelte_ich_segmente(echo) == {1}, antwort
+
+
+LANG = "Wir sollten das Angebot für den Kunden in Hamburg morgen früh per Post schicken."
+
+
+def test_ich_segment_that_changes_the_meaning_stays_although_said_at_the_same_time():
+    def zeitgleich(gesagt, ich_text):
+        return doppelte_ich_segmente([gegenueber(10.0, 15.0, gesagt), ich(10.05, 15.1, ich_text)])
+
+    assert zeitgleich(LANG, LANG) == {1}
+    # Most words match, but a Verneinung the Gegenüber did not say turns it around.
+    nein = "Nein, wir sollten das Angebot für den Kunden in Hamburg nicht morgen früh per Post schicken."
+    assert zeitgleich(LANG, nein) == set()
+    assert zeitgleich(nein, nein) == {1}
+    assert zeitgleich(LANG, LANG.replace("für den", "für keinen")) == set()
+    assert zeitgleich(LANG, LANG.replace("morgen", "nie morgen")) == set()  # no part of a word
+    # A word that differs by a Vorsilbe: übermorgen is not morgen, nor the other way round.
+    uebermorgen = LANG.replace("morgen", "übermorgen")
+    assert zeitgleich(LANG, uebermorgen) == set()
+    assert zeitgleich(uebermorgen, LANG) == set()
+    wichtig = "Das Angebot für den Kunden in Hamburg ist wichtig und muss morgen früh raus."
+    assert zeitgleich(wichtig, wichtig.replace("wichtig", "unwichtig")) == set()
+    assert zeitgleich(wichtig.replace("wichtig", "unwichtig"), wichtig) == set()
+
+
+def test_slips_of_the_recognition_in_an_echo_do_not_change_the_meaning():
+    def zeitgleich(gesagt, ich_text):
+        return doppelte_ich_segmente([gegenueber(10.0, 15.0, gesagt), ich(10.05, 15.1, ich_text)])
+
+    for gesagt, gehoert in (
+        ("Hamburg", "Homburg"),
+        ("Kunden", "Kunde"),  # an ending
+        ("das Angebot", "dass Angebot"),
+        ("für den", "für einen"),  # contains "in", but no Vorsilbe
+        ("Post", "Posten"),
+        ("schicken", "verschicken"),  # "ver" is no Vorsilbe of DOPPELT_VORSILBEN
+    ):
+        assert zeitgleich(LANG, LANG.replace(gesagt, gehoert)) == {1}, gehoert
+    # A Vorsilbe in front of a short word is a slip, too: "nachdem" for "nach dem".
+    termin = "Wir schicken das Angebot nach dem Termin mit dem Kunden."
+    assert zeitgleich(termin, termin.replace("nach dem", "nachdem")) == {1}
+
+
+def test_scattered_words_and_short_ich_segments_stay():
+    # Every word of the Ich segment occurs, but not as one stretch.
+    verstreut = "Das Ding ist, wir haben gut gearbeitet, so sehe ich das."
+    assert doppelte_ich_segmente([gegenueber(10.0, 14.0, verstreut), ich(10.3, 13.0, "Das ist gut so.")]) == set()
+    # Too short to tell an echo from an answer.
+    assert doppelte_ich_segmente([gegenueber(10.0, 14.0, "Ja, genau."), ich(10.1, 11.0, "Ja, genau.")]) == set()
+
+
+def test_gegenueber_and_gemischte_segments_are_never_marked():
+    segmente = [ich(10.0, 14.0, SATZ), gegenueber(10.2, 14.1, SATZ), gegenueber(10.3, 14.0, SATZ)]
+    assert doppelte_ich_segmente(segmente) == {0}
+    gemischt = [{"spur": "gemischt", "start": 10.0, "end": 14.0, "text": SATZ}] * 2
+    assert doppelte_ich_segmente(gemischt) == set()
+
+
+def test_doppelte_ich_segmente_stay_stored_and_are_marked_in_the_api(tmp_path):
+    segments = {
+        "eigene-00000.wav": (Segment(0.0, 2.0, "Hallo zusammen."), Segment(5.1, 8.0, SATZ)),
+        "gegenueber-00000.wav": (Segment(0.0, 3.0, SATZ),),
+    }
+    client, app = make_client(tmp_path, FakeTranscriber(segments_for=segments.__getitem__))
+    besprechung_id = client.post("/api/besprechungen").json()["id"]
+    assert upload(client, besprechung_id, "eigene", 0, 0.0, EIGENE[0]).status_code == 202
+    assert upload(client, besprechung_id, "gegenueber", 0, 5.0, GEGENUEBER[0]).status_code == 202
+    client.post(f"/api/besprechungen/{besprechung_id}/beenden")
+    app.state.besprechungen.wait_idle()
+
+    stored = app.state.database.execute(
+        """SELECT t.sprecher, t.text FROM transkript_segmente t JOIN transkripte k
+           ON k.id = t.transkript_id WHERE k.besprechung_id = ? ORDER BY t.position""",
+        (besprechung_id,),
+    ).fetchall()
+    assert [tuple(row) for row in stored] == [
+        ("Ich", "Hallo zusammen."),
+        ("Gegenüber", SATZ),
+        ("Ich", SATZ),
+    ]
+    assert zeilen(app.state.database, besprechung_id)["abschnitt_segmente"] == 3
+    transkript = client.get(f"/api/besprechungen/{besprechung_id}/transkript").json()
+    assert [(s["sprecher"], s["doppelt"]) for s in transkript["segmente"]] == [
+        ("Ich", False),
+        ("Gegenüber", False),
+        ("Ich", True),
+    ]
+
+
+def test_doppelte_are_found_once_per_transkript(tmp_path, monkeypatch):
+    aufrufe = []
+    finden = besprechung_modul.doppelte_ich_segmente
+    monkeypatch.setattr(
+        besprechung_modul,
+        "doppelte_ich_segmente",
+        lambda segmente: aufrufe.append(len(segmente)) or finden(segmente),
+    )
+    segments = {
+        "eigene-00000.wav": (Segment(0.1, 3.0, SATZ),),
+        "gegenueber-00000.wav": (Segment(0.0, 3.0, SATZ),),
+    }
+    client, app = make_client(tmp_path, FakeTranscriber(segments_for=segments.__getitem__))
+    besprechung_id = client.post("/api/besprechungen").json()["id"]
+    assert upload(client, besprechung_id, "eigene", 0, 0.0, EIGENE[0]).status_code == 202
+    assert upload(client, besprechung_id, "gegenueber", 0, 0.0, GEGENUEBER[0]).status_code == 202
+    client.post(f"/api/besprechungen/{besprechung_id}/beenden")
+    app.state.besprechungen.wait_idle()
+
+    for _ in range(3):
+        transkript = client.get(f"/api/besprechungen/{besprechung_id}/transkript").json()
+        assert [s["doppelt"] for s in transkript["segmente"]] == [False, True]
+    assert aufrufe == [2]  # a stored Transkript never changes
+    assert client.delete(f"/api/besprechungen/{besprechung_id}").status_code == 204
+
+
+def test_doppelte_ich_segmente_of_a_two_hour_besprechung_are_quick():
+    # 2 h of long segments in both Spuren that overlap all the time but differ.
+    zufall = random.Random(2)
+    woerter = (
+        "das ist ein wir sollten angebot morgen schicken quartal umsatz prozent markt "
+        "entwicklung test release freitag montag denke weil noch fehlt gut also ja genau"
+    ).split()
+    segmente = []
+    for i in range(360):
+        start = i * 20.0
+        segmente.append(gegenueber(start, start + 20.0, " ".join(zufall.choices(woerter, k=50))))
+        segmente.append(ich(start + 0.3, start + 20.2, " ".join(zufall.choices(woerter, k=50))))
+    begonnen = time.perf_counter()
+    assert doppelte_ich_segmente(segmente) == set()
+    assert time.perf_counter() - begonnen < 3.0  # about 0.2 s; generous for slow machines
