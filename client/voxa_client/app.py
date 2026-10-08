@@ -30,6 +30,7 @@ import time
 import webbrowser
 from pathlib import Path
 
+from . import __version__
 from .audio import EndpointDirectory, Recorder, SoundDeviceBackend, helper_devices
 from .dictation import DictationController
 from .engine import EngineClient
@@ -106,6 +107,7 @@ class ClientApp:
         self.foreground = ForegroundWindow()
         self.keyboard = Win32Keyboard()
         self.engine = EngineClient(self.settings.engine_url)
+        logger.info("VOXA-Client %s gestartet, Engine-URL %s", __version__, self.settings.engine_url)
         self.overlay = Overlay(self.root, self.ui, level_source=lambda: self.recorder.level)
         self.tray = Tray(self.menu_entries(), light=system_uses_light_theme())
         self.engine_status = EngineStatus(lambda: self.engine, self._engine_status_changed)
@@ -249,6 +251,7 @@ class ClientApp:
         if settings.hotkey != previous.hotkey:
             self.machine.set_hotkey(parse_hotkey(settings.hotkey))
         if settings.engine_url != previous.engine_url:
+            logger.info("Engine-URL geändert: %s", settings.engine_url)
             old, self.engine = self.engine, EngineClient(settings.engine_url)
             self.root.after(150_000, lambda: self._close_engine(old))  # a running Diktat may still use it
             self.engine_status.restart()
@@ -269,6 +272,7 @@ class ClientApp:
             title = TITLE_UNREACHABLE
         else:
             title = TITLE_MODEL_MISSING if model_missing else TITLE_REACHABLE
+        logger.info("Engine-Status: %s", title.removeprefix("VOXA – "))
         self.ui.call(lambda: self.tray.set_title(title))
         if not reachable:
             self.tray.notify(ENGINE_AWAY_NOTE)

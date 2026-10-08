@@ -324,3 +324,15 @@ def test_tray_says_the_model_is_missing():
     assert app.tray.notes == []
     app._engine_status_changed(True, True, False)
     assert app.tray.titles[-1] == TITLE_REACHABLE
+
+def test_engine_status_changes_are_logged(caplog):
+    app = ClientApp.__new__(ClientApp)
+    app.ui = type("Ui", (), {"call": staticmethod(lambda job: job())})()
+    app.tray = FakeTray()
+    with caplog.at_level(logging.INFO, logger=app_module.__name__):
+        app._engine_status_changed(False, None)
+        app._engine_status_changed(True, False, True)
+    assert [r.getMessage() for r in caplog.records] == [
+        "Engine-Status: Engine nicht erreichbar",
+        "Engine-Status: Engine erreichbar, Modell fehlt",
+    ]
