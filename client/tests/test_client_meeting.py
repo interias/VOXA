@@ -704,7 +704,7 @@ def test_consent_text():
 
 
 def test_headset_hint_is_shown_in_the_dialog():
-    assert HEADSET_HINT == "Headset empfohlen – ohne Headset nimmt das Mikrofon auch den Lautsprecher auf"
+    assert HEADSET_HINT == "Headset empfohlen – ohne Headset nimmt das Mikrofon auch den Ton des Wiedergabegeräts auf"
     assert "text=HEADSET_HINT" in inspect.getsource(ConsentDialog._build)
 
 

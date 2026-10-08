@@ -27,7 +27,7 @@ APP_PREFIX = "Besprechungs-App: "
 DEVICE_PREFIX = "Wiedergabegerät: "
 CONSENT_TEXT = "Alle Teilnehmenden sind mit der Aufnahme einverstanden."
 TITLE_HINT = "Leer bleibt der Standardtitel „Besprechung vom …“."
-HEADSET_HINT = "Headset empfohlen – ohne Headset nimmt das Mikrofon auch den Lautsprecher auf"
+HEADSET_HINT = "Headset empfohlen – ohne Headset nimmt das Mikrofon auch den Ton des Wiedergabegeräts auf"
 
 
 @dataclass(frozen=True)
