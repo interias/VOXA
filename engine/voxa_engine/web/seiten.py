@@ -6,6 +6,7 @@ through `e()`. Static CSS/JS live in `static/`.
 
 from __future__ import annotations
 
+import hashlib
 import math
 import re
 from html import escape
@@ -226,7 +227,11 @@ def _meta(besprechung: dict) -> str:
     return f'<span>{" · ".join(teile)}</span>'
 
 
-def seitenleiste(besprechungen: list[dict], ausgewaehlt: str | None, suche: str) -> str:
+def liste_block(besprechungen: list[dict], ausgewaehlt: str | None, suche: str) -> str:
+    """The list of the Seitenleiste (or its empty message), marked with a signature of its content.
+
+    voxa.js fetches it again (`/besprechungen/liste`) and swaps it in only when the signature changed.
+    """
     eintraege = []
     for besprechung in besprechungen:
         titel = titel_text(besprechung)
@@ -241,11 +246,17 @@ def seitenleiste(besprechungen: list[dict], ausgewaehlt: str | None, suche: str)
             "</a></li>"
         )
     if eintraege:
-        liste = f'<ul class="liste">{"".join(eintraege)}</ul>'
+        wurzel, inhalt = '<ul class="liste"', f'>{"".join(eintraege)}</ul>'
     elif suche:
-        liste = f'<p class="leer">Keine Besprechung passt zu „{e(suche)}“.</p>'
+        wurzel, inhalt = '<p class="leer"', f'>Keine Besprechung passt zu „{e(suche)}“.</p>'
     else:
-        liste = '<p class="leer">Noch keine Besprechungen.</p>'
+        wurzel, inhalt = '<p class="leer"', ">Noch keine Besprechungen.</p>"
+    signatur = hashlib.sha1(inhalt.encode("utf-8")).hexdigest()[:16]
+    return f'{wurzel} data-liste-signatur="{signatur}"{inhalt}'
+
+
+def seitenleiste(besprechungen: list[dict], ausgewaehlt: str | None, suche: str) -> str:
+    liste = liste_block(besprechungen, ausgewaehlt, suche)
     return f"""<aside class="seitenleiste" id="seitenleiste" aria-label="Besprechungen">
 <h2 class="versal">Besprechungen</h2>
 <form class="listensuche" role="search" action="/besprechungen" method="get">

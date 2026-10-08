@@ -81,6 +81,7 @@ Fünf Klangsäulen links neben der Wortmarke: Höhen 10, 18, 26, 18 und 12 px, j
   - Eine laufende Aufnahme zeigt „Wird aufgenommen“ mit Punkt in `rec`. Eine hochgeladene Besprechung zeigt stattdessen „Wird hochgeladen“ bzw. „Wird umgewandelt“, ohne `rec`, denn sie wird nicht aufgenommen.
   - Der ausgewählte Eintrag hat `selected` mit `selected-border`.
   - Das Suchfeld „Titel oder Transkript suchen“ filtert sofort nach dem Titel und findet danach auch Besprechungen, bei denen das Wort nur im Transkript steht.
+  - Die Liste aktualisiert sich selbst: Neue Besprechungen und Statuswechsel („Wird aufgenommen“, „Wird transkribiert“, „Fertig“) erscheinen ohne Neuladen. Die Seite fragt dafür alle 5 Sekunden nach, solange sie sichtbar ist, und tauscht die Liste nur aus, wenn sie sich geändert hat. Ein laufender Suchbegriff samt Treffern, die Scrollposition und der Fokus bleiben dabei erhalten. Ohne JavaScript zeigt ein Neuladen von Hand den aktuellen Stand.
 - **Kopf eines Transkripts:**
   - Titel H1, daneben der Symbolknopf „Titel ändern“ (lucide `pencil`). Er ersetzt den Titel durch ein Eingabefeld: Enter speichert, Esc bricht ab.
   - Darunter Datum, Dauer und die Legende der Spuren (Punkt in Spurfarbe, „Ich · Mikrofon“, „Gegenüber · Systemaudio“). Die Engine kennt das Gerät des Clients nicht, deshalb nennt die Legende die Art der Quelle, nicht das Gerät.

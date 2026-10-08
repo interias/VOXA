@@ -74,11 +74,16 @@
 
   // Live filter of the list: the title right away, the Transkript through the API
   // (the form also works without JS).
+  // The list also refreshes itself: new Besprechungen and status changes show up without
+  // reloading; the search, the focus and the scroll positions stay.
   const listensuche = document.getElementById("listensuche");
+  const seitenleiste = document.getElementById("seitenleiste");
+  let listeAktualisieren = null;
   if (listensuche) {
     const leer = document.querySelector("[data-liste-leer]");
     let warten = null;
     let anfrage = 0;
+    let gefunden = null;  // the needle and the ids the last Transkript search found
     function filtern(needle, treffer) {
       let sichtbar = 0;
       document.querySelectorAll(".liste > li").forEach(function (li) {
@@ -90,24 +95,86 @@
       // "nothing found" only once the Transkript search answered
       if (leer) leer.hidden = sichtbar > 0 || !document.querySelector(".liste") || Boolean(needle && !treffer);
     }
+    function transkriptSuchen(needle, nummer) {
+      fetch("/api/besprechungen?q=" + encodeURIComponent(listensuche.value.trim()), { cache: "no-store" })
+        .then(function (response) { return response.json(); })
+        .then(function (body) {
+          if (nummer !== anfrage) return;
+          gefunden = { needle: needle, ids: new Set(body.besprechungen.map(function (b) { return b.id; })) };
+          filtern(needle, gefunden.ids);
+        })
+        .catch(function () {
+          if (nummer === anfrage) filtern(needle, new Set());
+        });
+    }
+    // Opened with `?q=`: the server already filtered the list, what it shows are the hits.
+    if (listensuche.value.trim()) {
+      gefunden = {
+        needle: listensuche.value.trim().toLowerCase(),
+        ids: new Set(Array.from(document.querySelectorAll(".liste > li")).map(function (li) { return li.dataset.id; })),
+      };
+    }
     listensuche.addEventListener("input", function () {
       const needle = listensuche.value.trim().toLowerCase();
       const nummer = ++anfrage;
       filtern(needle, null);
       clearTimeout(warten);
       if (!needle) return;
-      warten = setTimeout(function () {
-        fetch("/api/besprechungen?q=" + encodeURIComponent(listensuche.value.trim()), { cache: "no-store" })
-          .then(function (response) { return response.json(); })
-          .then(function (body) {
-            if (nummer !== anfrage) return;
-            filtern(needle, new Set(body.besprechungen.map(function (b) { return b.id; })));
-          })
-          .catch(function () {
-            if (nummer === anfrage) filtern(needle, new Set());
-          });
-      }, 250);
+      warten = setTimeout(function () { transkriptSuchen(needle, nummer); }, 250);
     });
+
+    if (seitenleiste) {
+      let listeHolt = false;
+      let listeNochmal = false;
+      listeAktualisieren = function () {
+        if (listeHolt) { listeNochmal = true; return; }
+        listeHolt = true;
+        const gewaehlt = seitenleiste.querySelector(".eintrag--ausgewaehlt");
+        const gewaehltLi = gewaehlt && gewaehlt.closest("li");
+        fetch(
+          "/besprechungen/liste" + (gewaehltLi ? "?ausgewaehlt=" + encodeURIComponent(gewaehltLi.dataset.id) : ""),
+          { cache: "no-store" }
+        )
+          .then(function (response) {
+            if (!response.ok) throw new Error("liste");
+            return response.text();
+          })
+          .then(function (html) {
+            const alt = seitenleiste.querySelector("[data-liste-signatur]");
+            const neu = /data-liste-signatur="([^"]*)"/.exec(html);
+            if (!alt || !neu || neu[1] === alt.dataset.listeSignatur) return;  // nothing changed
+            const hoehe = window.scrollY;
+            const leistenHoehe = seitenleiste.scrollTop;
+            const fokus = document.activeElement && document.activeElement.closest
+              ? document.activeElement.closest("li[data-id]") : null;
+            alt.outerHTML = html;
+            if (window.scrollY !== hoehe) window.scrollTo(0, hoehe);
+            seitenleiste.scrollTop = leistenHoehe;
+            if (fokus) {
+              const eintrag = Array.from(document.querySelectorAll(".liste > li")).find(function (li) {
+                return li.dataset.id === fokus.dataset.id;
+              });
+              if (eintrag) eintrag.querySelector("a").focus();
+            }
+            // The running search applies to the new list; the Transkript hits are asked for again.
+            const needle = listensuche.value.trim().toLowerCase();
+            filtern(needle, gefunden && gefunden.needle === needle ? gefunden.ids : null);
+            if (needle) transkriptSuchen(needle, ++anfrage);
+            statusVerfolgen();
+          })
+          .catch(function () { /* the next round tries again */ })
+          .then(function () {
+            listeHolt = false;
+            if (listeNochmal) { listeNochmal = false; listeAktualisieren(); }
+          });
+      };
+      setInterval(function () {
+        if (document.visibilityState === "visible") listeAktualisieren();
+      }, 5000);
+      document.addEventListener("visibilitychange", function () {
+        if (document.visibilityState === "visible") listeAktualisieren();
+      });
+    }
   }
 
   // Search in the Transkript: filter rows, highlight matches.
@@ -258,10 +325,6 @@
   }
 
   // Live status while recording or transcribing (SSE route of the API).
-  const live = {};
-  document.querySelectorAll("[data-live]").forEach(function (el) {
-    (live[el.dataset.live] = live[el.dataset.live] || []).push(el);
-  });
   let neuLaden = false;
 
   // Live Transkript: fetch the growing part again when another Abschnitt is
@@ -323,20 +386,31 @@
       });
   }
 
-  Object.keys(live).forEach(function (id) {
-    if (!window.EventSource) return;
+  // One SSE source per running Besprechung on the page (page and list share it). The elements are
+  // looked up on each event: swapping the list replaces the ones in it.
+  const quellen = {};
+  function statusQuelle(id) {
     const source = new EventSource("/api/besprechungen/" + encodeURIComponent(id) + "/status");
     source.addEventListener("status", function (event) {
       const snapshot = JSON.parse(event.data);
-      const elemente = live[id];
-      if (elemente.some(function (el) { return el.dataset.status !== snapshot.status; })) {
+      const elemente = Array.from(document.querySelectorAll("[data-live]")).filter(function (el) {
+        return el.dataset.live === id;
+      });
+      function veraltet(el) { return el.dataset.status !== snapshot.status; }
+      if (elemente.some(veraltet)) {
         source.close();
-        if (!neuLaden) {
-          neuLaden = true;
-          if (document.querySelector("[data-live-bereich]")) {
-            try { window.sessionStorage.setItem(scrollSchluessel, String(window.scrollY)); } catch (error) { /* no storage */ }
+        delete quellen[id];
+        // The page itself shows another state: load it again. Only the list: swap it.
+        if (elemente.some(function (el) { return veraltet(el) && !(seitenleiste && seitenleiste.contains(el)); })) {
+          if (!neuLaden) {
+            neuLaden = true;
+            if (document.querySelector("[data-live-bereich]")) {
+              try { window.sessionStorage.setItem(scrollSchluessel, String(window.scrollY)); } catch (error) { /* no storage */ }
+            }
+            window.location.reload();
           }
-          window.location.reload();
+        } else if (listeAktualisieren) {
+          listeAktualisieren();
         }
         return;
       }
@@ -360,9 +434,22 @@
         const wert = el.querySelector(".prozent");
         if (wert) wert.textContent = prozent + " %";
       });
-      if (TERMINAL.indexOf(snapshot.status) !== -1) source.close();
+      if (TERMINAL.indexOf(snapshot.status) !== -1) { source.close(); delete quellen[id]; }
     });
-  });
+    return source;
+  }
+  function statusVerfolgen() {
+    if (!window.EventSource) return;
+    const ids = {};
+    document.querySelectorAll("[data-live]").forEach(function (el) { ids[el.dataset.live] = true; });
+    Object.keys(quellen).forEach(function (id) {
+      if (!ids[id]) { quellen[id].close(); delete quellen[id]; }
+    });
+    Object.keys(ids).forEach(function (id) {
+      if (!quellen[id]) quellen[id] = statusQuelle(id);
+    });
+  }
+  statusVerfolgen();
 
   function antwortLesen(response) {
     return response.json().catch(function () { return {}; }).then(function (body) {
