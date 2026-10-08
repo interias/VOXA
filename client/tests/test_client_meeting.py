@@ -7,6 +7,7 @@ events of `VoxaCapture.exe record`.
 
 from __future__ import annotations
 
+import inspect
 import json
 import os
 import queue
@@ -43,6 +44,8 @@ from voxa_client.meeting import (
 )
 from voxa_client.meeting_dialog import (
     CONSENT_TEXT,
+    ConsentDialog,
+    HEADSET_HINT,
     SAME_AS_DICTATION,
     TITLE_MAX_LENGTH,
     counterpart_line,
@@ -698,6 +701,11 @@ def test_start_failure_without_dialog_goes_to_the_tray_without_a_double_prefix()
 
 def test_consent_text():
     assert CONSENT_TEXT == "Alle Teilnehmenden sind mit der Aufnahme einverstanden."
+
+
+def test_headset_hint_is_shown_in_the_dialog():
+    assert HEADSET_HINT == "Headset empfohlen – ohne Headset nimmt das Mikrofon auch den Lautsprecher auf"
+    assert "text=HEADSET_HINT" in inspect.getsource(ConsentDialog._build)
 
 
 def test_real_pipes_stdin_stays_open_until_stop(engine, tmp_path):

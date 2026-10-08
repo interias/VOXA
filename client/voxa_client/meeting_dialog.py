@@ -27,6 +27,7 @@ APP_PREFIX = "Besprechungs-App: "
 DEVICE_PREFIX = "Wiedergabegerät: "
 CONSENT_TEXT = "Alle Teilnehmenden sind mit der Aufnahme einverstanden."
 TITLE_HINT = "Leer bleibt der Standardtitel „Besprechung vom …“."
+HEADSET_HINT = "Headset empfohlen – ohne Headset nimmt das Mikrofon auch den Lautsprecher auf"
 
 
 @dataclass(frozen=True)
@@ -193,6 +194,8 @@ class ConsentDialog:
                  fg=c["fg"]).pack(anchor="w", pady=(0, 4))
         tk.Label(body, text="Aufgenommen werden zwei Spuren: Ich und Gegenüber.", font=self._meta_font,
                  bg=c["card"], fg=c["muted"]).pack(anchor="w")
+        tk.Label(body, text=HEADSET_HINT, font=self._meta_font, bg=c["card"], fg=c["muted"],
+                 wraplength=400, justify="left").pack(anchor="w", pady=(2, 0))
 
         self._section(body, "TITEL (OPTIONAL)")
         self._title_var = tk.StringVar()
