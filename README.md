@@ -16,6 +16,15 @@ VOXA besteht aus zwei Teilen, die über HTTP sprechen ([ADR 0001](docs/adr/0001-
 
 Das Audio einer Besprechung wird gelöscht, sobald ihr Transkript fertig ist.
 
+## Repository holen
+
+```bash
+git clone http://mb-vsv-cast:3003/Breuckmann/VOXA.git
+cd VOXA
+```
+
+Engine und Client werden aus diesem Ordner eingerichtet. Unter Windows liegt er z. B. in `C:\Users\<name>\VOXA`, in WSL ist das `/mnt/c/Users/<name>/VOXA`.
+
 ## Engine einrichten
 
 Die vollständige Anleitung (WSL2, Docker Engine, NVIDIA Container Toolkit) steht in [docs/setup-wsl2.md](docs/setup-wsl2.md). Danach im Repository in WSL:
