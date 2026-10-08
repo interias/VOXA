@@ -272,6 +272,7 @@ input[type="search"]:focus, textarea:focus { border-color: var(--primary); outli
 .knopf { padding: 0 14px; border: 1px solid transparent; }
 .knopf--primaer { background: var(--primary); color: var(--primary-fg); }
 .knopf--primaer:hover { box-shadow: var(--schatten-karte), 0 0 0 1px var(--primary); }
+.knopf:disabled { opacity: .5; cursor: default; box-shadow: none; }
 .knopf--sekundaer { background: var(--card); color: var(--fg); border-color: var(--border); }
 .knopf--sekundaer:hover { background: var(--chip); }
 a.knopf { text-decoration: none; }
@@ -357,6 +358,8 @@ a.knopf { text-decoration: none; }
 
 .hinweis-ok { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
 .hinweis-ok .icon { color: var(--ok); }
+.hinweis-doppelt, .hinweis-live { font-size: 12px; color: var(--muted); }
+.live { display: flex; flex-direction: column; gap: 16px; }
 
 .download { position: relative; }
 .menue {
@@ -416,6 +419,7 @@ a.knopf { text-decoration: none; }
 .zelle--eigene::before { background: var(--me); }
 .zelle--gegenueber::before { background: var(--them); }
 .sprecher-chip { display: none; }
+.zeile--doppelt .zelle__text { color: var(--muted); }
 
 mark { background: var(--selected); color: inherit; border-radius: 3px; box-shadow: 0 0 0 1px var(--selected-border); }
 

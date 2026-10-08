@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 _UMLAUTE = str.maketrans({"ä": "ae", "ö": "oe", "ü": "ue", "Ä": "Ae", "Ö": "Oe", "Ü": "Ue", "ß": "ss"})
 
@@ -27,6 +27,13 @@ def zeitstempel(seconds: float) -> str:
     return f"{hours}:{minutes:02d}:{secs:02d}" if hours else f"{minutes:02d}:{secs:02d}"
 
 
+def stand_text(timestamp: str, sekunden: float | None) -> str | None:
+    """`HH:MM` local time of second `sekunden` of a Besprechung that started at `timestamp`."""
+    if sekunden is None:
+        return None
+    return (lokale_zeit(timestamp) + timedelta(seconds=sekunden)).strftime("%H:%M")
+
+
 def dauer_text(seconds: float | None) -> str | None:
     return zeitstempel(round(seconds)) if seconds is not None else None
 
@@ -43,15 +50,29 @@ def _praefix(segment: dict) -> str:
     return f"{prefix} {segment['sprecher']}:" if segment["sprecher"] else prefix
 
 
-def transkript_text(besprechung: dict, transkript: dict) -> str:
-    lines = [titel_text(besprechung), datum_text(besprechung["erstellt_am"]), ""]
-    lines += [f"{_praefix(segment)} {segment['text']}" for segment in transkript["segmente"]]
+def sichtbare_segmente(transkript: dict, doppelte_zeigen: bool = False) -> list[dict]:
+    """The segments as the page shows them: the doppelte Ich segments only when shown."""
+    return [s for s in transkript["segmente"] if doppelte_zeigen or not s["doppelt"]]
+
+
+def transkript_text(
+    besprechung: dict, transkript: dict, doppelte_zeigen: bool = False, stand: str | None = None
+) -> str:
+    """`stand` (`HH:MM`) marks the text of a running Besprechung: it holds what is transcribed so far."""
+    lines = [titel_text(besprechung), datum_text(besprechung["erstellt_am"])]
+    if stand:
+        lines.append(f"Stand: {stand}")
+    lines.append("")
+    lines += [
+        f"{_praefix(segment)} {segment['text']}"
+        for segment in sichtbare_segmente(transkript, doppelte_zeigen)
+    ]
     return "\n".join(lines) + "\n"
 
 
-def transkript_markdown(besprechung: dict, transkript: dict) -> str:
+def transkript_markdown(besprechung: dict, transkript: dict, doppelte_zeigen: bool = False) -> str:
     lines = [f"# {titel_text(besprechung)}", "", datum_text(besprechung["erstellt_am"]), ""]
-    for segment in transkript["segmente"]:
+    for segment in sichtbare_segmente(transkript, doppelte_zeigen):
         lines += [f"**{_praefix(segment)}** {segment['text']}", ""]
     return "\n".join(lines)
 

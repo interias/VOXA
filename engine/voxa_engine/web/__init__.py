@@ -68,10 +68,18 @@ def besprechungen_seite(request: Request, q: str = "") -> HTMLResponse:
     )
 
 
+@router.get("/besprechungen/liste", response_class=HTMLResponse, include_in_schema=False)
+def besprechungen_liste(request: Request, ausgewaehlt: str = "") -> HTMLResponse:
+    """The list of the Seitenleiste as a fragment, fetched by voxa.js to show new Besprechungen and status changes."""
+    return _html(seiten.liste_block(_pipeline(request).liste(), ausgewaehlt or None, ""))
+
+
 @router.get(
     "/besprechungen/{besprechung_id}", response_class=HTMLResponse, include_in_schema=False
 )
-def besprechung_seite(request: Request, besprechung_id: str, q: str = "") -> HTMLResponse:
+def besprechung_seite(
+    request: Request, besprechung_id: str, q: str = "", doppelte: str = ""
+) -> HTMLResponse:
     pipeline = _pipeline(request)
     besprechungen = pipeline.liste()
     leiste = seiten.seitenleiste(besprechungen, besprechung_id, "")
@@ -85,16 +93,40 @@ def besprechung_seite(request: Request, besprechung_id: str, q: str = "") -> HTM
     transkript = None
     if besprechung["status"] == "fertig":
         transkript = pipeline.transkript(besprechung_id)
+    live = None
+    if seiten.zeigt_live(besprechung):
+        try:
+            live = pipeline.live_transkript(besprechung_id)
+        except BesprechungError:
+            pass  # finished or discarded meanwhile: the page shows the plain state
     inhalt = seiten.besprechung_detail(
         besprechung,
         transkript,
         pipeline.wellenform(besprechung_id),
         q.strip(),
         pipeline.erneut_transkribierbar(besprechung_id),
+        doppelte_zeigen=doppelte == "zeigen",
+        live=live,
     )
     return _html(
         seiten.seite(titel_text(besprechung), "besprechungen", inhalt, seitenleiste=leiste)
     )
+
+
+@router.get(
+    "/besprechungen/{besprechung_id}/live", response_class=HTMLResponse, include_in_schema=False
+)
+def besprechung_live(request: Request, besprechung_id: str, doppelte: str = "") -> HTMLResponse:
+    """The growing part of the detail page, fetched by voxa.js when another Abschnitt is transcribed."""
+    pipeline = _pipeline(request)
+    try:
+        besprechung = pipeline.abrufen(besprechung_id)
+        if not seiten.zeigt_live(besprechung):
+            raise BesprechungError(409, "Die Besprechung hat kein Live-Transkript.")
+        live = pipeline.live_transkript(besprechung_id)
+    except BesprechungError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    return _html(seiten.live_bereich(besprechung, live, "", doppelte == "zeigen"))
 
 
 @router.get("/hochladen", response_class=HTMLResponse, include_in_schema=False)
@@ -131,7 +163,9 @@ def diagnose_seite(request: Request) -> HTMLResponse:
 
 
 @router.get("/api/besprechungen/{besprechung_id}/transkript.{endung}")
-def transkript_herunterladen(request: Request, besprechung_id: str, endung: str) -> Response:
+def transkript_herunterladen(
+    request: Request, besprechung_id: str, endung: str, doppelte: str = ""
+) -> Response:
     if endung not in DOWNLOAD_FORMATE:
         raise HTTPException(status_code=404, detail="Unbekanntes Format.")
     pipeline = _pipeline(request)
@@ -142,7 +176,7 @@ def transkript_herunterladen(request: Request, besprechung_id: str, endung: str)
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
     media_type, render = DOWNLOAD_FORMATE[endung]
     return Response(
-        render(besprechung, transkript),
+        render(besprechung, transkript, doppelte == "zeigen"),
         media_type=media_type,
         headers={
             "Content-Disposition": f'attachment; filename="{dateiname(besprechung, endung)}"'

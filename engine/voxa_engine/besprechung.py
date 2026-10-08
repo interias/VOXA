@@ -6,6 +6,10 @@ one GPU anyway). `beenden` queues the final step behind all Abschnitte received
 so far: interleave the segments of all Spuren by time, store the Transkript and
 delete all audio of the Besprechung.
 
+Reading a Transkript marks doppelte Ich segments: without a headset the
+Besprechungs-Mikrofon picks up the Gegenüber from the Wiedergabegerät. They are
+only filtered when read; the stored segments stay as transcribed.
+
 An uploaded recording (`hochladen.py`) runs through the same pipeline: its
 Umwandlung registers here, so the snapshot reports its progress and
 `abbrechen` stops it.
@@ -13,6 +17,8 @@ Umwandlung registers here, so the snapshot reports its progress and
 
 from __future__ import annotations
 
+import bisect
+import itertools
 import json
 import logging
 import math
@@ -22,7 +28,9 @@ import shutil
 import sqlite3
 import threading
 import uuid
-from collections.abc import Iterable
+from collections import Counter
+from collections.abc import Iterable, Mapping, Sequence
+from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Protocol
 
@@ -37,6 +45,29 @@ SPUREN = tuple(SPRECHER)
 AUFGENOMMENE_SPUREN = ("eigene", "gegenueber")
 TERMINAL_STATUS = ("fertig", "fehler", "abgebrochen")
 TITEL_MAX = 200
+
+# An Ich segment is doppelt when the Gegenüber says the same at the same time.
+# An echo from the Wiedergabegerät is only milliseconds late, an answer follows
+# the Gegenüber: at least DOPPELT_UEBERDECKUNG of the Ich segment's duration
+# must lie within Gegenüber segments.
+DOPPELT_UEBERDECKUNG = 0.5
+# Each Spur is cut into segments on its own, so their boundaries differ a little.
+DOPPELT_RAND_SEKUNDEN = 0.3
+# At least DOPPELT_AEHNLICHKEIT of its normalized words stand in the same order
+# within a stretch of those Gegenüber segments.
+DOPPELT_AEHNLICHKEIT = 0.8
+# Shorter Ich segments ("Ja, genau.") are too common to call them doppelt.
+DOPPELT_MINDEST_WOERTER = 3
+# An Ich segment that adds one of these words says the opposite, it stays.
+DOPPELT_VERNEINUNGEN = frozenset(
+    ("nicht", "kein", "keine", "keinen", "keinem", "keiner", "keines", "nie", "niemals", "nein", "ohne")
+)
+# It also stays when a word differs from one of the Gegenüber only by one of these
+# Vorsilben (morgen, übermorgen) and the shorter word has at least
+# DOPPELT_MINDEST_STAMM letters. Endings and other slips of the recognition
+# (Kunde/Kunden, das/dass, Post/Posten) do not count.
+DOPPELT_VORSILBEN = frozenset(("über", "vor", "nach", "un", "miss", "gegen", "wieder", "nicht"))
+DOPPELT_MINDEST_STAMM = 4
 
 _SUFFIX = re.compile(r"\.[A-Za-z0-9]{1,5}")
 _BESPRECHUNG_ID = re.compile(r"[0-9a-f]{32}")  # uuid4().hex, see `anlegen`
@@ -83,6 +114,12 @@ class BesprechungPipeline:
         self._subscribers: dict[str, list[queue.Queue[dict]]] = {}
         self._worker: threading.Thread | None = None
         self._umwandlungen: dict[str, Umwandlungsstand] = {}
+        # Doppelte Ich segments per Besprechung: a stored Transkript never changes.
+        self._doppelte: dict[str, frozenset[int]] = {}
+        # The live Transkript of the last running Besprechung asked for, valid while
+        # the number of its transcribed Abschnitte stays the same. Separate from
+        # `_doppelte`: it never holds a stored Transkript.
+        self._live: tuple[tuple[str, int], list[dict], float | None] | None = None
 
     # -- lifecycle -----------------------------------------------------------
 
@@ -352,6 +389,7 @@ class BesprechungPipeline:
                 self._db.execute("DELETE FROM besprechungen WHERE id = ?", (besprechung_id,))
             self._umwandlungen.pop(besprechung_id, None)
             self._subscribers.pop(besprechung_id, None)
+            self._doppelte.pop(besprechung_id, None)
             self._delete_audio(besprechung_id)
 
     def erneut_transkribierbar(self, besprechung_id: str) -> bool:
@@ -374,10 +412,7 @@ class BesprechungPipeline:
                    WHERE t.transkript_id = ? ORDER BY t.position""",
                 (transkript["id"],),
             ).fetchall()
-        return {
-            "besprechung_id": besprechung_id,
-            "erstellt_am": transkript["erstellt_am"],
-            "segmente": [
+            segmente = [
                 {
                     "spur": row["art"],
                     "sprecher": row["sprecher"],
@@ -386,8 +421,71 @@ class BesprechungPipeline:
                     "text": row["text"],
                 }
                 for row in rows
-            ],
+            ]
+            # Under the lock, so `loeschen` cannot drop the entry while it is computed.
+            doppelte = self._doppelte.get(besprechung_id)
+            if doppelte is None:
+                doppelte = frozenset(doppelte_ich_segmente(segmente))
+                self._doppelte[besprechung_id] = doppelte
+        for index, segment in enumerate(segmente):
+            segment["doppelt"] = index in doppelte
+        return {
+            "besprechung_id": besprechung_id,
+            "erstellt_am": transkript["erstellt_am"],
+            "segmente": segmente,
         }
+
+    def live_transkript(self, besprechung_id: str) -> dict:
+        """The Transkript of a running Besprechung as far as it is transcribed.
+
+        The same segments as `transkript` once the Besprechung is `fertig`: built
+        with `verzahnen` and `doppelte_ich_segmente`, times rounded as `_abschliessen`
+        stores them. `stand_sekunden` is how far into the Besprechung every Spur is
+        transcribed (None while no Spur has a transcribed Abschnitt). Not stored; it
+        is computed again only when another Abschnitt has been transcribed.
+        """
+        with self._lock:
+            besprechung = self._require(besprechung_id)
+            if besprechung["status"] not in ("laeuft", "wird_transkribiert"):
+                raise BesprechungError(409, "Die Besprechung läuft nicht mehr.")
+            spuren = self._db.execute(
+                """SELECT COUNT(a.id) AS eingegangen,
+                          COALESCE(SUM(a.status = 'transkribiert'), 0) AS transkribiert,
+                          MAX(CASE WHEN a.status = 'transkribiert' THEN a.start_seconds + COALESCE(
+                              h.dauer,
+                              (SELECT MAX(g.end) FROM abschnitt_segmente g WHERE g.abschnitt_id = a.id),
+                              0) END) AS ende
+                   FROM spuren s LEFT JOIN abschnitte a ON a.spur_id = s.id
+                   LEFT JOIN abschnitt_huellkurven h ON h.abschnitt_id = a.id
+                   WHERE s.besprechung_id = ? GROUP BY s.id""",
+                (besprechung_id,),
+            ).fetchall()
+            transkribiert = sum(row["transkribiert"] for row in spuren)
+            if self._live is None or self._live[0] != (besprechung_id, transkribiert):
+                segmente = [
+                    {
+                        "spur": row["spur"],
+                        "sprecher": SPRECHER[row["spur"]],
+                        "start": round(row["start"], 3),
+                        "end": round(row["end"], 3),
+                        "text": row["text"],
+                    }
+                    for row in verzahnen(self._db, besprechung_id)
+                ]
+                doppelte = doppelte_ich_segmente(segmente)
+                for index, segment in enumerate(segmente):
+                    segment["doppelt"] = index in doppelte
+                # A Spur that has sent nothing yet does not hold the Stand back.
+                enden = [row["ende"] or 0.0 for row in spuren if row["eingegangen"]]
+                stand = round(min(enden, default=0.0), 3) or None
+                self._live = ((besprechung_id, transkribiert), segmente, stand)
+            _, segmente, stand = self._live
+            return {
+                "besprechung_id": besprechung_id,
+                "abschnitte_transkribiert": transkribiert,
+                "stand_sekunden": stand,
+                "segmente": [dict(segment) for segment in segmente],
+            }
 
     def wellenform(self, besprechung_id: str) -> dict:
         """Envelope of every Spur on the Besprechung timeline, one value per `schritt`.
@@ -636,20 +734,7 @@ class BesprechungPipeline:
                 self._notify(besprechung_id)
                 return
 
-            segments = self._db.execute(
-                """SELECT s.id AS spur_id, s.art, a.nummer, g.position,
-                          a.start_seconds + g.start AS start,
-                          a.start_seconds + g.end AS end, g.text
-                   FROM abschnitt_segmente g
-                   JOIN abschnitte a ON a.id = g.abschnitt_id
-                   JOIN spuren s ON s.id = a.spur_id
-                   WHERE s.besprechung_id = ?""",
-                (besprechung_id,),
-            ).fetchall()
-            ordered = sorted(
-                segments,
-                key=lambda r: (r["start"], SPUREN.index(r["art"]), r["nummer"], r["position"]),
-            )
+            ordered = verzahnen(self._db, besprechung_id)
             with self._db:
                 cursor = self._db.execute(
                     "INSERT INTO transkripte (besprechung_id) VALUES (?)", (besprechung_id,)
@@ -663,7 +748,7 @@ class BesprechungPipeline:
                             cursor.lastrowid,
                             position,
                             row["spur_id"],
-                            SPRECHER[row["art"]],
+                            SPRECHER[row["spur"]],
                             round(row["start"], 3),
                             round(row["end"], 3),
                             row["text"],
@@ -793,6 +878,158 @@ class BesprechungPipeline:
             ],
             "umwandlung": umwandlung.zustand() if umwandlung is not None else None,
         }
+
+
+def verzahnen(connection: sqlite3.Connection, besprechung_id: str) -> list[sqlite3.Row]:
+    """The transcribed segments of all Spuren of a Besprechung, interleaved by time.
+
+    Each row has `spur_id`, `spur` (its art), `nummer` (of the Abschnitt),
+    `position`, `start` and `end` in seconds since the start of the Besprechung,
+    and `text`. Equal starts follow the order of `SPUREN`, then Abschnitt and
+    position. Reads only what is transcribed so far, so it also serves a running
+    Besprechung. Call with the lock held.
+    """
+    rows = connection.execute(
+        """SELECT s.id AS spur_id, s.art AS spur, a.nummer, g.position,
+                  a.start_seconds + g.start AS start,
+                  a.start_seconds + g.end AS end, g.text
+           FROM abschnitt_segmente g
+           JOIN abschnitte a ON a.id = g.abschnitt_id
+           JOIN spuren s ON s.id = a.spur_id
+           WHERE s.besprechung_id = ?""",
+        (besprechung_id,),
+    ).fetchall()
+    return sorted(
+        rows, key=lambda r: (r["start"], SPUREN.index(r["spur"]), r["nummer"], r["position"])
+    )
+
+
+def doppelte_ich_segmente(segmente: Sequence[Mapping]) -> set[int]:
+    """Indices of the Ich segments that repeat what the Gegenüber said at that time.
+
+    `segmente` have `spur`, `start`, `end` and `text` (the segments of a
+    Transkript, or rows of `verzahnen`). An Ich segment of at least
+    DOPPELT_MINDEST_WOERTER words counts when Gegenüber segments cover at least
+    DOPPELT_UEBERDECKUNG of its duration and a stretch of their words holds at
+    least DOPPELT_AEHNLICHKEIT of its words in order, also when it is only part
+    of a longer Gegenüber segment or spans several. It stays when it adds a word
+    of DOPPELT_VERNEINUNGEN or a word that contains a word of the stretch or is
+    contained in one ("übermorgen", "morgen"). Gegenüber segments are never
+    marked.
+    """
+    gegenueber = sorted(
+        (segment for segment in segmente if segment["spur"] == "gegenueber"),
+        key=lambda segment: segment["start"],
+    )
+    anfaenge = [segment["start"] for segment in gegenueber]
+    # Latest end up to each Gegenüber segment: walking back from a start, all
+    # earlier segments end before an Ich segment once this does.
+    spaeteste_enden = list(itertools.accumulate((s["end"] for s in gegenueber), max))
+    woerter: dict[int, list[str]] = {}
+    doppelte = set()
+    for index, segment in enumerate(segmente):
+        if segment["spur"] != "eigene":
+            continue
+        ich = _woerter(segment["text"])
+        if len(ich) < DOPPELT_MINDEST_WOERTER:
+            continue
+        start, end = segment["start"], segment["end"]
+        bereiche = []  # (Gegenüber index, covered part of the Ich segment)
+        k = bisect.bisect_right(anfaenge, end + DOPPELT_RAND_SEKUNDEN) - 1
+        while k >= 0 and spaeteste_enden[k] + DOPPELT_RAND_SEKUNDEN >= start:
+            von = max(start, gegenueber[k]["start"] - DOPPELT_RAND_SEKUNDEN)
+            bis = min(end, gegenueber[k]["end"] + DOPPELT_RAND_SEKUNDEN)
+            if bis > von or (bis == von and end <= start):
+                bereiche.append((k, von, bis))
+            k -= 1
+        bereiche.reverse()
+        if not bereiche or _ueberdeckt(start, end, bereiche) < DOPPELT_UEBERDECKUNG:
+            continue
+        kontext = []
+        for k, _, _ in bereiche:
+            if k not in woerter:
+                woerter[k] = _woerter(gegenueber[k]["text"])
+            kontext += woerter[k]
+        stueck = _passendes_stueck(ich, kontext)
+        if stueck is not None and not _bedeutung_anders(ich, stueck):
+            doppelte.add(index)
+    return doppelte
+
+
+def _woerter(text: str) -> list[str]:
+    """Lower case words without punctuation."""
+    return re.sub(r"[\W_]+", " ", text.casefold()).split()
+
+
+def _ueberdeckt(start: float, end: float, bereiche: list[tuple[int, float, float]]) -> float:
+    """Share of `start`..`end` within the union of `bereiche` (sorted by their start)."""
+    if end <= start:
+        return 1.0  # a point: it lies within the Gegenüber segment that reaches it
+    summe, bis_hier = 0.0, start
+    for _, von, bis in bereiche:
+        if bis > bis_hier:
+            summe += bis - max(von, bis_hier)
+            bis_hier = bis
+    return summe / (end - start)
+
+
+def _passendes_stueck(ich: list[str], kontext: list[str]) -> list[str] | None:
+    """The stretch of `kontext` that holds at least DOPPELT_AEHNLICHKEIT of `ich` in order.
+
+    The stretch is at most len(ich) / DOPPELT_AEHNLICHKEIT words long, so words
+    scattered over a longer Gegenüber segment do not add up. None if there is none.
+    """
+    # Cheap bound first: no order can match more words than both have in common.
+    gemeinsam = sum((Counter(ich) & Counter(kontext)).values())
+    if gemeinsam < DOPPELT_AEHNLICHKEIT * len(ich):
+        return None
+    laenge = int(len(ich) / DOPPELT_AEHNLICHKEIT)
+    matcher = SequenceMatcher(None, autojunk=False)
+    matcher.set_seq2(ich)
+    if len(kontext) <= laenge:
+        kandidaten = {0}
+    else:
+        # Each matching run anchors a stretch: aligned to the start of `ich` and to itself.
+        matcher.set_seq1(kontext)
+        letzter = len(kontext) - laenge
+        kandidaten = {
+            min(max(0, anfang), letzter)
+            for a, b, n in matcher.get_matching_blocks()
+            if n
+            for anfang in (a - b, a)
+        }
+    bestes, beste_treffer = None, 0
+    for anfang in sorted(kandidaten):
+        stueck = kontext[anfang : anfang + laenge]
+        matcher.set_seq1(stueck)
+        treffer = sum(n for _, _, n in matcher.get_matching_blocks())
+        if treffer > beste_treffer:
+            bestes, beste_treffer = stueck, treffer
+    if beste_treffer < DOPPELT_AEHNLICHKEIT * len(ich):
+        return None
+    return bestes
+
+
+def _bedeutung_anders(ich: list[str], stueck: list[str]) -> bool:
+    """Whether `ich` adds a Verneinung, or a word that differs from one of `stueck` by a Vorsilbe."""
+    vorhanden = set(stueck)
+    neu = set(ich) - vorhanden
+    if neu & DOPPELT_VERNEINUNGEN:
+        return True
+    return any(
+        _mit_vorsilbe(wort, anderes) or _mit_vorsilbe(anderes, wort)
+        for wort in neu
+        for anderes in vorhanden
+    )
+
+
+def _mit_vorsilbe(lang: str, kurz: str) -> bool:
+    """Whether `lang` is `kurz` with one of DOPPELT_VORSILBEN in front (übermorgen, unwichtig)."""
+    return (
+        len(kurz) >= DOPPELT_MINDEST_STAMM
+        and lang.endswith(kurz)
+        and lang[: len(lang) - len(kurz)] in DOPPELT_VORSILBEN
+    )
 
 
 def _titel(titel: str) -> str:
