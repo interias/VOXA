@@ -17,6 +17,7 @@ from .export import (
     dauer_text,
     datum_text,
     sichtbare_segmente,
+    stand_text,
     titel_text,
     transkript_text,
     zeitstempel,
@@ -352,6 +353,67 @@ def _doppelte_hinweis(besprechung: dict, transkript: dict, suche: str, zeigen: b
     return f'<p class="hinweis-doppelt">{e(text)} · <a href="{e(href)}">{link}</a></p>'
 
 
+def _suchleiste(suche: str, treffer: int, doppelte_zeigen: bool) -> str:
+    """The search field above a Transkript; it keeps `doppelte` when they are shown."""
+    doppelte_feld = (
+        '\n<input type="hidden" name="doppelte" value="zeigen">' if doppelte_zeigen else ""
+    )
+    return f"""<form id="suche" class="suchleiste" role="search" method="get"{"" if suche else " hidden"}>
+<label class="sr-only" for="suchfeld">Im Transkript suchen</label>
+{icon("suchen")}<input id="suchfeld" type="search" name="q" value="{e(suche)}" placeholder="Im Transkript suchen" autocomplete="off">
+<span class="treffer" aria-live="polite">{f"{treffer} Treffer" if suche else ""}</span>{doppelte_feld}
+</form>"""
+
+
+def zeigt_live(besprechung: dict) -> bool:
+    """A recorded Besprechung shows its Transkript so far until it is `fertig`."""
+    return besprechung["status"] in LIVE_STATUS and not _ist_gemischt(besprechung)
+
+
+def _live_kopieren(besprechung: dict, live: dict) -> tuple[str, str | None, bool]:
+    """Button text, `Stand` (HH:MM) and whether there is nothing to copy yet."""
+    stand = stand_text(besprechung["erstellt_am"], live["stand_sekunden"])
+    text = f"Stand bis {stand} kopieren" if stand else "Bisherigen Stand kopieren"
+    return text, stand, not live["segmente"]
+
+
+def live_bereich(
+    besprechung: dict, live: dict, suche: str = "", doppelte_zeigen: bool = False
+) -> str:
+    """The part of the page that grows while Abschnitte are transcribed.
+
+    Rendered with the page and fetched again by voxa.js (`/besprechungen/{id}/live`).
+    The data attributes tell voxa.js how many Abschnitte it shows and what the copy
+    button says; the text to copy holds the same `Stand` as the button.
+    """
+    text, stand, leer = _live_kopieren(besprechung, live)
+    laeuft = besprechung["status"] == "laeuft"
+    hinweis = (
+        "Live – wird während der Aufnahme ergänzt"
+        if laeuft
+        else "Live – wird beim Transkribieren ergänzt"
+    )
+    if stand:
+        hinweis += f" · Stand bis {stand}"
+    if sichtbare_segmente(live, doppelte_zeigen):
+        raster = _transkript_raster(besprechung, live, suche, doppelte_zeigen)
+    elif live["abschnitte_transkribiert"]:
+        raster = '<p class="leer">Bisher wurde kein Text erkannt.</p>'
+    else:
+        raster = (
+            '<p class="leer">Noch kein Text. '
+            "Der erste Abschnitt erscheint nach etwa ein bis zwei Minuten.</p>"
+        )
+    kopiertext = transkript_text(besprechung, live, doppelte_zeigen, stand)
+    return f"""<div class="live" data-live-bereich="{e(besprechung["id"])}" data-transkribiert="{live["abschnitte_transkribiert"]}" data-kopier-text="{e(text)}"{" data-kopier-leer" if leer else ""}>
+<p class="hinweis-live">{e(hinweis)}</p>
+{_doppelte_hinweis(besprechung, live, suche, doppelte_zeigen)}
+{raster}
+<label class="sr-only" for="kopiertext">Bisheriger Stand als Text</label>
+<textarea id="kopiertext" class="kopiertext" readonly hidden>{e(kopiertext)}</textarea>
+</div>"""
+
+
 def _legende(besprechung: dict) -> str:
     if _ist_gemischt(besprechung):
         return '<span class="chip">Gemischte Spur</span>'
@@ -403,6 +465,7 @@ def besprechung_detail(
     suche: str,
     erneut_transkribierbar: bool,
     doppelte_zeigen: bool = False,
+    live: dict | None = None,
 ) -> str:
     status = besprechung["status"]
     basis = f'/api/besprechungen/{e(besprechung["id"])}'
@@ -434,15 +497,8 @@ def besprechung_detail(
             for s in sichtbare_segmente(transkript, doppelte_zeigen)
             if suche and suche.lower() in s["text"].lower()
         )
-        doppelte_feld = (
-            '\n<input type="hidden" name="doppelte" value="zeigen">' if doppelte_zeigen else ""
-        )
         hauptteil = f"""<p class="hinweis-ok">{icon("haken")}Audio nach dem Transkribieren gelöscht</p>
-<form id="suche" class="suchleiste" role="search" method="get"{"" if suche else " hidden"}>
-<label class="sr-only" for="suchfeld">Im Transkript suchen</label>
-{icon("suchen")}<input id="suchfeld" type="search" name="q" value="{e(suche)}" placeholder="Im Transkript suchen" autocomplete="off">
-<span class="treffer" aria-live="polite">{f"{treffer} Treffer" if suche else ""}</span>{doppelte_feld}
-</form>
+{_suchleiste(suche, treffer, doppelte_zeigen)}
 {_wellenform(wellenform)}
 {_doppelte_hinweis(besprechung, transkript, suche, doppelte_zeigen)}
 {_transkript_raster(besprechung, transkript, suche, doppelte_zeigen)}
@@ -457,7 +513,7 @@ def besprechung_detail(
     elif status == "laeuft":
         hauptteil = f"""<div class="karte zustand">
 <p>{status_html(besprechung)}</p>
-<p>Die Besprechung läuft. Eingegangen: {besprechung["abschnitte_eingegangen"]} Abschnitte, transkribiert: {besprechung["abschnitte_transkribiert"]}.</p>
+<p>Die Besprechung läuft. Eingegangen: <span data-live-zahl="abschnitte_eingegangen">{besprechung["abschnitte_eingegangen"]}</span> Abschnitte, transkribiert: <span data-live-zahl="abschnitte_transkribiert">{besprechung["abschnitte_transkribiert"]}</span>.</p>
 <p class="meta">Läuft im VOXA-Client keine Aufnahme mehr, beende die Besprechung hier oder verwirf sie.</p>
 {_laufend_aktionen(besprechung, basis)}
 </div>"""
@@ -488,6 +544,22 @@ def besprechung_detail(
         hauptteil = """<div class="karte zustand">
 <p>Die Besprechung wurde abgebrochen. Es gibt kein Transkript, das Audio ist gelöscht.</p>
 </div>"""
+    if live is not None and zeigt_live(besprechung):
+        # No download: it would hand out an unfinished Transkript under a file name.
+        text, _, leer = _live_kopieren(besprechung, live)
+        treffer = sum(
+            1
+            for s in sichtbare_segmente(live, doppelte_zeigen)
+            if suche and suche.lower() in s["text"].lower()
+        )
+        aktionen = f"""<div class="kopf__aktionen">
+{loeschen}
+<button class="symbolknopf" type="button" data-suche-umschalten aria-controls="suche" aria-expanded="{"true" if suche else "false"}" aria-label="Im Transkript suchen" title="Im Transkript suchen">{icon("suchen")}</button>
+<button class="knopf knopf--primaer" type="button" data-kopieren{" disabled" if leer else ""}>{icon("kopieren", "icon icon--kopieren")}{icon("haken", "icon icon--kopiert")}<span class="knopf__text">{e(text)}</span></button>
+</div>"""
+        hauptteil += f"""
+{_suchleiste(suche, treffer, doppelte_zeigen)}
+{live_bereich(besprechung, live, suche, doppelte_zeigen)}"""
     return f"""<article class="ansicht">
 <header class="kopf">
 <div class="kopf__text">

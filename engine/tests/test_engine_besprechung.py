@@ -106,6 +106,167 @@ def test_transkript_interleaves_both_spuren_by_time(tmp_path):
     ]
 
 
+def test_live_transkript_is_the_final_transkript_so_far(tmp_path):
+    client, app = make_client(tmp_path)
+    pipeline = app.state.besprechungen
+    besprechung_id = client.post("/api/besprechungen").json()["id"]
+    leer = pipeline.live_transkript(besprechung_id)
+    assert leer["segmente"] == [] and leer["stand_sekunden"] is None
+    assert leer["abschnitte_transkribiert"] == 0
+
+    # Three of four Abschnitte are transcribed, the Besprechung still runs.
+    assert upload(client, besprechung_id, "gegenueber", 1, 10.0, GEGENUEBER[1]).status_code == 202
+    assert upload(client, besprechung_id, "eigene", 0, 0.0, EIGENE[0]).status_code == 202
+    assert upload(client, besprechung_id, "gegenueber", 0, 0.0, GEGENUEBER[0]).status_code == 202
+    pipeline.wait_idle()
+    teil = pipeline.live_transkript(besprechung_id)
+    assert teil["abschnitte_transkribiert"] == 3
+    assert [(s["sprecher"], s["text"]) for s in teil["segmente"]] == [
+        ("Ich", "Hallo zusammen."),
+        ("Gegenüber", "Hallo, wie geht es?"),
+        ("Ich", "Gut, danke."),
+        ("Gegenüber", "Einverstanden."),
+    ]
+    # Eigene Spur is transcribed to 0.2 s, Gegenüber-Spur to 10.2 s: the Stand is the slower one.
+    assert teil["stand_sekunden"] == 0.2
+
+    assert upload(client, besprechung_id, "eigene", 1, 9.95, EIGENE[1]).status_code == 202
+    pipeline.wait_idle()
+    voll = pipeline.live_transkript(besprechung_id)
+    assert voll["stand_sekunden"] == 10.15
+    assert client.post(f"/api/besprechungen/{besprechung_id}/beenden").status_code == 202
+    pipeline.wait_idle()
+    fertig = pipeline.transkript(besprechung_id)
+
+    # Positive: all transcribed means exactly the stored Transkript, flags and rounding included.
+    assert voll["segmente"] == fertig["segmente"]
+    # Counter-check: the partial state is shorter, but in the same order.
+    assert len(teil["segmente"]) < len(fertig["segmente"])
+    reihenfolge = [fertig["segmente"].index(segment) for segment in teil["segmente"]]
+    assert reihenfolge == sorted(reihenfolge)
+    # Once `fertig` there is no live Transkript any more.
+    try:
+        pipeline.live_transkript(besprechung_id)
+    except besprechung_modul.BesprechungError as exc:
+        assert exc.status_code == 409
+    else:
+        raise AssertionError("live_transkript of a fertig Besprechung must fail")
+
+
+def test_live_transkript_rounds_times_like_the_stored_one(tmp_path):
+    client, app = make_client(
+        tmp_path, FakeTranscriber(segments_for=lambda name: (Segment(0.1, 0.7, "Zeitnah."),))
+    )
+    pipeline = app.state.besprechungen
+    besprechung_id = client.post("/api/besprechungen").json()["id"]
+    assert upload(client, besprechung_id, "eigene", 0, 0.2, EIGENE[0]).status_code == 202
+    pipeline.wait_idle()
+    live = pipeline.live_transkript(besprechung_id)["segmente"]
+    assert (live[0]["start"], live[0]["end"]) == (0.3, 0.9)  # not 0.30000000000000004
+    client.post(f"/api/besprechungen/{besprechung_id}/beenden")
+    pipeline.wait_idle()
+    assert live == pipeline.transkript(besprechung_id)["segmente"]
+
+
+def test_live_transkript_marks_doppelte_ich_segmente_like_the_final_one(tmp_path):
+    echo = {
+        "eigene-00000.wav": (
+            Segment(0.2, 1.5, "Hallo zusammen."),
+            Segment(3.1, 5.0, "Wir verschieben das Release auf Freitag."),
+        ),
+        "gegenueber-00000.wav": (Segment(3.0, 5.0, "Wir verschieben das Release auf Freitag."),),
+    }
+    client, app = make_client(tmp_path, FakeTranscriber(segments_for=echo.__getitem__))
+    pipeline = app.state.besprechungen
+    besprechung_id = client.post("/api/besprechungen").json()["id"]
+    assert upload(client, besprechung_id, "eigene", 0, 0.0, EIGENE[0]).status_code == 202
+    pipeline.wait_idle()
+    # Without the Gegenüber the Ich segment stands alone: not doppelt yet.
+    assert [s["doppelt"] for s in pipeline.live_transkript(besprechung_id)["segmente"]] == [False, False]
+    assert upload(client, besprechung_id, "gegenueber", 0, 0.0, GEGENUEBER[0]).status_code == 202
+    pipeline.wait_idle()
+    live = pipeline.live_transkript(besprechung_id)
+    assert [(s["sprecher"], s["doppelt"]) for s in live["segmente"]] == [
+        ("Ich", False),
+        ("Gegenüber", False),
+        ("Ich", True),
+    ]
+    assert pipeline._doppelte == {}  # the cache of the stored Transkript is not touched
+    client.post(f"/api/besprechungen/{besprechung_id}/beenden")
+    pipeline.wait_idle()
+    assert live["segmente"] == pipeline.transkript(besprechung_id)["segmente"]
+
+
+def test_live_transkript_is_computed_again_only_for_a_new_abschnitt(tmp_path, monkeypatch):
+    client, app = make_client(tmp_path)
+    pipeline = app.state.besprechungen
+    aufrufe = []
+    original = besprechung_modul.doppelte_ich_segmente
+    monkeypatch.setattr(
+        besprechung_modul,
+        "doppelte_ich_segmente",
+        lambda segmente: aufrufe.append(len(segmente)) or original(segmente),
+    )
+    besprechung_id = client.post("/api/besprechungen").json()["id"]
+    upload(client, besprechung_id, "eigene", 0, 0.0, EIGENE[0])
+    pipeline.wait_idle()
+
+    erste = pipeline.live_transkript(besprechung_id)
+    pipeline.live_transkript(besprechung_id)
+    assert aufrufe == [2]
+    # The caller gets a copy: changing it does not change what the next call returns.
+    erste["segmente"][0]["text"] = "verändert"
+    erste["segmente"].clear()
+    assert pipeline.live_transkript(besprechung_id)["segmente"][0]["text"] == "Hallo zusammen."
+    assert aufrufe == [2]
+
+    upload(client, besprechung_id, "gegenueber", 0, 0.0, GEGENUEBER[0])
+    pipeline.wait_idle()
+    assert len(pipeline.live_transkript(besprechung_id)["segmente"]) == 3
+    assert aufrufe == [2, 3]
+
+
+def test_status_sse_reports_each_transcribed_abschnitt_while_running(tmp_path):
+    client, app = make_client(tmp_path)
+    pipeline = app.state.besprechungen
+    besprechung_id = client.post("/api/besprechungen").json()["id"]
+
+    subscribed = threading.Event()
+    subscribe = pipeline.subscribe
+
+    def spy(*args, **kwargs):
+        events = subscribe(*args, **kwargs)
+        subscribed.set()
+        return events
+
+    pipeline.subscribe = spy
+    result = {}
+    reader = threading.Thread(
+        target=lambda: result.update(
+            response=client.get(f"/api/besprechungen/{besprechung_id}/status")
+        )
+    )
+    reader.start()
+    assert subscribed.wait(10)
+
+    for spur, nummer, start, audio in (
+        ("eigene", 0, 0.0, EIGENE[0]),
+        ("gegenueber", 0, 0.0, GEGENUEBER[0]),
+        ("eigene", 1, 9.95, EIGENE[1]),
+    ):
+        assert upload(client, besprechung_id, spur, nummer, start, audio).status_code == 202
+        pipeline.wait_idle()
+    client.post(f"/api/besprechungen/{besprechung_id}/abbrechen")  # ends the stream
+    reader.join(10)
+    assert not reader.is_alive()
+
+    blocks = [b for b in result["response"].text.split("\n\n") if b.startswith("event: status")]
+    events = [json.loads(block.split("data: ", 1)[1]) for block in blocks]
+    laufend = [e["abschnitte_transkribiert"] for e in events if e["status"] == "laeuft"]
+    assert {1, 2, 3} <= set(laufend)  # one event per transcribed Abschnitt, before the Besprechung ends
+    assert laufend == sorted(laufend)
+
+
 def test_audio_is_deleted_once_transkript_is_done(tmp_path):
     client, app = make_client(tmp_path)
     besprechung_id = client.post("/api/besprechungen").json()["id"]
