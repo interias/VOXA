@@ -1,11 +1,11 @@
-# /prd-Adapter für VOXA
+# /epic-Adapter für VOXA
 
 | Schlüssel | Wert |
 |---|---|
 | forge | `gitea` (`http://mb-vsv-cast:3003/Breuckmann/VOXA`) |
 | push_remote | `origin` |
 | forbidden_remotes | `github` |
-| issue_form | `prd` |
+| issue_form | `tickets` |
 | ready_label | `ready-for-agent` |
 | skip_labels | `needs-triage`, `needs-info`, `wontfix` |
 | epic_label | `epic` |
