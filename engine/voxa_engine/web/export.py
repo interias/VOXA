@@ -43,15 +43,23 @@ def _praefix(segment: dict) -> str:
     return f"{prefix} {segment['sprecher']}:" if segment["sprecher"] else prefix
 
 
-def transkript_text(besprechung: dict, transkript: dict) -> str:
+def sichtbare_segmente(transkript: dict, doppelte_zeigen: bool = False) -> list[dict]:
+    """The segments as the page shows them: the doppelte Ich segments only when shown."""
+    return [s for s in transkript["segmente"] if doppelte_zeigen or not s["doppelt"]]
+
+
+def transkript_text(besprechung: dict, transkript: dict, doppelte_zeigen: bool = False) -> str:
     lines = [titel_text(besprechung), datum_text(besprechung["erstellt_am"]), ""]
-    lines += [f"{_praefix(segment)} {segment['text']}" for segment in transkript["segmente"]]
+    lines += [
+        f"{_praefix(segment)} {segment['text']}"
+        for segment in sichtbare_segmente(transkript, doppelte_zeigen)
+    ]
     return "\n".join(lines) + "\n"
 
 
-def transkript_markdown(besprechung: dict, transkript: dict) -> str:
+def transkript_markdown(besprechung: dict, transkript: dict, doppelte_zeigen: bool = False) -> str:
     lines = [f"# {titel_text(besprechung)}", "", datum_text(besprechung["erstellt_am"]), ""]
-    for segment in transkript["segmente"]:
+    for segment in sichtbare_segmente(transkript, doppelte_zeigen):
         lines += [f"**{_praefix(segment)}** {segment['text']}", ""]
     return "\n".join(lines)
 
