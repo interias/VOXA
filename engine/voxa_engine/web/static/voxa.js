@@ -4,6 +4,17 @@
 
   const TERMINAL = ["fertig", "fehler", "abgebrochen"];
 
+  // The page was reloaded because the Besprechung changed its status while the live
+  // Transkript was open: scroll back to where it was read.
+  const scrollSchluessel = "voxa-scroll:" + window.location.pathname;
+  try {
+    const gemerkt = window.sessionStorage.getItem(scrollSchluessel);
+    if (gemerkt !== null) {
+      window.sessionStorage.removeItem(scrollSchluessel);
+      window.scrollTo(0, Number(gemerkt) || 0);
+    }
+  } catch (error) { /* no storage: the browser keeps its own position */ }
+
   // Timestamps in the browser's time zone (the server renders its own as fallback).
   const datum = new Intl.DateTimeFormat("de-DE", {
     day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit",
@@ -100,14 +111,18 @@
   }
 
   // Search in the Transkript: filter rows, highlight matches.
+  let nachAustausch = null;  // set by the search: the live Transkript was swapped
   const suche = document.getElementById("suche");
   const suchfeld = document.getElementById("suchfeld");
   const umschalten = document.querySelector("[data-suche-umschalten]");
   if (suche && suchfeld) {
-    const texte = Array.from(document.querySelectorAll(".zelle__text"));
-    texte.forEach(function (el) { el.dataset.original = el.textContent; });
+    let texte = [];
+    function sammeln() {
+      texte = Array.from(document.querySelectorAll(".zelle__text"));
+      texte.forEach(function (el) { el.dataset.original = el.textContent; });
+    }
+    sammeln();
     const treffer = suche.querySelector(".treffer");
-    const doppelteLink = document.querySelector(".hinweis-doppelt a");
 
     function markieren(el, needle) {
       const original = el.dataset.original;
@@ -142,6 +157,7 @@
       if (needle) url.searchParams.set("q", suchfeld.value.trim());
       else url.searchParams.delete("q");
       window.history.replaceState(null, "", url);
+      const doppelteLink = document.querySelector(".hinweis-doppelt a");
       if (doppelteLink) {
         // Showing or hiding the doppelte Ich segments keeps the current search.
         const ziel = new URL(doppelteLink.href);
@@ -151,6 +167,7 @@
       }
     }
 
+    nachAustausch = function () { sammeln(); anwenden(); };
     suchfeld.addEventListener("input", anwenden);
     suche.addEventListener("submit", function (event) { event.preventDefault(); anwenden(); });
     suchfeld.addEventListener("keydown", function (event) {
@@ -191,21 +208,29 @@
   }
 
   // Main action: copy the Transkript.
+  // The text is looked up on each click: the live Transkript swaps it.
   const kopieren = document.querySelector("[data-kopieren]");
-  const kopiertext = document.getElementById("kopiertext");
-  if (kopieren && kopiertext) {
+  let kopierLabel = null;
+  if (kopieren && document.getElementById("kopiertext")) {
     const label = kopieren.querySelector(".knopf__text");
+    let ruhetext = label.textContent;
     let zuruecksetzen = null;
     function rueckmeldung(text, kopiert) {
       label.textContent = text;
       kopieren.classList.toggle("ist-kopiert", kopiert);
       clearTimeout(zuruecksetzen);
       zuruecksetzen = setTimeout(function () {
-        label.textContent = "Transkript kopieren";
+        label.textContent = ruhetext;
         kopieren.classList.remove("ist-kopiert");
       }, 2000);
     }
+    // What the button says when idle; the live Transkript changes it (Stand bis HH:MM).
+    kopierLabel = function (text) {
+      ruhetext = text;
+      if (!kopieren.classList.contains("ist-kopiert")) label.textContent = text;
+    };
     function auswahlKopieren() {
+      const kopiertext = document.getElementById("kopiertext");
       kopiertext.hidden = false;
       kopiertext.focus();
       kopiertext.select();
@@ -222,7 +247,7 @@
     }
     kopieren.addEventListener("click", function () {
       if (navigator.clipboard && window.isSecureContext) {
-        navigator.clipboard.writeText(kopiertext.value).then(
+        navigator.clipboard.writeText(document.getElementById("kopiertext").value).then(
           function () { rueckmeldung("Kopiert", true); },
           auswahlKopieren
         );
@@ -238,6 +263,66 @@
     (live[el.dataset.live] = live[el.dataset.live] || []).push(el);
   });
   let neuLaden = false;
+
+  // Live Transkript: fetch the growing part again when another Abschnitt is
+  // transcribed and swap it in; the reading position stays where it is.
+  // Rows can arrive above what is being read (the other Spur's Abschnitt covers
+  // the same minute), so the position follows the first rows in view, not the pixel.
+  function zeilenImBild() {
+    const gefunden = [];
+    Array.from(document.querySelectorAll("[data-live-bereich] .zeile")).some(function (zeile) {
+      if (zeile.hidden) return false;
+      const rechteck = zeile.getBoundingClientRect();
+      if (rechteck.bottom > 0) gefunden.push({ schluessel: zeile.textContent, oben: rechteck.top });
+      return gefunden.length >= 5;
+    });
+    return gefunden;
+  }
+  function zeilenHalten(vorher, hoehe) {
+    const jetzt = Array.from(document.querySelectorAll("[data-live-bereich] .zeile"));
+    for (const alt of vorher) {
+      const zeile = jetzt.find(function (z) { return !z.hidden && z.textContent === alt.schluessel; });
+      if (zeile) {
+        window.scrollTo(0, window.scrollY + zeile.getBoundingClientRect().top - alt.oben);
+        return;
+      }
+    }
+    window.scrollTo(0, hoehe);  // none of them is there any more
+  }
+  let liveHolt = false;
+  let liveNochmal = false;
+  function liveAktualisieren() {
+    const bereich = document.querySelector("[data-live-bereich]");
+    if (!bereich) return;
+    if (liveHolt) { liveNochmal = true; return; }
+    liveHolt = true;
+    const doppelte = new URLSearchParams(window.location.search).get("doppelte") === "zeigen";
+    fetch(
+      "/besprechungen/" + encodeURIComponent(bereich.dataset.liveBereich) + "/live" +
+        (doppelte ? "?doppelte=zeigen" : ""),
+      { cache: "no-store" }
+    )
+      .then(function (response) {
+        if (!response.ok) throw new Error("live");
+        return response.text();
+      })
+      .then(function (html) {
+        const hoehe = window.scrollY;
+        const vorher = zeilenImBild();
+        document.querySelector("[data-live-bereich]").outerHTML = html;
+        const neu = document.querySelector("[data-live-bereich]");
+        if (kopierLabel) kopierLabel(neu.dataset.kopierText);
+        if (kopieren) kopieren.disabled = neu.hasAttribute("data-kopier-leer");
+        if (nachAustausch) nachAustausch();
+        zeilenHalten(vorher, hoehe);
+      })
+      .catch(function () { /* the next event tries again */ })
+      .then(function () {
+        liveHolt = false;
+        if (liveNochmal) { liveNochmal = false; liveAktualisieren(); }
+      });
+  }
+
   Object.keys(live).forEach(function (id) {
     if (!window.EventSource) return;
     const source = new EventSource("/api/besprechungen/" + encodeURIComponent(id) + "/status");
@@ -246,12 +331,26 @@
       const elemente = live[id];
       if (elemente.some(function (el) { return el.dataset.status !== snapshot.status; })) {
         source.close();
-        if (!neuLaden) { neuLaden = true; window.location.reload(); }
+        if (!neuLaden) {
+          neuLaden = true;
+          if (document.querySelector("[data-live-bereich]")) {
+            try { window.sessionStorage.setItem(scrollSchluessel, String(window.scrollY)); } catch (error) { /* no storage */ }
+          }
+          window.location.reload();
+        }
         return;
       }
       const prozent = snapshot.abschnitte_eingegangen
         ? Math.round(100 * snapshot.abschnitte_transkribiert / snapshot.abschnitte_eingegangen)
         : 0;
+      document.querySelectorAll("[data-live-zahl]").forEach(function (el) {
+        el.textContent = snapshot[el.dataset.liveZahl];
+      });
+      const bereich = document.querySelector("[data-live-bereich]");
+      if (bereich && bereich.dataset.liveBereich === id &&
+          snapshot.abschnitte_transkribiert !== Number(bereich.dataset.transkribiert)) {
+        liveAktualisieren();
+      }
       elemente.forEach(function (el) {
         const balken = el.querySelector(".fortschritt");
         if (balken) {

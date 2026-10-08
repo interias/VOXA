@@ -2,16 +2,23 @@ from __future__ import annotations
 
 import html
 import io
+import json
 import math
 import re
+import shutil
+import subprocess
 import wave
+from datetime import timedelta
+from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from voxa_engine.app import create_app
 from voxa_engine.config import EngineConfig
 from voxa_engine.huellkurve import berechne_huellkurve
 from voxa_engine.transcriber import FakeTranscriber, Segment
+from voxa_engine.web import seiten
 from voxa_engine.web.export import datum_text, lokale_zeit
 
 
@@ -777,3 +784,308 @@ def test_copy_text_and_download_follow_the_switch(tmp_path):
     assert f'<a href="{basis}/transkript.md?doppelte=zeigen" download>' in page
     assert f'<a href="{basis}/transkript.txt?doppelte=zeigen" download>' in page
     assert f'<a href="{basis}/transkript.txt?doppelte=zeigen" download>.txt</a>' in page  # noscript
+
+
+# -- Live Transkript while the Besprechung runs -------------------------------------
+
+LIVE_BEREICH = re.compile(r'<div class="live" data-live-bereich=.*?</textarea>\s*</div>', re.S)
+RASTER = re.compile(r'<section class="transkript[^>]*>.*?</section>', re.S)
+KOPIERTEXT = re.compile(r'<textarea id="kopiertext"[^>]*>(.*?)</textarea>', re.S)
+
+
+def laufende_besprechung(client, titel="Läuft gerade") -> dict:
+    return client.post("/api/besprechungen", json={"titel": titel}).json()
+
+
+def echo_client(tmp_path):
+    return make_client(
+        tmp_path, FakeTranscriber(segments_for=lambda name: ECHO_SEGMENTS.get(name, ()))
+    )
+
+
+def stand_um(besprechung: dict, sekunden: float) -> str:
+    return (lokale_zeit(besprechung["erstellt_am"]) + timedelta(seconds=sekunden)).strftime("%H:%M")
+
+
+def test_running_besprechung_without_text_shows_the_hint_and_an_empty_state(tmp_path):
+    client, app = echo_client(tmp_path)
+    besprechung = laufende_besprechung(client)
+    page = client.get(f"/besprechungen/{besprechung['id']}").text
+
+    assert '<p class="hinweis-live">Live – wird während der Aufnahme ergänzt</p>' in page
+    assert "Noch kein Text. Der erste Abschnitt erscheint nach etwa ein bis zwei Minuten." in page
+    assert "zelle--" not in page and "Stand bis" not in page
+    # Nothing to copy yet: the button is there but disabled.
+    assert re.search(r"<button[^>]*data-kopieren disabled>", page)
+    assert '<span class="knopf__text">Bisherigen Stand kopieren</span>' in page
+    assert 'data-transkribiert="0"' in page and "data-kopier-leer" in page
+    assert f'data-live="{besprechung["id"]}" data-status="laeuft"' in page  # Beenden and Verwerfen stay
+    assert "data-aktion" in page
+
+    # An Abschnitt without recognised text is not "no Abschnitt yet".
+    leer = laufende_besprechung(client, "Stille")
+    app.state.transcriber.segments_for = lambda name: ()
+    upload(client, leer["id"], "eigene", 0, 0.0, EIGENE)
+    app.state.besprechungen.wait_idle()
+    page = client.get(f"/besprechungen/{leer['id']}").text
+    assert "Bisher wurde kein Text erkannt." in page and "Noch kein Text" not in page
+
+
+def test_running_besprechung_shows_the_transkript_so_far_like_the_final_one(tmp_path):
+    client, app = echo_client(tmp_path)
+    besprechung = laufende_besprechung(client)
+    pfad = f"/besprechungen/{besprechung['id']}"
+    upload(client, besprechung["id"], "eigene", 0, 0.0, EIGENE)
+    app.state.besprechungen.wait_idle()
+
+    page = client.get(pfad).text
+    assert page.count("zelle zelle--eigene") == 4 and "zelle zelle--gegenueber" not in page
+    assert f'<p class="hinweis-live">Live – wird während der Aufnahme ergänzt · Stand bis {stand_um(besprechung, 2.0)}</p>' in page
+    assert 'data-transkribiert="1"' in page and "Noch kein Text" not in page
+    assert 'class="zeile zeile--kopf"' in page  # two columns, as in the final Transkript
+
+    upload(client, besprechung["id"], "gegenueber", 0, 3.0, GEGENUEBER)
+    app.state.besprechungen.wait_idle()
+    live = RASTER.search(client.get(pfad).text).group(0)
+    assert 'data-transkribiert="2"' in client.get(pfad).text
+    client.post(f"/api/besprechungen/{besprechung['id']}/beenden")
+    app.state.besprechungen.wait_idle()
+    fertig = client.get(pfad).text
+    assert "data-live-bereich" not in fertig and "hinweis-live" not in fertig
+    # The same markup, segment by segment: the live Transkript is built like the final one.
+    assert RASTER.search(fertig).group(0) == live
+
+
+def test_running_besprechung_hides_the_doppelte_ich_segmente_like_the_final_one(tmp_path):
+    client, app = echo_client(tmp_path)
+    besprechung = laufende_besprechung(client)
+    pfad = f"/besprechungen/{besprechung['id']}"
+    upload(client, besprechung["id"], "eigene", 0, 0.0, EIGENE)
+    upload(client, besprechung["id"], "gegenueber", 0, 3.0, GEGENUEBER)
+    app.state.besprechungen.wait_idle()
+
+    page = client.get(pfad).text
+    assert page.count("zelle zelle--eigene") == 2 and "zeile--doppelt" not in page
+    assert (
+        f'<p class="hinweis-doppelt">2 doppelte Ich-Segmente ausgeblendet · '
+        f'<a href="{pfad}?doppelte=zeigen">Anzeigen</a></p>'
+    ) in page
+    zeigen = client.get(pfad, params={"doppelte": "zeigen"}).text
+    assert zeigen.count("zelle zelle--eigene") == 4 and zeigen.count("zeile zeile--doppelt") == 2
+    assert "Doppelt, steht auch beim Gegenüber" in zeigen
+    assert f'<a href="{pfad}">Ausblenden</a>' in zeigen
+    assert '<input type="hidden" name="doppelte" value="zeigen">' in zeigen
+    # Hidden ones are not in the text to copy; shown ones are.
+    assert "Wir verschieben das Release auf Freitag.\n[00:03] Ich" not in html.unescape(
+        KOPIERTEXT.search(page).group(1)
+    )
+    assert "[00:03] Ich: Wir verschieben das Release auf Freitag." in html.unescape(
+        KOPIERTEXT.search(zeigen).group(1)
+    )
+
+    client.post(f"/api/besprechungen/{besprechung['id']}/beenden")
+    app.state.besprechungen.wait_idle()
+    assert RASTER.search(client.get(pfad).text).group(0) == RASTER.search(page).group(0)
+    assert RASTER.search(client.get(pfad, params={"doppelte": "zeigen"}).text).group(0) == RASTER.search(zeigen).group(0)
+
+
+def test_live_copy_text_has_the_stand_the_button_names_and_the_final_one_has_none(tmp_path):
+    client, app = echo_client(tmp_path)
+    besprechung = laufende_besprechung(client, "Wochenplanung")
+    upload(client, besprechung["id"], "eigene", 0, 0.0, EIGENE)
+    upload(client, besprechung["id"], "gegenueber", 0, 3.0, GEGENUEBER)
+    app.state.besprechungen.wait_idle()
+    # Eigene Spur is transcribed to 2 s, Gegenüber to 4 s: the Stand is the slower one.
+    stand = stand_um(besprechung, 2.0)
+    datum = datum_text(besprechung["erstellt_am"])
+    pfad = f"/besprechungen/{besprechung['id']}"
+
+    page = client.get(pfad).text
+    assert f'<span class="knopf__text">Stand bis {stand} kopieren</span>' in page
+    assert f'data-kopier-text="Stand bis {stand} kopieren"' in page
+    assert "data-kopier-leer" not in page
+    assert html.unescape(KOPIERTEXT.search(page).group(1)) == (
+        f"Wochenplanung\n{datum}\nStand: {stand}\n\n"
+        "[00:00] Ich: Hallo zusammen.\n"
+        "[00:03] Gegenüber: Wir verschieben das Release auf Freitag.\n"
+        "[00:06] Gegenüber: Denn der Test fehlt noch komplett.\n"
+        "[00:09] Ich: Klingt gut, machen wir.\n"
+    )
+
+    # The final Transkript: the same format without "Stand", the usual button text.
+    client.post(f"/api/besprechungen/{besprechung['id']}/beenden")
+    app.state.besprechungen.wait_idle()
+    fertig = client.get(pfad).text
+    kopiert = html.unescape(KOPIERTEXT.search(fertig).group(1))
+    assert "Stand" not in kopiert and kopiert.startswith(f"Wochenplanung\n{datum}\n\n[00:00] Ich:")
+    assert '<span class="knopf__text">Transkript kopieren</span>' in fertig
+    assert "Stand bis" not in fertig
+
+
+def test_live_area_is_served_as_a_fragment_for_voxa_js(tmp_path):
+    client, app = echo_client(tmp_path)
+    besprechung = laufende_besprechung(client)
+    pfad = f"/besprechungen/{besprechung['id']}/live"
+    upload(client, besprechung["id"], "eigene", 0, 0.0, EIGENE)
+    upload(client, besprechung["id"], "gegenueber", 0, 3.0, GEGENUEBER)
+    app.state.besprechungen.wait_idle()
+
+    antwort = client.get(pfad)
+    assert antwort.status_code == 200
+    assert antwort.text.startswith(f'<div class="live" data-live-bereich="{besprechung["id"]}" data-transkribiert="2"')
+    assert "<html" not in antwort.text and "Verwerfen" not in antwort.text
+    assert antwort.text == LIVE_BEREICH.search(client.get(f"/besprechungen/{besprechung['id']}").text).group(0)
+    assert client.get(pfad, params={"doppelte": "zeigen"}).text.count("zeile zeile--doppelt") == 2
+
+    # Only while it runs, only for a recorded Besprechung.
+    assert client.get("/besprechungen/unbekannt/live").status_code == 404
+    gemischt = client.post("/api/besprechungen", json={"spuren": ["gemischt"]}).json()
+    assert client.get(f"/besprechungen/{gemischt['id']}/live").status_code == 409
+    client.post(f"/api/besprechungen/{besprechung['id']}/beenden")
+    app.state.besprechungen.wait_idle()
+    assert client.get(pfad).status_code == 409
+
+
+def test_running_besprechung_offers_no_download_and_an_uploaded_one_no_live_area(tmp_path):
+    client, app = echo_client(tmp_path)
+    besprechung = laufende_besprechung(client)
+    upload(client, besprechung["id"], "eigene", 0, 0.0, EIGENE)
+    app.state.besprechungen.wait_idle()
+    page = client.get(f"/besprechungen/{besprechung['id']}").text
+    assert "transkript.md" not in page and "transkript.txt" not in page and "data-download" not in page
+    assert client.get(f"/api/besprechungen/{besprechung['id']}/transkript.txt").status_code == 409
+
+    gemischt = client.post("/api/besprechungen", json={"spuren": ["gemischt"]}).json()
+    page = client.get(f"/besprechungen/{gemischt['id']}").text
+    assert "data-live-bereich" not in page and "hinweis-live" not in page and "data-kopieren" not in page
+
+
+def test_live_hint_says_so_while_the_rest_is_transcribed(tmp_path):
+    client, app = echo_client(tmp_path)
+    besprechung = laufende_besprechung(client)
+    upload(client, besprechung["id"], "eigene", 0, 0.0, EIGENE)
+    app.state.besprechungen.wait_idle()
+    live = app.state.besprechungen.live_transkript(besprechung["id"])
+    beim_aufnehmen = seiten.live_bereich(besprechung, live)
+    beim_transkribieren = seiten.live_bereich({**besprechung, "status": "wird_transkribiert"}, live)
+    assert "Live – wird während der Aufnahme ergänzt" in beim_aufnehmen
+    assert "Live – wird beim Transkribieren ergänzt" in beim_transkribieren
+    assert "während der Aufnahme" not in beim_transkribieren
+
+
+def test_live_area_escapes_text_and_title_everywhere(tmp_path):
+    boese = "</textarea><script>alert(1)</script> & <img src=x onerror=1>"
+    client, app = make_client(
+        tmp_path, FakeTranscriber(segments_for=lambda name: (Segment(0.0, 1.0, boese),))
+    )
+    besprechung = laufende_besprechung(client, boese)
+    upload(client, besprechung["id"], "eigene", 0, 0.0, EIGENE)
+    app.state.besprechungen.wait_idle()
+    pfad = f"/besprechungen/{besprechung['id']}"
+    for antwort in (client.get(pfad).text, client.get(pfad + "/live").text):
+        assert "<script>" not in antwort and "<img" not in antwort
+        assert antwort.count("</textarea>") == 1  # the one that closes the text to copy
+        assert boese in html.unescape(KOPIERTEXT.search(antwort).group(1))
+
+
+# The script runs against a small fake DOM in node (engine/tests/live_harness.js).
+HARNESS = Path(__file__).with_name("live_harness.js")
+VOXA_JS = Path(__file__).parents[1] / "voxa_engine" / "web" / "static" / "voxa.js"
+
+
+def node_lauf(tmp_path, name, **szenario) -> dict:
+    datei = tmp_path / f"{name}.json"
+    datei.write_text(json.dumps(szenario), encoding="utf-8")
+    ergebnis = subprocess.run(
+        ["node", str(HARNESS), str(VOXA_JS), str(datei)],
+        capture_output=True, text=True, encoding="utf-8", timeout=60,
+    )
+    assert ergebnis.returncode == 0, ergebnis.stderr
+    return json.loads(ergebnis.stdout)
+
+
+def test_script_swaps_the_live_area_without_reloading_and_keeps_the_position(tmp_path):
+    script = VOXA_JS.read_text(encoding="utf-8")
+    # The pieces, also checked where node is not at hand.
+    assert '"/live"' in script and "[data-live-bereich]" in script
+    assert "snapshot.abschnitte_transkribiert !== Number(bereich.dataset.transkribiert)" in script
+    assert "window.scrollTo(0, hoehe)" in script and "voxa-scroll:" in script
+    assert "if (liveHolt) { liveNochmal = true; return; }" in script
+    assert 'document.getElementById("kopiertext")' in script  # the text area is swapped, look it up on click
+
+    if shutil.which("node") is None:
+        pytest.skip("node is not installed: behaviour of voxa.js not run")
+    client, app = echo_client(tmp_path)
+    besprechung = laufende_besprechung(client)
+    pfad = f"/besprechungen/{besprechung['id']}"
+    start = LIVE_BEREICH.search(client.get(pfad).text).group(0)
+    fragmente = []
+    for spur, nummer, beginn, audio in (
+        ("eigene", 0, 0.0, EIGENE), ("gegenueber", 0, 3.0, GEGENUEBER), ("eigene", 1, 10.0, EIGENE),
+    ):
+        upload(client, besprechung["id"], spur, nummer, beginn, audio)
+        app.state.besprechungen.wait_idle()
+        fragmente.append(client.get(pfad + "/live").text)
+
+    lauf = node_lauf(
+        tmp_path, "ergaenzen", start=start, fragmente=fragmente, scroll=400, gemerkt=None,
+        phasen=["ergaenzen", "schub"],
+    )
+    assert lauf["quelleUrl"] == f"/api/besprechungen/{besprechung['id']}/status"
+    live_url = f"/besprechungen/{besprechung['id']}/live"
+    # One event for a new Abschnitt: one fetch, the area is swapped, the page is not reloaded.
+    assert lauf["fetchesNachErstem"] == [live_url]
+    erste = lauf["nachErstem"]
+    assert erste["bereich"] == "1" and erste["neuGeladen"] == 0
+    assert erste["label"].startswith("Stand bis ") and erste["deaktiviert"] is False
+    assert erste["scrollTo"] == [400]  # the reading position is put back
+    assert erste["zahlen"] == {"abschnitte_eingegangen": 2, "abschnitte_transkribiert": 1}
+    assert erste["replaceState"] == 1  # the running search is applied to the new rows
+    assert lauf["fetchesNachGleichem"] == 1  # same count again: nothing to do
+    # A burst while a request is open: never two at once, one follow-up, ends on the latest.
+    assert lauf["maxGleichzeitig"] == 1
+    assert lauf["fetchesNachSchub"] == [live_url] * 3 and lauf["bereichNachSchub"] == "3"
+    assert lauf["neuGeladen"] == 0
+
+    # Story 4: the Besprechung ends, the page loads the final Transkript and goes back to the position.
+    ende = node_lauf(tmp_path, "fertig", start=start, fragmente=fragmente, scroll=400, gemerkt=None, phasen=["fertig"])
+    assert ende["neuGeladen"] == 1 and ende["quellenGeschlossen"] == 1
+    assert ende["gespeichert"] == {"voxa-scroll:/besprechungen/abc": "400"}
+    danach = node_lauf(tmp_path, "danach", start=start, fragmente=fragmente, scroll=0, gemerkt="321", phasen=[])
+    assert danach["beimStartScrollTo"] == [321] and danach["gemerktNachStart"] is False
+    ohne = node_lauf(tmp_path, "ohne", start=start, fragmente=fragmente, scroll=0, gemerkt=None, phasen=[])
+    assert ohne["beimStartScrollTo"] == []
+
+
+def test_script_follows_the_rows_in_view_when_rows_arrive_above_them(tmp_path):
+    script = VOXA_JS.read_text(encoding="utf-8")
+    assert "function zeilenImBild()" in script and "zeilenHalten(vorher, hoehe)" in script
+    if shutil.which("node") is None:
+        pytest.skip("node is not installed: behaviour of voxa.js not run")
+    client, app = echo_client(tmp_path)
+    besprechung = laufende_besprechung(client)
+    pfad = f"/besprechungen/{besprechung['id']}"
+    upload(client, besprechung["id"], "eigene", 0, 0.0, EIGENE)
+    app.state.besprechungen.wait_idle()
+    # The Gegenüber's Abschnitt covers the same minute: its rows land between the Ich rows.
+    zeigen = {"doppelte": "zeigen"}
+    start = LIVE_BEREICH.search(client.get(pfad, params=zeigen).text).group(0)
+    upload(client, besprechung["id"], "gegenueber", 0, 3.0, GEGENUEBER)
+    app.state.besprechungen.wait_idle()
+    fragment = client.get(pfad + "/live", params=zeigen).text
+    # 380 px down, the rows are 50 px apart: Ich 00:03 is the first row in view. It and Ich 00:06
+    # are doppelt now (their text changes), Ich 00:09 is two rows further down: so is the position.
+    lauf = node_lauf(
+        tmp_path, "zeilen", start=start, fragmente=[fragment], scroll=380, gemerkt=None,
+        suche="?doppelte=zeigen", phasen=["zeilen"],
+    )
+    assert lauf["nachZeilen"]["fetches"] == [pfad + "/live?doppelte=zeigen"]
+    assert lauf["nachZeilen"]["bereich"] == "2" and lauf["nachZeilen"]["neuGeladen"] == 0
+    assert lauf["nachZeilen"]["scrollTo"] == [480]
+    # Without the doppelte rows nothing is inserted above the one in view: the position stays.
+    versteckt = client.get(pfad + "/live").text
+    lauf = node_lauf(
+        tmp_path, "zeilen-versteckt", start=start, fragmente=[versteckt], scroll=380, gemerkt=None,
+        phasen=["zeilen"],
+    )
+    assert lauf["nachZeilen"]["scrollTo"] == [380]

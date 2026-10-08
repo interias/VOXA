@@ -116,6 +116,10 @@ class BesprechungPipeline:
         self._umwandlungen: dict[str, Umwandlungsstand] = {}
         # Doppelte Ich segments per Besprechung: a stored Transkript never changes.
         self._doppelte: dict[str, frozenset[int]] = {}
+        # The live Transkript of the last running Besprechung asked for, valid while
+        # the number of its transcribed Abschnitte stays the same. Separate from
+        # `_doppelte`: it never holds a stored Transkript.
+        self._live: tuple[tuple[str, int], list[dict], float | None] | None = None
 
     # -- lifecycle -----------------------------------------------------------
 
@@ -430,6 +434,58 @@ class BesprechungPipeline:
             "erstellt_am": transkript["erstellt_am"],
             "segmente": segmente,
         }
+
+    def live_transkript(self, besprechung_id: str) -> dict:
+        """The Transkript of a running Besprechung as far as it is transcribed.
+
+        The same segments as `transkript` once the Besprechung is `fertig`: built
+        with `verzahnen` and `doppelte_ich_segmente`, times rounded as `_abschliessen`
+        stores them. `stand_sekunden` is how far into the Besprechung every Spur is
+        transcribed (None while no Spur has a transcribed Abschnitt). Not stored; it
+        is computed again only when another Abschnitt has been transcribed.
+        """
+        with self._lock:
+            besprechung = self._require(besprechung_id)
+            if besprechung["status"] not in ("laeuft", "wird_transkribiert"):
+                raise BesprechungError(409, "Die Besprechung läuft nicht mehr.")
+            spuren = self._db.execute(
+                """SELECT COUNT(a.id) AS eingegangen,
+                          COALESCE(SUM(a.status = 'transkribiert'), 0) AS transkribiert,
+                          MAX(CASE WHEN a.status = 'transkribiert' THEN a.start_seconds + COALESCE(
+                              h.dauer,
+                              (SELECT MAX(g.end) FROM abschnitt_segmente g WHERE g.abschnitt_id = a.id),
+                              0) END) AS ende
+                   FROM spuren s LEFT JOIN abschnitte a ON a.spur_id = s.id
+                   LEFT JOIN abschnitt_huellkurven h ON h.abschnitt_id = a.id
+                   WHERE s.besprechung_id = ? GROUP BY s.id""",
+                (besprechung_id,),
+            ).fetchall()
+            transkribiert = sum(row["transkribiert"] for row in spuren)
+            if self._live is None or self._live[0] != (besprechung_id, transkribiert):
+                segmente = [
+                    {
+                        "spur": row["spur"],
+                        "sprecher": SPRECHER[row["spur"]],
+                        "start": round(row["start"], 3),
+                        "end": round(row["end"], 3),
+                        "text": row["text"],
+                    }
+                    for row in verzahnen(self._db, besprechung_id)
+                ]
+                doppelte = doppelte_ich_segmente(segmente)
+                for index, segment in enumerate(segmente):
+                    segment["doppelt"] = index in doppelte
+                # A Spur that has sent nothing yet does not hold the Stand back.
+                enden = [row["ende"] or 0.0 for row in spuren if row["eingegangen"]]
+                stand = round(min(enden, default=0.0), 3) or None
+                self._live = ((besprechung_id, transkribiert), segmente, stand)
+            _, segmente, stand = self._live
+            return {
+                "besprechung_id": besprechung_id,
+                "abschnitte_transkribiert": transkribiert,
+                "stand_sekunden": stand,
+                "segmente": [dict(segment) for segment in segmente],
+            }
 
     def wellenform(self, besprechung_id: str) -> dict:
         """Envelope of every Spur on the Besprechung timeline, one value per `schritt`.

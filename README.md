@@ -81,7 +81,7 @@ Nach dem Beenden meldet der Client „Transkript fertig“ bzw. „Transkript fe
 
 ### Web-UI
 
-**Web-UI öffnen** im Tray-Menü führt zu <http://127.0.0.1:8080>: Besprechungen mit Transkript und Export, **Hochladen** einer vorhandenen Aufnahme, Fachbegriffe und Diagnose. Die Suche der Liste findet Besprechungen über Titel und Transkript; den Titel änderst du mit dem Stift-Knopf neben der Überschrift. Hat das Besprechungs-Mikrofon ohne Headset das Gegenüber mit aufgenommen, blendet die Detailansicht diese doppelten Ich-Segmente aus; der Hinweis darüber zeigt sie auf Wunsch wieder an. Kopieren und Herunterladen folgen der Anzeige: Ausgeblendetes lassen sie weg.
+**Web-UI öffnen** im Tray-Menü führt zu <http://127.0.0.1:8080>: Besprechungen mit Transkript und Export, **Hochladen** einer vorhandenen Aufnahme, Fachbegriffe und Diagnose. Die Suche der Liste findet Besprechungen über Titel und Transkript; den Titel änderst du mit dem Stift-Knopf neben der Überschrift. Hat das Besprechungs-Mikrofon ohne Headset das Gegenüber mit aufgenommen, blendet die Detailansicht diese doppelten Ich-Segmente aus; der Hinweis darüber zeigt sie auf Wunsch wieder an. Kopieren und Herunterladen folgen der Anzeige: Ausgeblendetes lassen sie weg. Läuft eine Besprechung noch, zeigt die Detailansicht das bisher transkribierte Transkript mit dem Hinweis „Live“ und ergänzt es selbst, sobald ein weiterer Abschnitt fertig ist (etwa ein bis zwei Minuten nach dem Gesprochenen); „Stand bis HH:MM kopieren“ kopiert den bisherigen Stand, Herunterladen gibt es erst beim fertigen Transkript.
 
 Transkripte bleiben in der Engine, bis du die Besprechung löschst. Gelöscht wird mit dem Löschknopf in der Detailansicht der Besprechung; das Löschen ist endgültig und entfernt Transkript, Wellenform und noch vorhandenes Audio.
 
@@ -154,6 +154,8 @@ Testumgebung für Engine und Client (ohne GPU, gegen eine Fake-Engine):
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 .\.venv\Scripts\python.exe -m pytest -q
 ```
+
+Der Test des Live-Transkripts lässt `static/voxa.js` mit Node.js laufen; ist `node` nicht installiert, wird er übersprungen (`pytest -rs` zeigt das).
 
 Den Aufnahme-Helfer einzeln bauen:
 
