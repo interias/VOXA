@@ -43,6 +43,7 @@ Text erreicht mindestens 4,5:1 Kontrast. Spurfarben sind als Text nur auf `bg` b
 ## Schrift
 
 - **Geist** (400, 500, 600) für alles, **Geist Mono** (400, 500) für Zeitstempel, Dauer und Tastenkappen.
+- **Herkunft:** Die Engine liefert Geist und Geist Mono selbst aus (`woff2`, Latin-Untermenge, unter `/static/fonts/`, Lizenz SIL OFL 1.1 in `OFL.txt` daneben). Die Web-UI lädt nichts von fremden Servern und sieht offline genauso aus. Fehlt eine Schrift trotzdem, greifen die System-Fallbacks (Segoe UI, Cascadia Mono bzw. Consolas). Der Client nutzt Geist nur, wenn es installiert ist, sonst dieselben Fallbacks.
 - **Größen:**
 
   | Element | Größe | Gewicht | Laufweite |
@@ -77,14 +78,18 @@ Fünf Klangsäulen links neben der Wortmarke: Höhen 10, 18, 26, 18 und 12 px, j
 - **Seitenleiste** „Besprechungen“, 270 px, Hintergrund `aside`.
   - Jeder Eintrag zeigt Titel (13 px, 600), Datum und Dauer, gegebenenfalls ein Chip „Gemischte Spur“ und den Status.
   - Status „Wird transkribiert“ hat einen Fortschrittsbalken (48 × 4 px) mit Prozentwert. Ist das Transkript fertig, steht nur der Status.
+  - Eine laufende Aufnahme zeigt „Wird aufgenommen“ mit Punkt in `rec`. Eine hochgeladene Besprechung zeigt stattdessen „Wird hochgeladen“ bzw. „Wird umgewandelt“, ohne `rec`, denn sie wird nicht aufgenommen.
   - Der ausgewählte Eintrag hat `selected` mit `selected-border`.
+  - Das Suchfeld „Titel oder Transkript suchen“ filtert sofort nach dem Titel und findet danach auch Besprechungen, bei denen das Wort nur im Transkript steht.
 - **Kopf eines Transkripts:**
-  - Titel H1.
-  - Darunter Datum, Dauer und die Legende der Spuren (Punkt in Spurfarbe, „Ich · Headset“, „Gegenüber · Systemaudio“).
-  - Rechts die Symbolknöpfe Suchen und Herunterladen, dazu die Hauptaktion „Transkript kopieren“.
+  - Titel H1, daneben der Symbolknopf „Titel ändern“ (lucide `pencil`). Er ersetzt den Titel durch ein Eingabefeld: Enter speichert, Esc bricht ab.
+  - Darunter Datum, Dauer und die Legende der Spuren (Punkt in Spurfarbe, „Ich · Mikrofon“, „Gegenüber · Systemaudio“). Die Engine kennt das Gerät des Clients nicht, deshalb nennt die Legende die Art der Quelle, nicht das Gerät.
+  - Rechts die Symbolknöpfe Löschen (mit Rückfrage, in jedem Zustand), Suchen und Herunterladen, dazu die Hauptaktion „Transkript kopieren“.
   - Darunter der Hinweis mit Haken in `ok`: „Audio nach dem Transkribieren gelöscht“.
+- **Laufende Besprechung:** Die Zustandskarte hat zwei Dialogaktionen, „Verwerfen“ (sekundär, Symbol `x`) und „Beenden“ (`primary`, Symbol Stopp). Beide fragen vorher nach und warnen, dass die Engine einen noch laufenden Client danach ablehnt. So lässt sich eine Besprechung abschließen, deren Client nicht mehr läuft.
+- **Hochladen:** „Abbrechen“ fragt vorher nach. Sobald die Datei übertragen ist, sagt ein Hinweis, dass die Seite geschlossen werden darf.
 - **Transkript mit zwei Spuren:**
-  - Oben ein Streifen mit der doppelten Wellenform, eine Zeile je Spur, beschriftet und eingefärbt in `me` bzw. `them`.
+  - Oben ein Streifen mit der doppelten Wellenform, eine Zeile je Spur, eingefärbt in `me` bzw. `them`. Die Beschriftung steht in `label` mit einem Punkt in Spurfarbe davor, denn der Streifen liegt auf `aside`, und Spurfarbe als Text ist nur auf `bg` und `card` erlaubt.
   - Darunter ein Raster `72px | 1fr | 1fr`: Zeitstempel in Mono, Spalte **ICH**, Spalte **GEGENÜBER**. Die Spaltenköpfe sind Versalien in Spurfarbe.
   - Jede Äußerung ist eine Zelle in `card` mit Rahmen, oben links ein Strich von 18 × 2 px in Spurfarbe. Sie steht in der Spalte ihrer Spur, die andere Spalte bleibt leer.
 - **Gemischte Spur:** nur eine Textspalte, keine Sprecher, Wellenform einzeilig in `muted`.
@@ -96,19 +101,22 @@ Fünf Klangsäulen links neben der Wortmarke: Höhen 10, 18, 26, 18 und 12 px, j
 
   | Zustand | Zeichen | Titel | Untertitel |
   |---|---|---|---|
-  | hört zu | Wellenform in Spektrumfarben | „Hört zu“ | „Ctrl+D loslassen zum Einfügen“ |
-  | transkribiert | drei Punkte | „Transkribiert“ | Dauer |
-  | eingefügt | Haken auf `ok` | „Eingefügt“ | Ziel-App und Wortzahl |
-  | Fehler | | „Nicht eingefügt“ | kurze Ursache, `rec` als Akzent |
+  | hört zu | Wellenform in Spektrumfarben | „Hört zu“ | „Strg+D loslassen zum Einfügen“ (im Dauerdiktat „Strg+D antippen zum Einfügen“) |
+  | transkribiert | drei Punkte | „Transkribiert“ | Dauer und hochzählende Wartezeit („Aufnahme 0:04 · Wartezeit 0:02“); ab 5 s „Wartezeit 0:05 · Engine langsam – Modell wird ggf. geladen“ |
+  | eingefügt | Haken auf `ok` | „Eingefügt“ | Ziel-App und Wortzahl; lag vorher kein Text in der Zwischenablage, dazu „Zwischenablage überschrieben“ |
+  | erneut gesendet | Haken auf `ok` | „In der Zwischenablage“ | Wortzahl |
+  | Hinweis | Strich in `overlay-sub` | „Diktat verworfen“ (Esc) oder „Nichts gehört“ | „Mit Esc abgebrochen“ bzw. „Zu kurz oder zu leise – nichts gesendet“ |
+  | Fehler | Strich in `rec` | „Nicht eingefügt“ | kurze Ursache, `rec` als Akzent, z. B. „Admin-Fenster – Text liegt in der Zwischenablage“ |
 
-  Das Overlay verschwindet 1,5 s nach „eingefügt“.
+  Das Overlay verschwindet 1,5 s nach „eingefügt“ (4 s mit „Zwischenablage überschrieben“) und 2,5 s nach einem Hinweis. Ein Fehler bleibt stehen, bis man ihn anklickt oder das nächste Diktat startet; nur dann nimmt das Overlay Klicks an, ohne den Fokus zu nehmen.
 - **Besprechungs-Overlay:** Karte in `overlay`, Radius 12 px.
   - Oben ein Punkt in `rec` mit Halo, „Besprechung läuft“, die Dauer in Mono und ein Beenden-Knopf (Symbol Stopp auf `rec`).
   - Darunter eine Pegelzeile je Spur, „Ich“ in `overlay-me` und „Gegenüber“ in `overlay-them`.
   - Die Fußzeile zeigt den Stand des Uploads bzw. einen Hinweis bei einem Gerätewechsel.
 - **Einwilligungsdialog „Besprechung starten“:** Karte.
+  - Optionales Feld „Titel“ mit dem Hinweis „Leer bleibt der Standardtitel „Besprechung vom …“.“
   - Geräteauswahl für das Besprechungs-Mikrofon (Hinweis „wie Diktat-Mikrofon“) und die Gegenüber-Quelle (Besprechungs-App oder Wiedergabegerät).
-  - Checkbox „Alle Teilnehmenden wissen, dass ich aufnehme.“
+  - Checkbox „Alle Teilnehmenden sind mit der Aufnahme einverstanden.“
   - Knöpfe: Abbrechen (sekundär) und „Aufnahme starten“ (`rec`, weißer Punkt).
 - **Einstellungen:** Karte.
   - Diktat-Hotkey als Tastenkappen (Mono, Innenschatten unten) mit dem Hinweis „halten diktiert · antippen reicht weiter“.

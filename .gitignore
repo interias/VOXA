@@ -8,18 +8,6 @@ __pycache__/
 .venv/
 venv/
 
-# Generated runtime files
-ffmpeg.pid
-recording.raw
-recording.wav
-transcript.txt
-benchmark_*.txt
-benchmark_results*.json
-voxa.sqlite3
-
 # OS and editor noise
 .DS_Store
 Thumbs.db
-
-/transcription_jobs
-/transcription_sources

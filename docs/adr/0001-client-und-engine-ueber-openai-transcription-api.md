@@ -13,3 +13,5 @@ Hotkey, Einfügen an der Cursorposition und Systemaudio können nicht im Contain
 ## Consequences
 
 Die Latenz eines Diktats enthält jetzt einen HTTP-Aufruf. STEFAN hat für faster-whisper turbo auf der GPU 176 ms gemessen, und zwar nativ unter Windows. Ob das im Container unter WSL2 auch so schnell ist, ist nicht verifiziert.
+
+Nachtrag 2026-10-06 (#20): Für die Diagnose fragt die Engine zusätzlich `GET /v1/models` ab, ob das Modell vorhanden ist. Das Modell lädt nicht die Engine, sondern der einmalige Compose-Dienst `model-init` über `POST /v1/models/{id}` von speaches. Transkribiert wird weiterhin nur über `/v1/audio/transcriptions`.

@@ -1,0 +1,610 @@
+"""HTML of the engine Web-UI (DESIGN.md), rendered from API data.
+
+Plain functions returning strings; every value from the database goes
+through `e()`. Static CSS/JS live in `static/`.
+"""
+
+from __future__ import annotations
+
+import math
+import re
+from html import escape
+
+from .. import __version__
+from ..besprechung import TITEL_MAX
+from .export import dauer_text, datum_text, titel_text, transkript_text, zeitstempel
+
+# Main navigation: (key, label, href); pages pass their key as `aktiv`.
+NAVIGATION: list[tuple[str, str, str]] = [
+    ("besprechungen", "Besprechungen", "/besprechungen"),
+    ("hochladen", "Hochladen", "/hochladen"),
+    ("fachbegriffe", "Fachbegriffe", "/fachbegriffe"),
+    ("diagnose", "Diagnose", "/diagnose"),
+]
+
+STATUS_TEXT = {
+    "laeuft": "Wird aufgenommen",
+    "wird_transkribiert": "Wird transkribiert",
+    "fertig": "Fertig",
+    "fehler": "Fehler",
+    "abgebrochen": "Abgebrochen",
+}
+LIVE_STATUS = ("laeuft", "wird_transkribiert")
+
+ERLAUBTE_DATEIEN = ".mp4,.wav,.m4a,video/mp4,audio/mp4,audio/wav"
+
+SPUR_LEGENDE = {
+    "eigene": "Ich · Mikrofon",
+    "gegenueber": "Gegenüber · Systemaudio",
+    "gemischt": "Gemischte Spur",
+}
+SPUR_KOPF = {"eigene": "ICH", "gegenueber": "GEGENÜBER"}
+
+WELLEN_BALKEN_MAX = 480
+
+_AKTUELL = ' aria-current="page"'
+
+# Stroke icons after lucide (24 x 24, stroke = currentColor).
+_ICONS = {
+    "suchen": '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
+    "herunterladen": (
+        '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>'
+        '<path d="m7 10 5 5 5-5"/><path d="M12 15V3"/>'
+    ),
+    "kopieren": (
+        '<rect width="14" height="14" x="8" y="8" rx="2" ry="2"/>'
+        '<path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>'
+    ),
+    "haken": '<path d="M20 6 9 17l-5-5"/>',
+    "menue": '<path d="M4 6h16"/><path d="M4 12h16"/><path d="M4 18h16"/>',
+    "hochladen": (
+        '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>'
+        '<path d="m17 8-5-5-5 5"/><path d="M12 3v12"/>'
+    ),
+    "schliessen": '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
+    "loeschen": (
+        '<path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/>'
+        '<path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/>'
+    ),
+    "wiederholen": '<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/>',
+    "umbenennen": (
+        '<path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352'
+        'a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/><path d="m15 5 4 4"/>'
+    ),
+    "beenden": '<rect width="14" height="14" x="5" y="5" rx="2"/>',
+}
+
+
+def e(value: object) -> str:
+    return escape(str(value), quote=True)
+
+
+def icon(name: str, klasse: str = "icon") -> str:
+    return (
+        f'<svg class="{klasse}" viewBox="0 0 24 24" aria-hidden="true" focusable="false">'
+        f"{_ICONS[name]}</svg>"
+    )
+
+
+def _zeit(timestamp: str) -> str:
+    """Server-side local time; the browser rewrites it to its own time zone."""
+    return f'<time datetime="{e(timestamp)}" data-lokal>{e(datum_text(timestamp))}</time>'
+
+
+def _hervorheben(text: str, suche: str) -> str:
+    """Escape `text` and wrap case-insensitive matches of `suche` in <mark>."""
+    if not suche:
+        return e(text)
+    parts, last = [], 0
+    for match in re.finditer(re.escape(suche), text, re.IGNORECASE):
+        parts.append(e(text[last : match.start()]))
+        parts.append(f"<mark>{e(match.group())}</mark>")
+        last = match.end()
+    parts.append(e(text[last:]))
+    return "".join(parts)
+
+
+# -- frame -------------------------------------------------------------------
+
+
+def seite(
+    titel: str,
+    aktiv: str,
+    inhalt: str,
+    *,
+    seitenleiste: str | None = None,
+    index: bool = False,
+) -> str:
+    links = "".join(
+        f'<a href="{href}"{_AKTUELL if key == aktiv else ""}>{e(label)}</a>'
+        for key, label, href in NAVIGATION
+    )
+    menue = ""
+    rahmen = "rahmen"
+    if seitenleiste is not None:
+        rahmen += " rahmen--leiste" + (" rahmen--index" if index else "")
+        if not index:
+            menue = (
+                '<button class="symbolknopf menue-knopf" type="button" aria-controls="seitenleiste"'
+                ' aria-expanded="false" aria-label="Besprechungen zeigen" title="Besprechungen zeigen">'
+                f'{icon("menue")}</button>'
+            )
+    return f"""<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>{e(titel)} · VOXA</title>
+<link rel="icon" href="/static/logo.svg?v={__version__}" type="image/svg+xml">
+<link rel="stylesheet" href="/static/voxa.css?v={__version__}">
+<script src="/static/voxa.js?v={__version__}" defer></script>
+</head>
+<body>
+<header class="navleiste">
+{menue}<a class="marke" href="/besprechungen" aria-label="VOXA, Besprechungen">
+<span class="logo" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
+<span class="wortmarke"><b>VOXA</b><small>DIKTAT · TRANSKRIPT</small></span>
+</a>
+<nav class="hauptnavigation" aria-label="Hauptnavigation">{links}</nav>
+<div class="status-pille" id="status-pille" role="status" data-zustand="pruefen">
+<span class="punkt" aria-hidden="true"></span><span class="status-text">Engine wird geprüft</span><span class="status-detail"></span>
+</div>
+</header>
+<div class="{rahmen}">
+{seitenleiste or ""}<div class="abdeckung" data-leiste-schliessen hidden></div>
+<main id="inhalt" class="inhalt">
+{inhalt}
+</main>
+</div>
+</body>
+</html>
+"""
+
+
+# -- Besprechungen -----------------------------------------------------------
+
+
+def _prozent(besprechung: dict) -> int:
+    eingegangen = besprechung["abschnitte_eingegangen"]
+    if not eingegangen:
+        return 0
+    return round(100 * besprechung["abschnitte_transkribiert"] / eingegangen)
+
+
+def _fortschritt(besprechung: dict, klasse: str = "fortschritt") -> str:
+    prozent = _prozent(besprechung)
+    return (
+        f'<span class="{klasse}" role="progressbar" aria-label="Fortschritt" aria-valuemin="0"'
+        f' aria-valuemax="100" aria-valuenow="{prozent}"><span style="width:{prozent}%"></span></span>'
+        f' <span class="mono prozent">{prozent}&#8239;%</span>'
+    )
+
+
+def _status_text(besprechung: dict) -> str:
+    """An uploaded Besprechung is not recorded: no "Wird aufgenommen", no Rec."""
+    if besprechung["status"] == "laeuft" and _ist_gemischt(besprechung):
+        umwandlung = besprechung.get("umwandlung") or {}
+        return "Wird umgewandelt" if umwandlung.get("status") == "laeuft" else "Wird hochgeladen"
+    return STATUS_TEXT[besprechung["status"]]
+
+
+def status_html(besprechung: dict) -> str:
+    status = besprechung["status"]
+    live = (
+        f' data-live="{e(besprechung["id"])}" data-status="{e(status)}"'
+        if status in LIVE_STATUS
+        else ""
+    )
+    inhalt = f'<span class="status__text">{e(_status_text(besprechung))}</span>'
+    if status == "laeuft" and not _ist_gemischt(besprechung):
+        inhalt = f'<span class="punkt punkt--rec" aria-hidden="true"></span>{inhalt}'
+    elif status == "wird_transkribiert":
+        inhalt += _fortschritt(besprechung)
+    return f'<span class="status status--{e(status)}"{live}>{inhalt}</span>'
+
+
+def _ist_gemischt(besprechung: dict) -> bool:
+    return [spur["spur"] for spur in besprechung["spuren"]] == ["gemischt"]
+
+
+def _meta(besprechung: dict) -> str:
+    teile = [_zeit(besprechung["erstellt_am"])]
+    dauer = dauer_text(besprechung.get("dauer_sekunden"))
+    if dauer:
+        teile.append(f'<span class="mono" title="Dauer">{dauer}</span>')
+    # one flex item, so the gap of .kopf .meta does not widen the " · "
+    return f'<span>{" · ".join(teile)}</span>'
+
+
+def seitenleiste(besprechungen: list[dict], ausgewaehlt: str | None, suche: str) -> str:
+    eintraege = []
+    for besprechung in besprechungen:
+        titel = titel_text(besprechung)
+        aktuell = besprechung["id"] == ausgewaehlt
+        chip = '<span class="chip">Gemischte Spur</span>' if _ist_gemischt(besprechung) else ""
+        eintraege.append(
+            f'<li data-id="{e(besprechung["id"])}" data-titel="{e(titel.lower())}"><a class="eintrag{" eintrag--ausgewaehlt" if aktuell else ""}"'
+            f' href="/besprechungen/{e(besprechung["id"])}"{_AKTUELL if aktuell else ""}>'
+            f'<span class="eintrag__titel">{e(titel)}</span>'
+            f'<span class="eintrag__meta">{_meta(besprechung)}</span>'
+            f'<span class="eintrag__fuss">{chip}{status_html(besprechung)}</span>'
+            "</a></li>"
+        )
+    if eintraege:
+        liste = f'<ul class="liste">{"".join(eintraege)}</ul>'
+    elif suche:
+        liste = f'<p class="leer">Keine Besprechung passt zu „{e(suche)}“.</p>'
+    else:
+        liste = '<p class="leer">Noch keine Besprechungen.</p>'
+    return f"""<aside class="seitenleiste" id="seitenleiste" aria-label="Besprechungen">
+<h2 class="versal">Besprechungen</h2>
+<form class="listensuche" role="search" action="/besprechungen" method="get">
+<label class="sr-only" for="listensuche">Besprechungen nach Titel oder Transkript suchen</label>
+{icon("suchen")}<input id="listensuche" type="search" name="q" value="{e(suche)}" placeholder="Titel oder Transkript suchen" autocomplete="off">
+</form>
+{liste}
+<p class="leer" data-liste-leer hidden>Keine Besprechung passt.</p>
+</aside>
+"""
+
+
+def besprechungen_index(besprechungen: list[dict]) -> str:
+    if besprechungen:
+        text = "Wähle links eine Besprechung, um ihr Transkript zu sehen."
+    else:
+        text = "Noch keine Besprechungen. Starte eine Besprechung im VOXA-Client."
+    return f'<div class="leerzustand"><p>{e(text)}</p></div>'
+
+
+def _wellenform(wellenform: dict) -> str:
+    if not wellenform["dauer_sekunden"]:
+        return ""
+    zeilen = []
+    for spur in wellenform["spuren"]:
+        werte = spur["werte"]
+        gruppe = max(1, math.ceil(len(werte) / WELLEN_BALKEN_MAX))
+        balken = [max(werte[i : i + gruppe]) for i in range(0, len(werte), gruppe)]
+        pfad = "".join(
+            f"M{index * 3} {12 - hoehe / 2:.1f}h2v{hoehe:.1f}h-2z"
+            for index, hoehe in ((i, max(1.0, wert * 24)) for i, wert in enumerate(balken))
+        )
+        name = spur["sprecher"] or "Gemischte Spur"
+        zeilen.append(
+            f'<div class="wellen__zeile wellen__zeile--{e(spur["spur"])}">'
+            f'<span class="wellen__name"><span class="punkt punkt--{e(spur["spur"])}" aria-hidden="true"></span>{e(name)}</span>'
+            f'<svg viewBox="0 0 {max(1, len(balken) * 3 - 1)} 24" preserveAspectRatio="none"'
+            f' role="img" aria-label="Wellenform {e(name)}"><path d="{pfad}"/></svg></div>'
+        )
+    return f'<section class="wellen" aria-label="Wellenform">{"".join(zeilen)}</section>'
+
+
+def _transkript_raster(besprechung: dict, transkript: dict, suche: str) -> str:
+    gemischt = _ist_gemischt(besprechung)
+    arten = [spur["spur"] for spur in besprechung["spuren"]]
+    zeilen = []
+    for segment in transkript["segmente"]:
+        treffer = not suche or suche.lower() in segment["text"].lower()
+        text = f'<p class="zelle__text">{_hervorheben(segment["text"], suche)}</p>'
+        if gemischt:
+            zellen = f'<div class="zelle zelle--gemischt">{text}</div>'
+        else:
+            zellen = "".join(
+                (
+                    f'<div class="zelle zelle--{art}"><span class="chip sprecher-chip">'
+                    f'{e(segment["sprecher"])}</span>{text}</div>'
+                )
+                if art == segment["spur"]
+                else '<div class="zelle-leer"></div>'
+                for art in arten
+            )
+        zeilen.append(
+            f'<div class="zeile"{"" if treffer else " hidden"}>'
+            f'<span class="zeit mono">{zeitstempel(segment["start"])}</span>{zellen}</div>'
+        )
+    if not zeilen:
+        return '<p class="leer">Im Transkript steht kein Text.</p>'
+    if gemischt:
+        kopf = ""
+        klasse = "transkript transkript--eine"
+    else:
+        kopf = (
+            '<div class="zeile zeile--kopf" aria-hidden="true"><span></span>'
+            + "".join(f'<span class="versal spur--{art}">{SPUR_KOPF[art]}</span>' for art in arten)
+            + "</div>"
+        )
+        klasse = "transkript transkript--zwei"
+    return f'<section class="{klasse}" aria-label="Transkript">{kopf}{"".join(zeilen)}</section>'
+
+
+def _legende(besprechung: dict) -> str:
+    if _ist_gemischt(besprechung):
+        return '<span class="chip">Gemischte Spur</span>'
+    return "".join(
+        f'<span class="legende"><span class="punkt punkt--{e(spur["spur"])}" aria-hidden="true"></span>'
+        f'{e(SPUR_LEGENDE[spur["spur"]])}</span>'
+        for spur in besprechung["spuren"]
+    )
+
+
+def _laufend_aktionen(besprechung: dict, basis: str) -> str:
+    """Beenden and Verwerfen of a `laeuft` Besprechung, e.g. one whose client is gone."""
+    titel = titel_text(besprechung)
+    if _ist_gemischt(besprechung):
+        warnung = "Läuft das Hochladen noch, lehnt die Engine die Datei danach ab."
+    else:
+        warnung = (
+            "Nimmt der VOXA-Client diese Besprechung noch auf, "
+            "lehnt die Engine seine weiteren Abschnitte danach ab."
+        )
+    beenden = f"„{titel}“ beenden und transkribieren?\n{warnung}"
+    verwerfen = f"„{titel}“ verwerfen?\nEs entsteht kein Transkript, das Audio wird gelöscht. {warnung}"
+    return f"""<div class="formular__fuss">
+<span class="rueckmeldung" role="status" data-rueckmeldung></span>
+<button class="knopf knopf--sekundaer" type="button" data-aktion="{basis}/abbrechen" data-frage="{e(verwerfen)}">{icon("schliessen")}<span>Verwerfen</span></button>
+<button class="knopf knopf--primaer" type="button" data-aktion="{basis}/beenden" data-frage="{e(beenden)}">{icon("beenden")}<span>Beenden</span></button>
+</div>"""
+
+
+def _titelzeile(besprechung: dict, basis: str) -> str:
+    """H1 with a button that swaps it for a field; voxa.js saves it via PATCH."""
+    titel = titel_text(besprechung)
+    return f"""<div class="titelzeile">
+<h1>{e(titel)}</h1>
+<button class="symbolknopf" type="button" data-umbenennen aria-controls="umbenennen" aria-expanded="false" aria-label="Titel ändern" title="Titel ändern">{icon("umbenennen")}</button>
+</div>
+<form id="umbenennen" class="umbenennen" data-umbenennen-formular="{basis}" hidden>
+<label class="sr-only" for="titelfeld">Titel der Besprechung</label>
+<input id="titelfeld" class="feld" type="text" name="titel" value="{e(titel)}" maxlength="{TITEL_MAX}" required autocomplete="off">
+<span class="meta">Enter speichert, Esc bricht ab</span>
+<span class="rueckmeldung" role="status" data-rueckmeldung></span>
+</form>"""
+
+
+def besprechung_detail(
+    besprechung: dict,
+    transkript: dict | None,
+    wellenform: dict,
+    suche: str,
+    erneut_transkribierbar: bool,
+) -> str:
+    status = besprechung["status"]
+    basis = f'/api/besprechungen/{e(besprechung["id"])}'
+    loeschen = (
+        f'<button class="symbolknopf" type="button" data-loeschen="{basis}"'
+        f' data-titel="{e(titel_text(besprechung))}" aria-label="Besprechung löschen"'
+        f' title="Besprechung löschen">{icon("loeschen")}</button>'
+    )
+    aktionen = f'<div class="kopf__aktionen">\n{loeschen}\n</div>'
+    hauptteil = ""
+    if status == "fertig" and transkript is not None:
+        aktionen = f"""<div class="kopf__aktionen">
+{loeschen}
+<button class="symbolknopf" type="button" data-suche-umschalten aria-controls="suche" aria-expanded="{"true" if suche else "false"}" aria-label="Im Transkript suchen" title="Im Transkript suchen">{icon("suchen")}</button>
+<div class="download">
+<button class="symbolknopf" type="button" data-download aria-haspopup="true" aria-expanded="false" aria-controls="download-menue" aria-label="Transkript herunterladen" title="Transkript herunterladen">{icon("herunterladen")}</button>
+<div class="menue" id="download-menue" hidden>
+<a href="{basis}/transkript.md" download>Markdown (.md)</a>
+<a href="{basis}/transkript.txt" download>Text (.txt)</a>
+</div>
+<noscript><a href="{basis}/transkript.md" download>.md</a> <a href="{basis}/transkript.txt" download>.txt</a></noscript>
+</div>
+<button class="knopf knopf--primaer" type="button" data-kopieren>{icon("kopieren", "icon icon--kopieren")}{icon("haken", "icon icon--kopiert")}<span class="knopf__text">Transkript kopieren</span></button>
+</div>"""
+        treffer = sum(
+            1 for s in transkript["segmente"] if suche and suche.lower() in s["text"].lower()
+        )
+        hauptteil = f"""<p class="hinweis-ok">{icon("haken")}Audio nach dem Transkribieren gelöscht</p>
+<form id="suche" class="suchleiste" role="search" method="get"{"" if suche else " hidden"}>
+<label class="sr-only" for="suchfeld">Im Transkript suchen</label>
+{icon("suchen")}<input id="suchfeld" type="search" name="q" value="{e(suche)}" placeholder="Im Transkript suchen" autocomplete="off">
+<span class="treffer" aria-live="polite">{f"{treffer} Treffer" if suche else ""}</span>
+</form>
+{_wellenform(wellenform)}
+{_transkript_raster(besprechung, transkript, suche)}
+<label class="sr-only" for="kopiertext">Transkript als Text</label>
+<textarea id="kopiertext" class="kopiertext" readonly hidden>{e(transkript_text(besprechung, transkript))}</textarea>"""
+    elif status == "laeuft" and _ist_gemischt(besprechung):
+        hauptteil = f"""<div class="karte zustand">
+<p>{status_html(besprechung)}</p>
+<p>Die Aufnahme wird hochgeladen und in Abschnitte umgewandelt. Danach wird sie transkribiert.</p>
+{_laufend_aktionen(besprechung, basis)}
+</div>"""
+    elif status == "laeuft":
+        hauptteil = f"""<div class="karte zustand">
+<p>{status_html(besprechung)}</p>
+<p>Die Besprechung läuft. Eingegangen: {besprechung["abschnitte_eingegangen"]} Abschnitte, transkribiert: {besprechung["abschnitte_transkribiert"]}.</p>
+<p class="meta">Läuft im VOXA-Client keine Aufnahme mehr, beende die Besprechung hier oder verwirf sie.</p>
+{_laufend_aktionen(besprechung, basis)}
+</div>"""
+    elif status == "wird_transkribiert":
+        hauptteil = f"""<div class="karte zustand">
+<p class="status" data-live="{e(besprechung["id"])}" data-status="wird_transkribiert"><span class="status__text">Wird transkribiert</span>{_fortschritt(besprechung, "fortschritt fortschritt--gross")}</p>
+<p>Das Transkript erscheint hier, sobald es fertig ist.</p>
+</div>
+{_wellenform(wellenform)}"""
+    elif status == "fehler":
+        erneut = ""
+        if erneut_transkribierbar:
+            audio_hinweis = "Das Audio bleibt erhalten, bis das Transkript fertig ist."
+            erneut = f"""<div class="formular__fuss">
+<span class="rueckmeldung" role="status" data-rueckmeldung></span>
+<button class="knopf knopf--primaer" type="button" data-erneut="{basis}/beenden">{icon("wiederholen")}<span>Erneut transkribieren</span></button>
+</div>"""
+        elif _ist_gemischt(besprechung):
+            audio_hinweis = "Die hochgeladene Datei ist gelöscht. Lade sie erneut hoch."
+        else:
+            audio_hinweis = "Das Audio ist gelöscht."
+        hauptteil = f"""<div class="karte zustand">
+<p><strong>Das Transkript konnte nicht erstellt werden.</strong></p>
+<p>{e(besprechung["fehlergrund"] or "Unbekannter Fehler.")}</p>
+<p class="meta">{e(audio_hinweis)}</p>
+{erneut}</div>"""
+    else:
+        hauptteil = """<div class="karte zustand">
+<p>Die Besprechung wurde abgebrochen. Es gibt kein Transkript, das Audio ist gelöscht.</p>
+</div>"""
+    return f"""<article class="ansicht">
+<header class="kopf">
+<div class="kopf__text">
+{_titelzeile(besprechung, basis)}
+<p class="meta">{_meta(besprechung)}<span class="legenden">{_legende(besprechung)}</span></p>
+</div>
+{aktionen}
+</header>
+{hauptteil}
+</article>"""
+
+
+def nicht_gefunden(text: str = "Diese Besprechung gibt es nicht.") -> str:
+    return (
+        f'<div class="leerzustand"><h1>Nicht gefunden</h1>'
+        f'<p>{e(text)} <a href="/besprechungen">Zu den Besprechungen</a></p></div>'
+    )
+
+
+# -- Hochladen ---------------------------------------------------------------
+
+
+def hochladen() -> str:
+    """Upload form; voxa.js drives upload, Umwandlung and Transkript progress."""
+    schritte = "".join(
+        f"""<li class="schritt" data-schritt="{key}" data-zustand="wartet">
+<span class="schritt__name">{e(name)}</span>
+<span class="fortschritt fortschritt--gross" role="progressbar" aria-label="{e(name)}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span style="width:0%"></span></span>
+<span class="mono prozent">0&#8239;%</span>
+</li>"""
+        for key, name in (
+            ("hochladen", "Hochladen"),
+            ("umwandeln", "Umwandeln"),
+            ("transkribieren", "Transkribieren"),
+        )
+    )
+    return f"""<section class="karte schmal hochladen" data-hochladen>
+<h1>Aufnahme hochladen</h1>
+<p class="meta">Eine MP4-, WAV- oder M4A-Datei, zum Beispiel aus Teams, wird zu einer Besprechung mit Gemischter Spur: ein Transkript in einer Spalte, ohne Zuordnung zu Sprechern. Das Audio wird gelöscht, sobald das Transkript fertig ist.</p>
+<form class="formular" data-hochladen-formular>
+<input id="datei" class="datei sr-only" type="file" name="datei" accept="{ERLAUBTE_DATEIEN}">
+<label class="ablage" for="datei" data-ablage>
+{icon("hochladen")}<span><strong>Datei wählen</strong> oder hierher ziehen</span>
+<span class="meta" data-dateiname>MP4, WAV oder M4A</span>
+</label>
+<label class="feldname" for="titel">Titel (optional, sonst der Dateiname)</label>
+<input id="titel" class="feld" type="text" name="titel" maxlength="{TITEL_MAX}" autocomplete="off">
+<div class="formular__fuss">
+<span class="rueckmeldung" role="status" data-rueckmeldung></span>
+<button class="knopf knopf--primaer" type="submit">{icon("hochladen")}<span>Hochladen</span></button>
+</div>
+</form>
+<div class="verlauf" data-verlauf hidden>
+<ol class="schritte">{schritte}</ol>
+<p class="rueckmeldung" role="status" aria-live="polite" data-meldung></p>
+<p class="meta" data-schliessen-hinweis hidden>Die Datei ist übertragen. Du kannst diese Seite schließen, das Transkript entsteht in der Engine weiter und steht danach unter Besprechungen.</p>
+<div class="formular__fuss">
+<button class="knopf knopf--sekundaer" type="button" data-abbrechen>{icon("schliessen")}<span>Abbrechen</span></button>
+<a class="knopf knopf--primaer" href="/besprechungen" data-zum-transkript hidden><span>Zum Transkript</span></a>
+</div>
+</div>
+</section>"""
+
+
+# -- Fachbegriffe ------------------------------------------------------------
+
+
+def fachbegriffe(begriffe: list[str]) -> str:
+    return f"""<section class="karte schmal">
+<h1>Fachbegriffe</h1>
+<p class="meta">Die Spracherkennung bekommt diese Begriffe als Hinweis mit, bei jedem Diktat und jeder Besprechung.</p>
+<form class="formular" data-fachbegriffe>
+<label class="feldname" for="fachbegriffe">Ein Begriff pro Zeile</label>
+<textarea id="fachbegriffe" name="fachbegriffe" rows="12" spellcheck="false">{e(chr(10).join(begriffe))}</textarea>
+<div class="formular__fuss">
+<span class="meta" data-anzahl>{len(begriffe)} {"Fachbegriff" if len(begriffe) == 1 else "Fachbegriffe"}</span>
+<span class="rueckmeldung" role="status" data-rueckmeldung></span>
+<button class="knopf knopf--primaer" type="submit">{icon("haken")}<span>Speichern</span></button>
+</div>
+</form>
+</section>"""
+
+
+# -- Diagnose ----------------------------------------------------------------
+
+
+def _ja_nein(wert: bool) -> str:
+    return "Ja" if wert else "Nein"
+
+
+def diagnose(
+    *,
+    version: str,
+    speaches_url: str,
+    health: dict,
+    database_path: str,
+    audio_dir: str,
+    anzahl: dict[str, int],
+) -> str:
+    speaches = health["speaches"]
+    geraet = speaches["device"]
+    if geraet == "cuda":
+        gpu = (
+            "Laut Konfiguration rechnet speaches auf der GPU. Ob die GPU tatsächlich genutzt wird, "
+            "meldet speaches nicht. Voraussetzung: compose.gpu.yml und das NVIDIA Container Toolkit (ADR 0002)."
+        )
+    else:
+        gpu = (
+            "Laut Konfiguration rechnet speaches auf der CPU. Für die GPU die Engine mit "
+            "compose.gpu.yml starten (ADR 0002)."
+        )
+    zeilen_status = "".join(
+        f"<dt>{e(text)}</dt><dd>{anzahl.get(key, 0)}</dd>" for key, text in STATUS_TEXT.items()
+    )
+    meldung = (
+        f"<dt>Meldung</dt><dd>{e(speaches['detail'])}</dd>" if speaches.get("detail") else ""
+    )
+    if speaches["reachable"] and not speaches["model_available"]:
+        meldung += (
+            '<dt>Was tun</dt><dd>Beim ersten Start lädt der Dienst model-init das Modell '
+            "(ca. 1,6 GB). Fortschritt und Fehler: <code>docker compose logs model-init</code>. "
+            "Ist model-init mit Fehler beendet, die Engine erneut starten "
+            "(<code>docker compose up -d</code>, mit GPU zusätzlich "
+            "<code>-f compose.yml -f compose.gpu.yml</code>).</dd>"
+        )
+    return f"""<h1>Diagnose</h1>
+<div class="karten">
+<section class="karte">
+<h2 class="versal">Engine</h2>
+<dl class="werte">
+<dt>Version</dt><dd>{e(version)}</dd>
+<dt>Zustand</dt><dd>{"Bereit" if health["status"] == "ok" else "Eingeschränkt: Spracherkennung nicht bereit"}</dd>
+</dl>
+</section>
+<section class="karte">
+<h2 class="versal">Spracherkennung (speaches)</h2>
+<dl class="werte">
+<dt>Adresse</dt><dd>{e(speaches_url)}</dd>
+<dt>Erreichbar</dt><dd>{_ja_nein(speaches["reachable"])}</dd>
+<dt>Modell</dt><dd>{e(speaches["model"])}</dd>
+<dt>Modell vorhanden</dt><dd>{_ja_nein(speaches["model_available"])}</dd>
+{meldung}
+</dl>
+</section>
+<section class="karte">
+<h2 class="versal">Gerät und GPU</h2>
+<dl class="werte">
+<dt>Gerät laut Konfiguration</dt><dd>{e(geraet)} <span class="meta">(VOXA_SPEACHES_DEVICE, speaches meldet kein Gerät)</span></dd>
+<dt>GPU</dt><dd>nicht ermittelbar</dd>
+</dl>
+<p class="meta">{e(gpu)}</p>
+</section>
+<section class="karte">
+<h2 class="versal">Speicher</h2>
+<dl class="werte">
+<dt>Datenbank</dt><dd class="pfad">{e(database_path)}</dd>
+<dt>Audio bis zum Transkript</dt><dd class="pfad">{e(audio_dir)}</dd>
+</dl>
+</section>
+<section class="karte">
+<h2 class="versal">Besprechungen</h2>
+<dl class="werte">{zeilen_status}<dt>Gesamt</dt><dd>{sum(anzahl.values())}</dd></dl>
+</section>
+</div>"""

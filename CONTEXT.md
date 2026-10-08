@@ -40,10 +40,10 @@ Die strukturierte Zusammenfassung einer Besprechung, abgeleitet aus dem Transkri
 _Avoid_: Summary, Zusammenfassung, Minutes
 
 **Einwilligungsbestätigung**:
-Die Bestätigung des Benutzers beim Start einer Besprechung, dass alle Teilnehmer über die Aufnahme informiert sind.
+Die Bestätigung des Benutzers beim Start einer Besprechung, dass alle Teilnehmenden mit der Aufnahme einverstanden sind.
 
 **Diktat-Hotkey**:
-Die frei konfigurierbare Tastenkombination, die ein Diktat startet und beendet (Standard `Ctrl+D`).
+Die frei konfigurierbare Tastenkombination, die ein Diktat startet und beendet (Standard Strg+D, gespeichert als `Ctrl+D`).
 
 ## Relationships
 

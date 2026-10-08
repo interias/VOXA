@@ -1,0 +1,65 @@
+"""Text forms of a Transkript (download, clipboard) and shared formatting."""
+
+from __future__ import annotations
+
+import re
+import unicodedata
+from datetime import datetime, timezone
+
+_UMLAUTE = str.maketrans({"ä": "ae", "ö": "oe", "ü": "ue", "Ä": "Ae", "Ö": "Oe", "Ü": "Ue", "ß": "ss"})
+
+
+def lokale_zeit(timestamp: str) -> datetime:
+    """`YYYY-MM-DDTHH:MM:SSZ` in the engine's local time zone."""
+    utc = datetime.strptime(timestamp, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    return utc.astimezone()
+
+
+def datum_text(timestamp: str) -> str:
+    return lokale_zeit(timestamp).strftime("%d.%m.%Y, %H:%M")
+
+
+def zeitstempel(seconds: float) -> str:
+    """`mm:ss`, from one hour on `h:mm:ss`."""
+    total = int(seconds)
+    hours, rest = divmod(total, 3600)
+    minutes, secs = divmod(rest, 60)
+    return f"{hours}:{minutes:02d}:{secs:02d}" if hours else f"{minutes:02d}:{secs:02d}"
+
+
+def dauer_text(seconds: float | None) -> str | None:
+    return zeitstempel(round(seconds)) if seconds is not None else None
+
+
+def titel_text(besprechung: dict) -> str:
+    if besprechung["titel"] and besprechung["titel"].strip():
+        return besprechung["titel"].strip()
+    return f"Besprechung vom {lokale_zeit(besprechung['erstellt_am']).strftime('%d.%m.%Y')}"
+
+
+def _praefix(segment: dict) -> str:
+    """`[mm:ss] Ich:`; the Gemischte Spur has no Sprecher."""
+    prefix = f"[{zeitstempel(segment['start'])}]"
+    return f"{prefix} {segment['sprecher']}:" if segment["sprecher"] else prefix
+
+
+def transkript_text(besprechung: dict, transkript: dict) -> str:
+    lines = [titel_text(besprechung), datum_text(besprechung["erstellt_am"]), ""]
+    lines += [f"{_praefix(segment)} {segment['text']}" for segment in transkript["segmente"]]
+    return "\n".join(lines) + "\n"
+
+
+def transkript_markdown(besprechung: dict, transkript: dict) -> str:
+    lines = [f"# {titel_text(besprechung)}", "", datum_text(besprechung["erstellt_am"]), ""]
+    for segment in transkript["segmente"]:
+        lines += [f"**{_praefix(segment)}** {segment['text']}", ""]
+    return "\n".join(lines)
+
+
+def dateiname(besprechung: dict, endung: str) -> str:
+    """ASCII-safe file name from start time and title, e.g. `2026-10-05-1430-abstimmung.md`."""
+    datum = lokale_zeit(besprechung["erstellt_am"]).strftime("%Y-%m-%d-%H%M")
+    titel = (besprechung["titel"] or "").translate(_UMLAUTE)
+    titel = unicodedata.normalize("NFKD", titel).encode("ascii", "ignore").decode("ascii")
+    slug = re.sub(r"[^a-z0-9]+", "-", titel.lower()).strip("-")[:60].rstrip("-")
+    return f"{datum}-{slug or 'besprechung'}.{endung}"

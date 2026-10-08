@@ -1,6 +1,6 @@
 # Spike 0001: Besprechungs-Aufnahme in zwei Spuren
 
-Stand: 2026-10-05 · Prototypen: `spikes/audio-capture/` · Rohaufnahmen gelöscht, Messwerte in `spikes/audio-capture/out/*/analysis.json` (lokal, gitignored)
+Stand: 2026-10-05 · Prototypen: `spikes/audio-capture/` in Commit `2189dbc` · Rohaufnahmen gelöscht, Messwerte in `spikes/audio-capture/out/*/analysis.json` (lokal, gitignored)
 
 ## Frage
 

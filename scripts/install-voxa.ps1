@@ -1,19 +1,18 @@
 <#
 .SYNOPSIS
-  VOXA developer setup: Python venv, dependencies, .env bootstrap, ffmpeg setup.
+  VOXA client setup: Python venv, client dependencies, capture helper build.
 
 .DESCRIPTION
-  Resolves the repository root from this script location, verifies Python 3.11+,
-  creates .venv when missing, installs requirements.txt, ensures .env exists from
-  .env.example, ensures ffmpeg is available, and writes a working DICTATE_FFMPEG
-  value into .env when the value is missing, empty, or invalid. Use -DryRun to
-  preview actions without changing the machine (checks still run).
+  Resolves the repository root from this script location, verifies Python 3.12+,
+  creates .venv when missing, installs client\requirements.txt, checks for
+  .NET Framework 4.8 and builds the capture helper client\capture\bin\VoxaCapture.exe
+  with client\capture\build.ps1. With -Autostart it also places a shortcut in the
+  user's Startup folder that runs "pythonw -m voxa_client" in client\.
+  The engine is not set up here; see docs\setup-wsl2.md.
+  Use -DryRun to preview actions without changing the machine (checks still run).
 
 .PARAMETER DryRun
-  Print planned actions only; do not create venv, run pip, copy .env, winget, or edit .env.
-
-.PARAMETER InstallFfmpeg
-  Deprecated compatibility switch. ffmpeg is installed automatically via winget when missing.
+  Print planned actions only; do not create venv, run pip, build, or create shortcuts.
 
 .PARAMETER ForceRecreateVenv
   Remove and recreate .venv (destructive). Ignored in -DryRun.
@@ -21,19 +20,22 @@
 .PARAMETER VerbosePip
   Show full pip download/install output. Default is quiet pip (-q).
 
+.PARAMETER Autostart
+  Create a shortcut in the user's Startup folder that starts the client at logon.
+
 .EXAMPLE
   .\scripts\install-voxa.ps1 -DryRun
 
 .EXAMPLE
-  .\scripts\install-voxa.ps1
+  .\scripts\install-voxa.ps1 -Autostart
 
 #>
 [CmdletBinding()]
 param(
     [switch]$DryRun,
-    [switch]$InstallFfmpeg,
     [switch]$ForceRecreateVenv,
-    [switch]$VerbosePip
+    [switch]$VerbosePip,
+    [switch]$Autostart
 )
 
 Set-StrictMode -Version Latest
@@ -43,25 +45,27 @@ $ProgressPreference = 'SilentlyContinue'
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $RepoRoot = (Resolve-Path (Join-Path $ScriptDir '..')).Path
 $VenvPath = Join-Path $RepoRoot '.venv'
-$ReqFile = Join-Path $RepoRoot 'requirements.txt'
-$EnvExample = Join-Path $RepoRoot '.env.example'
-$EnvFile = Join-Path $RepoRoot '.env'
+$ClientDir = Join-Path $RepoRoot 'client'
+$ReqFile = Join-Path $ClientDir 'requirements.txt'
+$BuildScript = Join-Path $ClientDir 'capture\build.ps1'
+$HelperExe = Join-Path $ClientDir 'capture\bin\VoxaCapture.exe'
 
-$MinPython = [version]'3.11.0'
+$MinPython = [version]'3.12.0'
+# Release value of .NET Framework 4.8 (registry NDP\v4\Full).
+$MinNetFxRelease = 528040
 
 function Write-VoxaBanner {
     param([switch]$DryRun)
     $mode = if ($DryRun) { 'DRY RUN' } else { 'LIVE' }
     Write-Host ''
-    Write-Host '  __   _____  __   __   _____   ' -ForegroundColor Cyan
-    Write-Host '  \ \ / / _ \ \ \ / /  / ____|  ' -ForegroundColor Cyan
-    Write-Host '   \ V / |_| | \ V /  | (___    ' -ForegroundColor Cyan
-    Write-Host '    > < \__, |  > <    \___ \   ' -ForegroundColor Cyan
-    Write-Host '   / . \  / /  / . \   ____) |  ' -ForegroundColor Cyan
-    Write-Host '  /_/ \_\/_/  /_/ \_\ |_____/   ' -ForegroundColor Cyan
+    Write-Host '  __     _____  __  __    _     ' -ForegroundColor Cyan
+    Write-Host '  \ \   / / _ \ \ \/ /   / \    ' -ForegroundColor Cyan
+    Write-Host '   \ \ / / | | | \  /   / _ \   ' -ForegroundColor Cyan
+    Write-Host '    \ V /| |_| | /  \  / ___ \  ' -ForegroundColor Cyan
+    Write-Host '     \_/  \___/ /_/\_\/_/   \_\ ' -ForegroundColor Cyan
     Write-Host ''
-    Write-Host "  Setup  $mode" -ForegroundColor $(if ($DryRun) { 'Yellow' } else { 'Green' })
-    Write-Host "  Repo   $RepoRoot" -ForegroundColor DarkGray
+    Write-Host "  Client setup  $mode" -ForegroundColor $(if ($DryRun) { 'Yellow' } else { 'Green' })
+    Write-Host "  Repo          $RepoRoot" -ForegroundColor DarkGray
     Write-Host ''
 }
 
@@ -87,7 +91,7 @@ function Parse-PythonVersionLine {
 function Resolve-PythonCommand {
     $tries = @(
         @{ ExeName = 'python'; PrefixArgs = @() },
-        @{ ExeName = 'py'; PrefixArgs = @('-3.11') },
+        @{ ExeName = 'py'; PrefixArgs = @('-3.12') },
         @{ ExeName = 'py'; PrefixArgs = @('-3') }
     )
     foreach ($t in $tries) {
@@ -111,124 +115,23 @@ function Resolve-PythonCommand {
     return $null
 }
 
-function Read-DotEnvValue {
-    param(
-        [string]$Path,
-        [string]$Name
-    )
-    if (-not (Test-Path $Path)) { return $null }
-    $escapedName = [regex]::Escape($Name)
-    foreach ($line in Get-Content -LiteralPath $Path) {
-        if ($line -match "^\s*$escapedName\s*=(.*)$") {
-            $value = $Matches[1].Trim()
-            if (
-                ($value.StartsWith('"') -and $value.EndsWith('"')) -or
-                ($value.StartsWith("'") -and $value.EndsWith("'"))
-            ) {
-                return $value.Substring(1, $value.Length - 2)
-            }
-            return $value
-        }
-    }
-    return $null
-}
-
-function Set-DotEnvValue {
-    param(
-        [string]$Path,
-        [string]$Name,
-        [string]$Value
-    )
-    $escapedName = [regex]::Escape($Name)
-    $replacement = "$Name=$Value"
-    $lines = @()
-    $updated = $false
-    if (Test-Path $Path) {
-        foreach ($line in Get-Content -LiteralPath $Path) {
-            if ($line -match "^\s*$escapedName\s*=") {
-                $lines += $replacement
-                $updated = $true
-            } else {
-                $lines += $line
-            }
-        }
-    }
-    if (-not $updated) {
-        if ($lines.Count -gt 0 -and $lines[$lines.Count - 1].Trim() -ne '') {
-            $lines += ''
-        }
-        $lines += $replacement
-    }
-    Set-Content -LiteralPath $Path -Value $lines -Encoding UTF8
-}
-
-function Test-FfmpegExecutable {
-    param([string]$Path)
-    if ([string]::IsNullOrWhiteSpace($Path)) {
-        return @{ Ok = $false; Path = $null; VersionLine = $null; Source = $null }
-    }
-    $expandedPath = [Environment]::ExpandEnvironmentVariables($Path)
-    if (-not (Test-Path -LiteralPath $expandedPath -PathType Leaf)) {
-        return @{ Ok = $false; Path = $expandedPath; VersionLine = $null; Source = 'configured' }
-    }
+function Get-NetFxRelease {
     try {
-        $line = (& $expandedPath -version 2>&1 | Select-Object -First 1)
-        if ($LASTEXITCODE -ne 0) {
-            return @{ Ok = $false; Path = $expandedPath; VersionLine = $null; Source = 'configured' }
-        }
-        return @{ Ok = $true; Path = $expandedPath; VersionLine = [string]$line; Source = 'configured' }
+        $key = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\NET Framework Setup\NDP\v4\Full' -ErrorAction Stop
+        return [int]$key.Release
     } catch {
-        return @{ Ok = $false; Path = $expandedPath; VersionLine = $null; Source = 'configured' }
-    }
-}
-
-function Find-WingetFfmpegExecutable {
-    if ([string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) { return $null }
-    $packageRoot = Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Packages'
-    if (-not (Test-Path $packageRoot)) { return $null }
-    $packages = Get-ChildItem -LiteralPath $packageRoot -Directory -Filter 'Gyan.FFmpeg*' -ErrorAction SilentlyContinue
-    foreach ($package in $packages) {
-        $ffmpeg = Get-ChildItem -LiteralPath $package.FullName -Recurse -Filter 'ffmpeg.exe' -ErrorAction SilentlyContinue |
-            Where-Object { $_.FullName -match '\\bin\\ffmpeg\.exe$' } |
-            Select-Object -First 1
-        if ($ffmpeg) { return $ffmpeg.FullName }
-    }
-    return $null
-}
-
-function Resolve-Ffmpeg {
-    param([string]$ConfiguredPath)
-
-    $configured = Test-FfmpegExecutable $ConfiguredPath
-    if ($configured.Ok) {
-        return $configured
-    }
-
-    try {
-        $ff = Get-Command ffmpeg -ErrorAction Stop
-        $line = (& ffmpeg -version 2>&1 | Select-Object -First 1)
-        return @{ Ok = $true; Path = $ff.Source; VersionLine = [string]$line; Source = 'PATH' }
-    } catch {
-        $wingetFfmpeg = Find-WingetFfmpegExecutable
-        if ($wingetFfmpeg) {
-            $fromWinget = Test-FfmpegExecutable $wingetFfmpeg
-            if ($fromWinget.Ok) {
-                $fromWinget['Source'] = 'WinGet package'
-                return $fromWinget
-            }
-        }
-        return @{ Ok = $false; Path = $null; VersionLine = $null; Source = $null }
+        return $null
     }
 }
 
 Write-VoxaBanner -DryRun:$DryRun
 
 # --- Python ---
-Write-Step 'Python 3.11+'
+Write-Step 'Python 3.12+'
 $py = Resolve-PythonCommand
 if (-not $py) {
-    Write-Fail "No Python $($MinPython) or newer found (tried: python, py -3.11, py -3)."
-    Write-Info 'Install Python 3.11+ from https://www.python.org/downloads/windows/ and re-run.'
+    Write-Fail "No Python $($MinPython) or newer found (tried: python, py -3.12, py -3)."
+    Write-Info 'Install Python 3.12+ from https://www.python.org/downloads/windows/ and re-run.'
     exit 1
 }
 Write-Ok "Found $($py.Display)"
@@ -244,10 +147,16 @@ if ($ForceRecreateVenv -and -not $DryRun) {
 }
 
 $venvPython = Join-Path $VenvPath 'Scripts\python.exe'
-$venvPip = Join-Path $VenvPath 'Scripts\pip.exe'
+$venvPythonw = Join-Path $VenvPath 'Scripts\pythonw.exe'
 
 if (Test-Path $venvPython) {
-    Write-Ok '.venv already exists.'
+    $venvVersion = Parse-PythonVersionLine (& $venvPython --version 2>&1 | Out-String)
+    if (-not $venvVersion -or $venvVersion -lt $MinPython) {
+        Write-Fail "Existing .venv uses Python $venvVersion; the client needs $($MinPython) or newer."
+        Write-Info 'Re-run with -ForceRecreateVenv to rebuild it.'
+        exit 1
+    }
+    Write-Ok ".venv already exists (Python $venvVersion)."
 } elseif ($DryRun) {
     Write-Info "Would create: $VenvPath"
     $venvCmd = if ($py.PrefixArgs.Count -gt 0) {
@@ -267,7 +176,7 @@ if (Test-Path $venvPython) {
 }
 
 # --- requirements ---
-Write-Step 'Python dependencies (requirements.txt)'
+Write-Step 'Client dependencies (client\requirements.txt)'
 if (-not (Test-Path $ReqFile)) {
     Write-Fail "Missing file: $ReqFile"
     exit 1
@@ -275,20 +184,16 @@ if (-not (Test-Path $ReqFile)) {
 
 if ($DryRun) {
     Write-Info "Would upgrade pip, then install from: $ReqFile"
-    $pipFlags = if ($VerbosePip) { '-r requirements.txt' } else { '-q --disable-pip-version-check -r requirements.txt' }
+    $pipFlags = if ($VerbosePip) { '-r client\requirements.txt' } else { '-q --disable-pip-version-check -r client\requirements.txt' }
     Write-Info "Would run: .venv\Scripts\python.exe -m pip install $pipFlags"
 } else {
-    if (-not (Test-Path $venvPip)) {
-        Write-Fail '.venv\Scripts\pip.exe not found; cannot install requirements.'
-        exit 1
-    }
     Write-Info 'Upgrading pip ...'
     & $venvPython -m pip install -q --disable-pip-version-check --upgrade pip
     if ($LASTEXITCODE -ne 0) {
         Write-Fail 'pip upgrade failed.'
         exit 1
     }
-    Write-Info 'Installing requirements (this may take a while) ...'
+    Write-Info 'Installing client requirements ...'
     $pipArgs = @('install', '--disable-pip-version-check', '-r', $ReqFile)
     if (-not $VerbosePip) { $pipArgs = @('install', '-q', '--disable-pip-version-check', '-r', $ReqFile) }
     & $venvPython -m pip @pipArgs
@@ -296,99 +201,52 @@ if ($DryRun) {
         Write-Fail 'pip install failed.'
         exit 1
     }
-    Write-Ok 'requirements.txt installed.'
+    Write-Ok 'client\requirements.txt installed.'
 }
 
-# --- .env ---
-Write-Step 'Environment file (.env)'
-if (Test-Path $EnvFile) {
-    Write-Ok ".env already present: $EnvFile"
-} elseif (-not (Test-Path $EnvExample)) {
-    Write-Warn ".env missing and no .env.example at: $EnvExample"
-} elseif ($DryRun) {
-    Write-Info "Would copy: $EnvExample -> $EnvFile"
-    Write-Info 'Would set DICTATE_FFMPEG after the ffmpeg check.'
-} else {
-    Copy-Item -LiteralPath $EnvExample -Destination $EnvFile
-    Write-Ok 'Created .env from .env.example.'
+# --- capture helper ---
+Write-Step 'Capture helper (VoxaCapture.exe)'
+$netFx = Get-NetFxRelease
+if ($null -eq $netFx -or $netFx -lt $MinNetFxRelease) {
+    Write-Fail '.NET Framework 4.8 not found (registry NDP\v4\Full, Release >= 528040).'
+    Write-Info 'It ships with Windows 10 1903+ and Windows 11; without it no Besprechung can be recorded.'
+    exit 1
 }
-
-# --- ffmpeg ---
-Write-Step 'ffmpeg'
-$envFfmpeg = Read-DotEnvValue -Path $EnvFile -Name 'DICTATE_FFMPEG'
-$ff = Resolve-Ffmpeg -ConfiguredPath $envFfmpeg
-$wingetLine = 'winget install --id Gyan.FFmpeg -e --accept-package-agreements --accept-source-agreements'
-if ($ff.Ok) {
-    Write-Ok "Found via $($ff.Source): $($ff.Path)"
-    Write-Info $ff.VersionLine
+Write-Ok ".NET Framework 4.8 present (Release $netFx)."
+if (-not (Test-Path $BuildScript)) {
+    Write-Fail "Missing file: $BuildScript"
+    exit 1
+}
+if ($DryRun) {
+    Write-Info 'Would run: powershell -NoProfile -ExecutionPolicy Bypass -File client\capture\build.ps1'
+    Write-Info "Would produce: $HelperExe"
 } else {
-    Write-Warn 'ffmpeg not found in .env, PATH, or known WinGet package locations.'
-    if ($DryRun) {
-        Write-Info "Would install ffmpeg with: $wingetLine"
-        Write-Info 'Would set DICTATE_FFMPEG in .env after installation.'
-    } else {
-        if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
-            Write-Fail 'winget not on PATH. Install ffmpeg manually or set DICTATE_FFMPEG in .env.'
-            exit 1
-        }
-        Write-Info 'Installing ffmpeg with winget ...'
-        try {
-            winget install --id Gyan.FFmpeg -e --accept-package-agreements --accept-source-agreements
-        } catch {
-            Write-Fail "winget failed: $_"
-            exit 1
-        }
-        if ($LASTEXITCODE -ne 0) {
-            Write-Fail "winget failed with exit code $LASTEXITCODE."
-            exit $LASTEXITCODE
-        }
-        $ff = Resolve-Ffmpeg -ConfiguredPath $null
-        if ($ff.Ok) {
-            Write-Ok "ffmpeg installed: $($ff.Path)"
-            Write-Info $ff.VersionLine
-        } else {
-            Write-Fail 'ffmpeg still not found after winget. Open a new terminal, verify install, or set DICTATE_FFMPEG in .env.'
-            exit 1
-        }
+    Write-Info 'Building with csc.exe ...'
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $BuildScript | Out-Null
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path $HelperExe)) {
+        Write-Fail "Helper build failed (exit code $LASTEXITCODE). Run client\capture\build.ps1 directly to see the compiler output."
+        exit 1
     }
+    Write-Ok "Built $HelperExe"
 }
 
-if ($ff.Ok) {
-    $envAlreadyVerified = ($ff.Source -eq 'configured')
+# --- autostart ---
+if ($Autostart) {
+    Write-Step 'Autostart shortcut'
+    $startupDir = [Environment]::GetFolderPath('Startup')
+    $shortcutPath = Join-Path $startupDir 'VOXA.lnk'
     if ($DryRun) {
-        if ([string]::IsNullOrWhiteSpace($envFfmpeg)) {
-            Write-Info "Would set DICTATE_FFMPEG=$($ff.Path) in .env."
-        } elseif ($envAlreadyVerified) {
-            Write-Ok 'DICTATE_FFMPEG in .env already points to a working ffmpeg.'
-        } else {
-            $configured = Test-FfmpegExecutable $envFfmpeg
-            if ($configured.Ok) {
-                Write-Ok 'DICTATE_FFMPEG in .env already points to a working ffmpeg.'
-            } else {
-                Write-Info "Would replace invalid DICTATE_FFMPEG with: $($ff.Path)"
-            }
-        }
+        Write-Info "Would create: $shortcutPath"
+        Write-Info "Target: $venvPythonw -m voxa_client (working directory: $ClientDir)"
     } else {
-        if (-not (Test-Path $EnvFile)) {
-            Write-Fail "Cannot set DICTATE_FFMPEG because .env does not exist: $EnvFile"
-            exit 1
-        }
-        if ($envAlreadyVerified) {
-            Write-Ok "DICTATE_FFMPEG verified in .env: $($ff.Path)"
-        } else {
-            $configured = Test-FfmpegExecutable $envFfmpeg
-            if ($configured.Ok) {
-                Write-Ok "DICTATE_FFMPEG verified in .env: $($configured.Path)"
-            } else {
-                Set-DotEnvValue -Path $EnvFile -Name 'DICTATE_FFMPEG' -Value $ff.Path
-                $configured = Test-FfmpegExecutable (Read-DotEnvValue -Path $EnvFile -Name 'DICTATE_FFMPEG')
-                if (-not $configured.Ok) {
-                    Write-Fail 'Failed to write a working DICTATE_FFMPEG value to .env.'
-                    exit 1
-                }
-                Write-Ok "Set DICTATE_FFMPEG in .env: $($configured.Path)"
-            }
-        }
+        $shell = New-Object -ComObject WScript.Shell
+        $shortcut = $shell.CreateShortcut($shortcutPath)
+        $shortcut.TargetPath = $venvPythonw
+        $shortcut.Arguments = '-m voxa_client'
+        $shortcut.WorkingDirectory = $ClientDir
+        $shortcut.Description = 'VOXA client'
+        $shortcut.Save()
+        Write-Ok "Created $shortcutPath"
     }
 }
 
@@ -396,12 +254,10 @@ if ($ff.Ok) {
 Write-Step 'Next steps'
 if ($DryRun) {
     Write-Info 'Dry run complete; no changes were made.'
-    Write-Info 'Run without -DryRun to apply: venv, pip, .env copy.'
+    Write-Info 'Run without -DryRun to apply: venv, pip, helper build.'
 } else {
-    Write-Ok 'Setup finished.'
-    $pyRel = '.\.venv\Scripts\python.exe'
-    Write-Info "Activate venv:  .\.venv\Scripts\Activate.ps1"
-    Write-Info "Start VOXA:     $pyRel -m app.main"
-    Write-Info "Run tests:      $pyRel -m pytest tests"
+    Write-Ok 'Client setup finished.'
+    Write-Info 'Start VOXA:     cd client; ..\.venv\Scripts\pythonw.exe -m voxa_client'
+    Write-Info 'Engine:         docs\setup-wsl2.md (expected at http://127.0.0.1:8080)'
 }
 Write-Host ''

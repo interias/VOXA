@@ -1,0 +1,710 @@
+from __future__ import annotations
+
+import io
+import json
+import math
+import sqlite3
+import struct
+import threading
+import wave
+
+from fastapi.testclient import TestClient
+
+from voxa_engine.app import create_app
+from voxa_engine.config import EngineConfig
+from voxa_engine.db import DEFAULT_USER_ID
+from voxa_engine.transcriber import FakeTranscriber, Segment, TranscriberError
+
+
+def sine_wav(seconds: float, rate: int, frequency: float = 440.0) -> bytes:
+    """Synthetic mono 16-bit WAV, like one Abschnitt of a Spur."""
+    frames = b"".join(
+        struct.pack("<h", int(8000 * math.sin(2 * math.pi * frequency * i / rate)))
+        for i in range(int(seconds * rate))
+    )
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as wav_file:
+        wav_file.setnchannels(1)
+        wav_file.setsampwidth(2)
+        wav_file.setframerate(rate)
+        wav_file.writeframes(frames)
+    return buffer.getvalue()
+
+
+# Eigene Spur at 48 kHz, Gegenüber-Spur at 16 kHz, two Abschnitte each.
+EIGENE = [sine_wav(0.2, 48000, 440.0), sine_wav(0.2, 48000, 550.0)]
+GEGENUEBER = [sine_wav(0.2, 16000, 330.0), sine_wav(0.2, 16000, 660.0)]
+
+# Segments relative to each Abschnitt, keyed by the stored file name.
+SEGMENTS = {
+    "eigene-00000.wav": (Segment(0.5, 2.0, "Hallo zusammen."), Segment(6.0, 8.0, "Gut, danke.")),
+    "eigene-00001.wav": (Segment(1.0, 3.0, "Dann machen wir das so."),),
+    "gegenueber-00000.wav": (Segment(2.5, 5.5, "Hallo, wie geht es?"), Segment(9.0, 9.5, " ")),
+    "gegenueber-00001.wav": (Segment(0.0, 0.8, "Einverstanden."),),
+}
+
+
+def make_config(tmp_path, **overrides) -> EngineConfig:
+    values = {
+        "database_path": tmp_path / "data" / "engine.sqlite3",
+        "vocabulary": ("Kubernetes", "VOXA"),
+    }
+    values.update(overrides)
+    return EngineConfig(**values)
+
+
+def make_client(tmp_path, transcriber=None, **overrides) -> tuple[TestClient, object]:
+    transcriber = transcriber or FakeTranscriber(segments_for=SEGMENTS.__getitem__)
+    app = create_app(make_config(tmp_path, **overrides), transcriber)
+    return TestClient(app, base_url="http://127.0.0.1"), app
+
+
+def upload(client, besprechung_id, spur, nummer, start_seconds, audio):
+    return client.put(
+        f"/api/besprechungen/{besprechung_id}/spuren/{spur}/abschnitte/{nummer}",
+        data={"start_seconds": str(start_seconds)},
+        files={"file": (f"{spur}-{nummer}.wav", audio, "audio/wav")},
+    )
+
+
+def upload_fixture(client, besprechung_id):
+    # Gegenüber first, out of order: the Transkript must not depend on arrival.
+    assert upload(client, besprechung_id, "gegenueber", 1, 10.0, GEGENUEBER[1]).status_code == 202
+    assert upload(client, besprechung_id, "eigene", 0, 0.0, EIGENE[0]).status_code == 202
+    assert upload(client, besprechung_id, "gegenueber", 0, 0.0, GEGENUEBER[0]).status_code == 202
+    assert upload(client, besprechung_id, "eigene", 1, 9.95, EIGENE[1]).status_code == 202
+
+
+def test_transkript_interleaves_both_spuren_by_time(tmp_path):
+    client, app = make_client(tmp_path)
+    besprechung = client.post("/api/besprechungen", json={"titel": "Abstimmung"}).json()
+    assert besprechung["status"] == "laeuft"
+    assert [spur["spur"] for spur in besprechung["spuren"]] == ["eigene", "gegenueber"]
+
+    upload_fixture(client, besprechung["id"])
+    assert client.post(f"/api/besprechungen/{besprechung['id']}/beenden").status_code == 202
+    app.state.besprechungen.wait_idle()
+
+    state = client.get(f"/api/besprechungen/{besprechung['id']}").json()
+    assert state["status"] == "fertig"
+    assert state["abschnitte_eingegangen"] == state["abschnitte_transkribiert"] == 4
+    assert len(app.state.transcriber.calls) == 4  # requeued jobs from beenden are skipped
+    transkript =client.get(f"/api/besprechungen/{besprechung['id']}/transkript").json()
+    assert [
+        (s["sprecher"], s["spur"], s["start"], s["end"], s["text"])
+        for s in transkript["segmente"]
+    ] == [
+        ("Ich", "eigene", 0.5, 2.0, "Hallo zusammen."),
+        ("Gegenüber", "gegenueber", 2.5, 5.5, "Hallo, wie geht es?"),
+        ("Ich", "eigene", 6.0, 8.0, "Gut, danke."),
+        ("Gegenüber", "gegenueber", 10.0, 10.8, "Einverstanden."),
+        ("Ich", "eigene", 10.95, 12.95, "Dann machen wir das so."),
+    ]
+
+
+def test_audio_is_deleted_once_transkript_is_done(tmp_path):
+    client, app = make_client(tmp_path)
+    besprechung_id = client.post("/api/besprechungen").json()["id"]
+    upload_fixture(client, besprechung_id)
+    app.state.besprechungen.wait_idle()
+
+    audio_dir = tmp_path / "data" / "audio" / besprechung_id
+    assert sorted(path.name for path in audio_dir.iterdir()) == sorted(SEGMENTS)
+    assert (audio_dir / "eigene-00000.wav").read_bytes() == EIGENE[0]
+
+    client.post(f"/api/besprechungen/{besprechung_id}/beenden")
+    app.state.besprechungen.wait_idle()
+
+    assert client.get(f"/api/besprechungen/{besprechung_id}").json()["status"] == "fertig"
+    assert not audio_dir.exists()
+    assert list((tmp_path / "data" / "audio").iterdir()) == []
+    files = app.state.database.execute("SELECT datei FROM abschnitte").fetchall()
+    assert [row["datei"] for row in files] == [None] * 4
+    assert client.post(f"/api/besprechungen/{besprechung_id}/abbrechen").status_code == 409
+
+
+def test_stored_file_name_ignores_path_parts_of_the_upload(tmp_path):
+    client, app = make_client(tmp_path, FakeTranscriber())
+    besprechung_id = client.post("/api/besprechungen").json()["id"]
+
+    for nummer, filename in enumerate(["../../boese.mp3", "..\\x.wav\\..", "a.b/c"]):
+        response = client.put(
+            f"/api/besprechungen/{besprechung_id}/spuren/eigene/abschnitte/{nummer}",
+            data={"start_seconds": "0"},
+            files={"file": (filename, EIGENE[0], "audio/wav")},
+        )
+        assert response.status_code == 202
+    app.state.besprechungen.wait_idle()
+
+    audio_dir = tmp_path / "data" / "audio"
+    assert [path.name for path in audio_dir.iterdir()] == [besprechung_id]
+    assert sorted(path.name for path in (audio_dir / besprechung_id).iterdir()) == [
+        "eigene-00000.mp3",
+        "eigene-00001.wav",
+        "eigene-00002.wav",
+    ]
+
+
+def test_work_dir_is_configurable(tmp_path):
+    client, app = make_client(tmp_path, work_dir=tmp_path / "arbeit")
+    besprechung_id = client.post("/api/besprechungen").json()["id"]
+
+    upload(client, besprechung_id, "eigene", 0, 0.0, EIGENE[0])
+    app.state.besprechungen.wait_idle()
+
+    assert (tmp_path / "arbeit" / besprechung_id / "eigene-00000.wav").exists()
+
+
+class GatedTranscriber(FakeTranscriber):
+    """Blocks inside `transcribe` until the test releases it."""
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.started = threading.Event()
+        self.release = threading.Event()
+
+    def transcribe(self, audio, filename, *, language, prompt):
+        self.started.set()
+        assert self.release.wait(10), "test never released the transcriber"
+        return super().transcribe(audio, filename, language=language, prompt=prompt)
+
+
+def test_abbrechen_mitten_in_der_besprechung_discards_everything(tmp_path):
+    fake = GatedTranscriber(segments_for=SEGMENTS.__getitem__)
+    client, app = make_client(tmp_path, fake)
+    besprechung_id = client.post("/api/besprechungen").json()["id"]
+    upload(client, besprechung_id, "eigene", 0, 0.0, EIGENE[0])
+    upload(client, besprechung_id, "gegenueber", 0, 0.0, GEGENUEBER[0])
+    assert fake.started.wait(10)
+
+    # The worker is stuck in the first transcription; abbrechen must not wait for it.
+    response = client.post(f"/api/besprechungen/{besprechung_id}/abbrechen")
+    assert response.status_code == 200
+    assert response.json()["status"] == "abgebrochen"
+    assert not (tmp_path / "data" / "audio" / besprechung_id).exists()
+
+    fake.release.set()
+    app.state.besprechungen.wait_idle()
+
+    assert len(fake.calls) == 1  # the waiting Abschnitt was dropped
+    assert client.get(f"/api/besprechungen/{besprechung_id}").json()["status"] == "abgebrochen"
+    assert client.get(f"/api/besprechungen/{besprechung_id}/transkript").status_code == 409
+    db = app.state.database
+    assert db.execute("SELECT COUNT(*) FROM abschnitt_segmente").fetchone()[0] == 0
+    assert db.execute("SELECT COUNT(*) FROM transkripte").fetchone()[0] == 0
+    assert {row["status"] for row in db.execute("SELECT status FROM abschnitte")} == {"verworfen"}
+    assert upload(client, besprechung_id, "eigene", 1, 60.0, EIGENE[1]).status_code == 409
+    assert client.post(f"/api/besprechungen/{besprechung_id}/beenden").status_code == 409
+
+
+def test_duplicate_abschnitt_is_idempotent(tmp_path):
+    fake = FakeTranscriber(segments_for=SEGMENTS.__getitem__)
+    client, app = make_client(tmp_path, fake)
+    besprechung_id = client.post("/api/besprechungen").json()["id"]
+
+    first = upload(client, besprechung_id, "eigene", 0, 0.0, EIGENE[0])
+    app.state.besprechungen.wait_idle()
+    second = upload(client, besprechung_id, "eigene", 0, 0.0, EIGENE[0])
+    app.state.besprechungen.wait_idle()
+
+    assert first.status_code == 202
+    assert first.json()["doppelt"] is False
+    assert second.status_code == 200
+    assert second.json()["doppelt"] is True
+    assert second.json()["status"] == "transkribiert"
+    assert len(fake.calls) == 1
+    state = client.get(f"/api/besprechungen/{besprechung_id}").json()
+    assert state["abschnitte_eingegangen"] == 1
+
+
+def test_status_sse_reports_progress_until_fertig(tmp_path):
+    client, app = make_client(tmp_path)
+    besprechung_id = client.post("/api/besprechungen").json()["id"]
+    pipeline = app.state.besprechungen
+
+    # TestClient buffers the response, so read it in a thread and start once subscribed.
+    subscribed = threading.Event()
+    subscribe = pipeline.subscribe
+
+    def spy(*args, **kwargs):
+        events = subscribe(*args, **kwargs)
+        subscribed.set()
+        return events
+
+    pipeline.subscribe = spy
+    result = {}
+    reader = threading.Thread(
+        target=lambda: result.update(
+            response=client.get(f"/api/besprechungen/{besprechung_id}/status")
+        )
+    )
+    reader.start()
+    assert subscribed.wait(10)
+
+    upload_fixture(client, besprechung_id)
+    client.post(f"/api/besprechungen/{besprechung_id}/beenden")
+    pipeline.wait_idle()
+    reader.join(10)
+    assert not reader.is_alive()
+
+    response = result["response"]
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/event-stream")
+    blocks = [block for block in response.text.split("\n\n") if block.strip()]
+    assert all(block.startswith("event: status\ndata: ") for block in blocks)
+    events = [json.loads(block.split("data: ", 1)[1]) for block in blocks]
+    statuses = [event["status"] for event in events]
+    assert [s for i, s in enumerate(statuses) if i == 0 or s != statuses[i - 1]] == [
+        "laeuft",
+        "wird_transkribiert",
+        "fertig",
+    ]
+    assert events[0]["abschnitte_eingegangen"] == 0
+    progress = [event["abschnitte_transkribiert"] for event in events]
+    assert progress == sorted(progress) and progress[-1] == 4
+    assert events[-1]["abschnitte_eingegangen"] == 4
+
+
+def test_status_sse_ends_immediately_for_finished_besprechung(tmp_path):
+    client, app = make_client(tmp_path)
+    besprechung_id = client.post("/api/besprechungen").json()["id"]
+    client.post(f"/api/besprechungen/{besprechung_id}/abbrechen")
+
+    response = client.get(f"/api/besprechungen/{besprechung_id}/status")
+
+    assert response.text.count("event: status") == 1
+    assert '"status": "abgebrochen"' in response.text
+    assert client.get("/api/besprechungen/unbekannt/status").status_code == 404
+
+
+def test_fachbegriffe_setting_applies_to_diktat_and_besprechung(tmp_path):
+    fake = FakeTranscriber()
+    client, app = make_client(tmp_path, fake)
+
+    assert client.get("/api/fachbegriffe").json() == {"fachbegriffe": ["Kubernetes", "VOXA"]}
+    response = client.put(
+        "/api/fachbegriffe", json={"fachbegriffe": [" Speaches ", "WASAPI", "", "Speaches"]}
+    )
+    assert response.json() == {"fachbegriffe": ["Speaches", "WASAPI"]}
+
+    client.post("/api/diktat", files={"file": ("diktat.wav", EIGENE[0], "audio/wav")})
+    besprechung_id = client.post("/api/besprechungen").json()["id"]
+    upload(client, besprechung_id, "gegenueber", 0, 0.0, GEGENUEBER[0])
+    app.state.besprechungen.wait_idle()
+
+    assert [call.prompt for call in fake.calls] == ["Speaches, WASAPI"] * 2
+
+    # Seeded from VOXA_VOCABULARY on the first start only; later starts keep the setting.
+    restarted = TestClient(
+        create_app(make_config(tmp_path, vocabulary=("Anders",)), FakeTranscriber()),
+        base_url="http://127.0.0.1",
+    )
+    assert restarted.get("/api/fachbegriffe").json() == {"fachbegriffe": ["Speaches", "WASAPI"]}
+
+
+def test_failed_transcription_sets_fehler_keeps_audio_and_beenden_retries(tmp_path):
+    fake = FakeTranscriber(segments_for=SEGMENTS.__getitem__, reachable=False)
+    client, app = make_client(tmp_path, fake)
+    besprechung_id = client.post("/api/besprechungen").json()["id"]
+    upload_fixture(client, besprechung_id)
+    client.post(f"/api/besprechungen/{besprechung_id}/beenden")
+    app.state.besprechungen.wait_idle()
+
+    state = client.get(f"/api/besprechungen/{besprechung_id}").json()
+    assert state["status"] == "fehler"
+    assert state["abschnitte_fehler"] == 4
+    assert "offline" in state["fehlergrund"]
+    audio_dir = tmp_path / "data" / "audio" / besprechung_id
+    assert len(list(audio_dir.iterdir())) == 4
+
+    fake.reachable = True
+    assert client.post(f"/api/besprechungen/{besprechung_id}/beenden").status_code == 202
+    app.state.besprechungen.wait_idle()
+
+    assert client.get(f"/api/besprechungen/{besprechung_id}").json()["status"] == "fertig"
+    assert len(client.get(f"/api/besprechungen/{besprechung_id}/transkript").json()["segmente"]) == 5
+    assert not audio_dir.exists()
+
+
+def test_beenden_requeues_abschnitte_left_waiting_without_job(tmp_path, monkeypatch):
+    import voxa_engine.besprechung as besprechung_module
+
+    fake = FakeTranscriber(segments_for=SEGMENTS.__getitem__)
+    client, app = make_client(tmp_path, fake)
+    besprechung_id = client.post("/api/besprechungen").json()["id"]
+
+    # An error outside the transcriber (here: reading the settings) drops the job,
+    # the Abschnitte stay `wartet` with nothing left in the queue.
+    def broken(_connection):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(besprechung_module, "read_fachbegriffe", broken)
+    upload_fixture(client, besprechung_id)
+    client.post(f"/api/besprechungen/{besprechung_id}/beenden")
+    app.state.besprechungen.wait_idle()
+
+    state = client.get(f"/api/besprechungen/{besprechung_id}").json()
+    assert state["status"] == "fehler"
+    statuses = app.state.database.execute("SELECT status FROM abschnitte").fetchall()
+    assert {row["status"] for row in statuses} == {"wartet"}
+    audio_dir = tmp_path / "data" / "audio" / besprechung_id
+    assert len(list(audio_dir.iterdir())) == 4
+
+    monkeypatch.undo()
+    assert client.post(f"/api/besprechungen/{besprechung_id}/beenden").status_code == 202
+    app.state.besprechungen.wait_idle()
+
+    assert client.get(f"/api/besprechungen/{besprechung_id}").json()["status"] == "fertig"
+    assert len(client.get(f"/api/besprechungen/{besprechung_id}/transkript").json()["segmente"]) == 5
+    assert len(fake.calls) == 4  # every Abschnitt transcribed exactly once
+    assert not audio_dir.exists()
+
+
+def test_worker_survives_unexpected_transcriber_errors(tmp_path):
+    class Broken(FakeTranscriber):
+        def transcribe(self, audio, filename, *, language, prompt):
+            raise TranscriberError("speaches returned 500")
+
+    client, app = make_client(tmp_path, Broken())
+    besprechung_id = client.post("/api/besprechungen").json()["id"]
+    upload(client, besprechung_id, "eigene", 0, 0.0, EIGENE[0])
+    client.post(f"/api/besprechungen/{besprechung_id}/beenden")
+    app.state.besprechungen.wait_idle()
+
+    state = client.get(f"/api/besprechungen/{besprechung_id}").json()
+    assert state["status"] == "fehler"
+    assert "500" in state["fehlergrund"]
+
+
+def test_restart_resumes_pending_work(tmp_path):
+    client, app = make_client(tmp_path)
+    app.state.besprechungen.close()  # engine stops before the worker gets to anything
+    besprechung_id = client.post("/api/besprechungen").json()["id"]
+    upload_fixture(client, besprechung_id)
+    client.post(f"/api/besprechungen/{besprechung_id}/beenden")
+    app.state.database.close()
+
+    restarted_client, restarted = make_client(tmp_path)
+    restarted.state.besprechungen.wait_idle()
+
+    assert restarted_client.get(f"/api/besprechungen/{besprechung_id}").json()["status"] == "fertig"
+    assert not (tmp_path / "data" / "audio" / besprechung_id).exists()
+
+
+def test_data_model_and_validation(tmp_path):
+    config = make_config(tmp_path)
+    client = TestClient(create_app(config, FakeTranscriber()), base_url="http://127.0.0.1")
+    besprechung_id = client.post("/api/besprechungen", json={"titel": "Eins"}).json()["id"]
+    gemischt = client.post("/api/besprechungen", json={"spuren": ["gemischt"]}).json()
+
+    assert [spur["sprecher"] for spur in gemischt["spuren"]] == [None]
+    liste = client.get("/api/besprechungen").json()["besprechungen"]
+    assert {item["id"] for item in liste} == {besprechung_id, gemischt["id"]}
+    assert client.post("/api/besprechungen", json={"spuren": ["kanal"]}).status_code == 400
+    assert client.post("/api/besprechungen", json={"spuren": ["eigene"]}).status_code == 400
+    assert (
+        client.post("/api/besprechungen", json={"spuren": ["eigene", "gemischt"]}).status_code
+        == 400
+    )
+    assert client.get("/api/besprechungen/unbekannt").status_code == 404
+    assert upload(client, besprechung_id, "gemischt", 0, 0.0, EIGENE[0]).status_code == 404
+    assert upload(client, besprechung_id, "eigene", 0, -1.0, EIGENE[0]).status_code == 400
+    assert upload(client, besprechung_id, "eigene", 0, 0.0, b"").status_code == 400
+    assert client.get(f"/api/besprechungen/{besprechung_id}/transkript").status_code == 409
+
+    connection = sqlite3.connect(config.database_path)
+    tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master")}
+    owners = connection.execute("SELECT DISTINCT user_id FROM besprechungen").fetchall()
+    connection.close()
+    assert {"besprechungen", "spuren", "abschnitte", "transkripte", "transkript_segmente", "settings"} <= tables
+    assert owners == [(DEFAULT_USER_ID,)]
+
+
+def test_config_reads_work_dir_and_defaults_next_to_database():
+    assert str(EngineConfig.from_env({"VOXA_WORK_DIR": "/data/arbeit"}).audio_dir).replace(
+        "\\", "/"
+    ) == "/data/arbeit"
+    default = EngineConfig.from_env({"VOXA_DATABASE_PATH": "/data/voxa-engine.sqlite3"})
+    assert str(default.audio_dir).replace("\\", "/") == "/data/audio"
+
+
+def zeilen(db, besprechung_id) -> dict[str, int]:
+    """Rows that belong to one Besprechung, per table."""
+    abschnitte = """SELECT a.id FROM abschnitte a JOIN spuren s ON s.id = a.spur_id
+                    WHERE s.besprechung_id = :id"""
+    queries = {
+        "besprechungen": "SELECT COUNT(*) FROM besprechungen WHERE id = :id",
+        "spuren": "SELECT COUNT(*) FROM spuren WHERE besprechung_id = :id",
+        "abschnitte": f"SELECT COUNT(*) FROM ({abschnitte})",
+        "abschnitt_segmente": f"SELECT COUNT(*) FROM abschnitt_segmente WHERE abschnitt_id IN ({abschnitte})",
+        "abschnitt_huellkurven": f"SELECT COUNT(*) FROM abschnitt_huellkurven WHERE abschnitt_id IN ({abschnitte})",
+        "transkripte": "SELECT COUNT(*) FROM transkripte WHERE besprechung_id = :id",
+        "transkript_segmente": """SELECT COUNT(*) FROM transkript_segmente WHERE transkript_id IN (
+                                      SELECT id FROM transkripte WHERE besprechung_id = :id)""",
+    }
+    return {table: db.execute(sql, {"id": besprechung_id}).fetchone()[0] for table, sql in queries.items()}
+
+
+def test_loeschen_removes_every_row_of_a_finished_besprechung(tmp_path):
+    client, app = make_client(tmp_path)
+    ids = []
+    for _ in range(2):
+        besprechung_id = client.post("/api/besprechungen", json={"titel": "Weg"}).json()["id"]
+        upload_fixture(client, besprechung_id)
+        client.post(f"/api/besprechungen/{besprechung_id}/beenden")
+        ids.append(besprechung_id)
+    app.state.besprechungen.wait_idle()
+    geloescht, bleibt = ids
+    db = app.state.database
+    vorher = zeilen(db, bleibt)
+    assert all(vorher.values())  # every table has rows for a finished Besprechung
+
+    response = client.delete(f"/api/besprechungen/{geloescht}")
+
+    assert response.status_code == 204
+    assert set(zeilen(db, geloescht).values()) == {0}
+    assert zeilen(db, bleibt) == vorher  # the other Besprechung is untouched
+    assert client.get(f"/api/besprechungen/{geloescht}").status_code == 404
+    assert client.get(f"/api/besprechungen/{geloescht}/transkript").status_code == 404
+    assert client.delete(f"/api/besprechungen/{geloescht}").status_code == 404
+    assert [b["id"] for b in client.get("/api/besprechungen").json()["besprechungen"]] == [bleibt]
+
+
+def test_loeschen_removes_the_audio_kept_after_fehler(tmp_path):
+    fake = FakeTranscriber(segments_for=SEGMENTS.__getitem__, reachable=False)
+    client, app = make_client(tmp_path, fake)
+    besprechung_id = client.post("/api/besprechungen").json()["id"]
+    upload_fixture(client, besprechung_id)
+    client.post(f"/api/besprechungen/{besprechung_id}/beenden")
+    app.state.besprechungen.wait_idle()
+    audio_dir = tmp_path / "data" / "audio" / besprechung_id
+    assert client.get(f"/api/besprechungen/{besprechung_id}").json()["status"] == "fehler"
+    assert len(list(audio_dir.iterdir())) == 4
+
+    assert client.delete(f"/api/besprechungen/{besprechung_id}").status_code == 204
+
+    assert not audio_dir.exists()
+    assert set(zeilen(app.state.database, besprechung_id).values()) == {0}
+
+
+def test_loeschen_stops_a_running_transcription(tmp_path):
+    fake = GatedTranscriber(segments_for=SEGMENTS.__getitem__)
+    client, app = make_client(tmp_path, fake)
+    besprechung_id = client.post("/api/besprechungen").json()["id"]
+    upload(client, besprechung_id, "eigene", 0, 0.0, EIGENE[0])
+    upload(client, besprechung_id, "gegenueber", 0, 0.0, GEGENUEBER[0])
+    client.post(f"/api/besprechungen/{besprechung_id}/beenden")
+    assert fake.started.wait(10)
+
+    # The worker is stuck in the first transcription; loeschen must not wait for it.
+    assert client.delete(f"/api/besprechungen/{besprechung_id}").status_code == 204
+    assert not (tmp_path / "data" / "audio" / besprechung_id).exists()
+
+    fake.release.set()
+    app.state.besprechungen.wait_idle()
+
+    assert len(fake.calls) == 1  # the waiting Abschnitt was dropped
+    assert set(zeilen(app.state.database, besprechung_id).values()) == {0}
+    assert client.get(f"/api/besprechungen/{besprechung_id}").status_code == 404
+
+
+def test_beenden_after_failed_upload_without_audio_is_refused(tmp_path):
+    # #18: a failed upload has no audio left; beenden must not produce an empty "fertig".
+    client, app = make_client(tmp_path)
+    pipeline = app.state.besprechungen
+    besprechung_id = client.post("/api/besprechungen", json={"spuren": ["gemischt"]}).json()["id"]
+    pipeline.umwandlung_fehlgeschlagen(besprechung_id, "Die Datei ist leer.")
+    assert not pipeline.erneut_transkribierbar(besprechung_id)
+
+    response = client.post(f"/api/besprechungen/{besprechung_id}/beenden")
+    pipeline.wait_idle()
+
+    assert response.status_code == 409
+    state = client.get(f"/api/besprechungen/{besprechung_id}").json()
+    assert state["status"] == "fehler"
+    assert state["fehlergrund"] == "Die Datei ist leer."
+    assert client.get(f"/api/besprechungen/{besprechung_id}/transkript").status_code == 409
+
+
+def test_beenden_from_fehler_with_abschnitte_transcribes_again(tmp_path):
+    fake = FakeTranscriber(segments_for=SEGMENTS.__getitem__, reachable=False)
+    client, app = make_client(tmp_path, fake)
+    pipeline = app.state.besprechungen
+    besprechung_id = client.post("/api/besprechungen").json()["id"]
+    upload_fixture(client, besprechung_id)
+    assert not pipeline.erneut_transkribierbar(besprechung_id)  # still running
+    client.post(f"/api/besprechungen/{besprechung_id}/beenden")
+    pipeline.wait_idle()
+    assert pipeline.erneut_transkribierbar(besprechung_id)
+
+    fake.reachable = True
+    response = client.post(f"/api/besprechungen/{besprechung_id}/beenden")
+    assert response.status_code == 202
+    assert response.json()["status"] == "wird_transkribiert"
+    pipeline.wait_idle()
+
+    assert client.get(f"/api/besprechungen/{besprechung_id}").json()["status"] == "fertig"
+    assert not pipeline.erneut_transkribierbar(besprechung_id)
+
+
+def test_beenden_without_any_abschnitt_is_refused(tmp_path):
+    # #18: a running Besprechung without Abschnitte must not become an empty "fertig".
+    client, app = make_client(tmp_path)
+    pipeline = app.state.besprechungen
+    leer_id = client.post("/api/besprechungen").json()["id"]
+
+    response = client.post(f"/api/besprechungen/{leer_id}/beenden")
+    pipeline.wait_idle()
+
+    assert response.status_code == 409
+    assert response.json()["detail"] == "Die Besprechung hat keine Abschnitte – verwerfen statt beenden."
+    assert client.get(f"/api/besprechungen/{leer_id}").json()["status"] == "laeuft"
+    assert client.post(f"/api/besprechungen/{leer_id}/abbrechen").json()["status"] == "abgebrochen"
+
+    # Counter-check: one Abschnitt is enough to end it.
+    besprechung_id = client.post("/api/besprechungen").json()["id"]
+    upload(client, besprechung_id, "eigene", 0, 0.0, EIGENE[0])
+    assert client.post(f"/api/besprechungen/{besprechung_id}/beenden").status_code == 202
+    pipeline.wait_idle()
+    assert client.get(f"/api/besprechungen/{besprechung_id}").json()["status"] == "fertig"
+
+
+def test_start_removes_audio_left_by_a_failed_deletion(tmp_path):
+    fake = FakeTranscriber(segments_for=SEGMENTS.__getitem__, reachable=False)
+    client, app = make_client(tmp_path, fake)
+    pipeline = app.state.besprechungen
+    audio_dir = tmp_path / "data" / "audio"
+
+    fehler_id = client.post("/api/besprechungen").json()["id"]
+    upload_fixture(client, fehler_id)
+    client.post(f"/api/besprechungen/{fehler_id}/beenden")
+    pipeline.wait_idle()
+    fake.reachable = True
+    fertig_id = client.post("/api/besprechungen").json()["id"]
+    upload_fixture(client, fertig_id)
+    client.post(f"/api/besprechungen/{fertig_id}/beenden")
+    laeuft_id = client.post("/api/besprechungen").json()["id"]
+    upload(client, laeuft_id, "eigene", 0, 0.0, EIGENE[0])
+    abgebrochen_id = client.post("/api/besprechungen").json()["id"]
+    client.post(f"/api/besprechungen/{abgebrochen_id}/abbrechen")
+    geloescht_id = client.post("/api/besprechungen").json()["id"]
+    client.delete(f"/api/besprechungen/{geloescht_id}")
+    pipeline.wait_idle()
+    states = {b["id"]: b["status"] for b in client.get("/api/besprechungen").json()["besprechungen"]}
+    assert states == {
+        fehler_id: "fehler", fertig_id: "fertig", laeuft_id: "laeuft", abgebrochen_id: "abgebrochen",
+    }
+    # Deleting failed for these (e.g. a file was still open): their audio is still there.
+    for besprechung_id in (fertig_id, abgebrochen_id, geloescht_id):
+        (audio_dir / besprechung_id).mkdir()
+        (audio_dir / besprechung_id / "eigene-00000.wav").write_bytes(EIGENE[0])
+    (audio_dir / "notizen").mkdir()  # not a Besprechung: the work directory is configurable
+    pipeline.close()
+    app.state.database.close()
+
+    _, restarted = make_client(tmp_path, fake)
+    restarted.state.besprechungen.wait_idle()
+
+    for besprechung_id in (fertig_id, abgebrochen_id, geloescht_id):
+        assert not (audio_dir / besprechung_id).exists()
+    assert len(list((audio_dir / fehler_id).iterdir())) == 4
+    assert (audio_dir / laeuft_id / "eigene-00000.wav").exists()
+    assert (audio_dir / "notizen").is_dir()
+
+
+class LangsamerAbbruch:
+    """Umwandlung whose ffmpeg takes its time to stop after the kill."""
+
+    def __init__(self):
+        self.status = "laeuft"
+        self.kill_begonnen = threading.Event()
+        self.kill_fertig = threading.Event()
+
+    @property
+    def aktiv(self):
+        return self.status in ("wartet", "laeuft")
+
+    def zustand(self):
+        return {"status": self.status, "sekunden_verarbeitet": 0.0, "sekunden_gesamt": None}
+
+    def abbrechen(self):
+        self.status = "abgebrochen"
+        self.kill_begonnen.set()
+        assert self.kill_fertig.wait(10), "test never let ffmpeg stop"
+
+
+def test_abbrechen_does_not_hold_the_lock_while_ffmpeg_stops(tmp_path):
+    client, app = make_client(tmp_path)
+    pipeline = app.state.besprechungen
+    besprechung_id = client.post("/api/besprechungen", json={"spuren": ["gemischt"]}).json()["id"]
+    umwandlung = LangsamerAbbruch()
+    pipeline.umwandlung_anmelden(besprechung_id, umwandlung)
+    ergebnisse = {}
+    abbrechen = threading.Thread(
+        target=lambda: ergebnisse.setdefault("abbrechen", pipeline.abbrechen(besprechung_id))
+    )
+    liste = threading.Thread(
+        target=lambda: ergebnisse.setdefault("liste", client.get("/api/besprechungen").json())
+    )
+    try:
+        abbrechen.start()
+        assert umwandlung.kill_begonnen.wait(10)
+        liste.start()
+        liste.join(2)
+        assert not liste.is_alive(), "GET /api/besprechungen waited for ffmpeg"
+        # The status was set before the kill.
+        assert ergebnisse["liste"]["besprechungen"][0]["status"] == "abgebrochen"
+    finally:
+        umwandlung.kill_fertig.set()
+        abbrechen.join(10)
+        liste.join(10)
+    assert ergebnisse["abbrechen"]["status"] == "abgebrochen"
+    assert ergebnisse["abbrechen"]["umwandlung"]["status"] == "abgebrochen"
+    assert not (tmp_path / "data" / "audio" / besprechung_id).exists()
+
+
+def test_abbrechen_succeeds_when_the_besprechung_is_deleted_while_ffmpeg_stops(tmp_path):
+    client, app = make_client(tmp_path)
+    pipeline = app.state.besprechungen
+    besprechung_id = client.post("/api/besprechungen", json={"spuren": ["gemischt"]}).json()["id"]
+    umwandlung = LangsamerAbbruch()
+    pipeline.umwandlung_anmelden(besprechung_id, umwandlung)
+    ergebnisse = {}
+
+    def abbrechen():
+        try:
+            ergebnisse["abbrechen"] = pipeline.abbrechen(besprechung_id)
+        except Exception as exc:  # e.g. a 404 BesprechungError
+            ergebnisse["fehler"] = exc
+
+    thread = threading.Thread(target=abbrechen)
+    try:
+        thread.start()
+        assert umwandlung.kill_begonnen.wait(10)
+        assert client.delete(f"/api/besprechungen/{besprechung_id}").status_code == 204
+    finally:
+        umwandlung.kill_fertig.set()
+        thread.join(10)
+    assert "fehler" not in ergebnisse, ergebnisse.get("fehler")
+    assert ergebnisse["abbrechen"]["status"] == "abgebrochen"
+    assert client.get(f"/api/besprechungen/{besprechung_id}").status_code == 404
+
+
+def test_missing_model_sets_fehler_with_a_plain_reason_and_beenden_retries(tmp_path):
+    fake = FakeTranscriber(segments_for=SEGMENTS.__getitem__, model_available=False)
+    client, app = make_client(tmp_path, fake)
+    besprechung_id = client.post("/api/besprechungen").json()["id"]
+    upload_fixture(client, besprechung_id)
+    client.post(f"/api/besprechungen/{besprechung_id}/beenden")
+    app.state.besprechungen.wait_idle()
+
+    state = client.get(f"/api/besprechungen/{besprechung_id}").json()
+    assert state["status"] == "fehler"
+    assert state["fehlergrund"] == (
+        "4 Abschnitt(e) nicht transkribiert: Modell fehlt oder wird noch geladen (erster Start)"
+    )
+
+    fake.model_available = True
+    assert client.post(f"/api/besprechungen/{besprechung_id}/beenden").status_code == 202
+    app.state.besprechungen.wait_idle()
+    assert client.get(f"/api/besprechungen/{besprechung_id}").json()["status"] == "fertig"
