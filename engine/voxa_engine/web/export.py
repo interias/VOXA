@@ -50,15 +50,23 @@ def _praefix(segment: dict) -> str:
     return f"{prefix} {segment['sprecher']}:" if segment["sprecher"] else prefix
 
 
-def sichtbare_segmente(transkript: dict, doppelte_zeigen: bool = False) -> list[dict]:
-    """The segments as the page shows them: never the unsichere ones, the doppelte Ich segments only when shown."""
+def sichtbare_segmente(
+    transkript: dict, doppelte_zeigen: bool = False, unsichere_zeigen: bool = False
+) -> list[dict]:
+    """The segments as the page shows them: the unsichere ones and the doppelte Ich segments only when shown."""
     return [
-        s for s in transkript["segmente"] if not s["unsicher"] and (doppelte_zeigen or not s["doppelt"])
+        s
+        for s in transkript["segmente"]
+        if (unsichere_zeigen or not s["unsicher"]) and (doppelte_zeigen or not s["doppelt"])
     ]
 
 
 def transkript_text(
-    besprechung: dict, transkript: dict, doppelte_zeigen: bool = False, stand: str | None = None
+    besprechung: dict,
+    transkript: dict,
+    doppelte_zeigen: bool = False,
+    unsichere_zeigen: bool = False,
+    stand: str | None = None,
 ) -> str:
     """`stand` (`HH:MM`) marks the text of a running Besprechung: it holds what is transcribed so far."""
     lines = [titel_text(besprechung), datum_text(besprechung["erstellt_am"])]
@@ -67,14 +75,16 @@ def transkript_text(
     lines.append("")
     lines += [
         f"{_praefix(segment)} {segment['text']}"
-        for segment in sichtbare_segmente(transkript, doppelte_zeigen)
+        for segment in sichtbare_segmente(transkript, doppelte_zeigen, unsichere_zeigen)
     ]
     return "\n".join(lines) + "\n"
 
 
-def transkript_markdown(besprechung: dict, transkript: dict, doppelte_zeigen: bool = False) -> str:
+def transkript_markdown(
+    besprechung: dict, transkript: dict, doppelte_zeigen: bool = False, unsichere_zeigen: bool = False
+) -> str:
     lines = [f"# {titel_text(besprechung)}", "", datum_text(besprechung["erstellt_am"]), ""]
-    for segment in sichtbare_segmente(transkript, doppelte_zeigen):
+    for segment in sichtbare_segmente(transkript, doppelte_zeigen, unsichere_zeigen):
         lines += [f"**{_praefix(segment)}** {segment['text']}", ""]
     return "\n".join(lines)
 

@@ -224,14 +224,13 @@
       if (needle) url.searchParams.set("q", suchfeld.value.trim());
       else url.searchParams.delete("q");
       window.history.replaceState(null, "", url);
-      const doppelteLink = document.querySelector(".hinweis-doppelt a");
-      if (doppelteLink) {
-        // Showing or hiding the doppelte Ich segments keeps the current search.
-        const ziel = new URL(doppelteLink.href);
+      document.querySelectorAll(".hinweis-doppelt a, .hinweis-unsicher a").forEach(function (link) {
+        // Showing or hiding the doppelte Ich or unsichere segments keeps the current search.
+        const ziel = new URL(link.href);
         if (needle) ziel.searchParams.set("q", suchfeld.value.trim());
         else ziel.searchParams.delete("q");
-        doppelteLink.href = ziel.pathname + ziel.search;
-      }
+        link.href = ziel.pathname + ziel.search;
+      });
     }
 
     nachAustausch = function () { sammeln(); anwenden(); };
@@ -359,10 +358,13 @@
     if (!bereich) return;
     if (liveHolt) { liveNochmal = true; return; }
     liveHolt = true;
-    const doppelte = new URLSearchParams(window.location.search).get("doppelte") === "zeigen";
+    const parameter = new URLSearchParams(window.location.search);
+    const zeigen = ["doppelte", "unsichere"].filter(function (name) {
+      return parameter.get(name) === "zeigen";
+    }).map(function (name) { return name + "=zeigen"; });
     fetch(
       "/besprechungen/" + encodeURIComponent(bereich.dataset.liveBereich) + "/live" +
-        (doppelte ? "?doppelte=zeigen" : ""),
+        (zeigen.length ? "?" + zeigen.join("&") : ""),
       { cache: "no-store" }
     )
       .then(function (response) {

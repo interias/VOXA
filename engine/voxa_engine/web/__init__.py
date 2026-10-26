@@ -78,7 +78,7 @@ def besprechungen_liste(request: Request, ausgewaehlt: str = "") -> HTMLResponse
     "/besprechungen/{besprechung_id}", response_class=HTMLResponse, include_in_schema=False
 )
 def besprechung_seite(
-    request: Request, besprechung_id: str, q: str = "", doppelte: str = ""
+    request: Request, besprechung_id: str, q: str = "", doppelte: str = "", unsichere: str = ""
 ) -> HTMLResponse:
     pipeline = _pipeline(request)
     besprechungen = pipeline.liste()
@@ -106,6 +106,7 @@ def besprechung_seite(
         q.strip(),
         pipeline.erneut_transkribierbar(besprechung_id),
         doppelte_zeigen=doppelte == "zeigen",
+        unsichere_zeigen=unsichere == "zeigen",
         live=live,
     )
     return _html(
@@ -116,7 +117,9 @@ def besprechung_seite(
 @router.get(
     "/besprechungen/{besprechung_id}/live", response_class=HTMLResponse, include_in_schema=False
 )
-def besprechung_live(request: Request, besprechung_id: str, doppelte: str = "") -> HTMLResponse:
+def besprechung_live(
+    request: Request, besprechung_id: str, doppelte: str = "", unsichere: str = ""
+) -> HTMLResponse:
     """The growing part of the detail page, fetched by voxa.js when another Abschnitt is transcribed."""
     pipeline = _pipeline(request)
     try:
@@ -126,7 +129,7 @@ def besprechung_live(request: Request, besprechung_id: str, doppelte: str = "") 
         live = pipeline.live_transkript(besprechung_id)
     except BesprechungError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
-    return _html(seiten.live_bereich(besprechung, live, "", doppelte == "zeigen"))
+    return _html(seiten.live_bereich(besprechung, live, "", doppelte == "zeigen", unsichere == "zeigen"))
 
 
 @router.get("/hochladen", response_class=HTMLResponse, include_in_schema=False)
@@ -164,7 +167,7 @@ def diagnose_seite(request: Request) -> HTMLResponse:
 
 @router.get("/api/besprechungen/{besprechung_id}/transkript.{endung}")
 def transkript_herunterladen(
-    request: Request, besprechung_id: str, endung: str, doppelte: str = ""
+    request: Request, besprechung_id: str, endung: str, doppelte: str = "", unsichere: str = ""
 ) -> Response:
     if endung not in DOWNLOAD_FORMATE:
         raise HTTPException(status_code=404, detail="Unbekanntes Format.")
@@ -176,7 +179,7 @@ def transkript_herunterladen(
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
     media_type, render = DOWNLOAD_FORMATE[endung]
     return Response(
-        render(besprechung, transkript, doppelte == "zeigen"),
+        render(besprechung, transkript, doppelte == "zeigen", unsichere == "zeigen"),
         media_type=media_type,
         headers={
             "Content-Disposition": f'attachment; filename="{dateiname(besprechung, endung)}"'
