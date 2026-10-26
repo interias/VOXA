@@ -103,11 +103,12 @@ Einstellungen über Umgebungsvariablen oder eine `.env` neben `compose.yml`:
 | `VOXA_VOCABULARY` | leer | Fachbegriffe, durch Komma getrennt; belegt beim ersten Start die Fachbegriff-Liste vor (danach `GET/PUT /api/fachbegriffe`), die als Prompt an speaches geht |
 | `VOXA_ENGINE_PORT` | `8080` | Port der Engine auf `127.0.0.1`; bei einem anderen Port im Client unter **Einstellungen** die Engine-URL anpassen (z. B. `http://127.0.0.1:8090`) |
 | `VOXA_SPEACHES_TIMEOUT` | `120` | Wartezeit der Engine auf eine Antwort von speaches, in Sekunden |
-| `VOXA_WORK_DIR` | leer (`/data/audio`) | Pfad im Container für das Audio laufender Besprechungen; muss in einem Volume liegen, sonst geht das Audio beim Neuanlegen des Containers verloren |
+| `VOXA_AUDIO_AUFBEWAHRUNG_TAGE` | `7` | Tage, die das Audio nach dem fertigen Transkript erhalten bleibt; `0` = sofort löschen |
+| `VOXA_WORK_DIR` | leer (`/data/audio`) | Pfad im Container für das Audio der Besprechungen; muss in einem Volume liegen, sonst geht das Audio beim Neuanlegen des Containers verloren |
 | `VOXA_ALLOWED_HOSTS` | leer | Weitere Hostnamen der Engine neben `127.0.0.1` und `localhost`, durch Komma getrennt |
 | `TZ` | `Europe/Berlin` | Zeitzone für Datum und Uhrzeit im Export |
 
-Die Sprache ist fest `de`. Das Modell bleibt nach dem ersten Gebrauch geladen (`STT_MODEL_TTL=-1` in `compose.yml`). Die Datenbank der Engine und das Audio laufender Besprechungen (`/data/audio`) liegen im Volume `voxa_voxa-data`, das Modell im Volume `voxa_hf-hub-cache`. Transkripte bleiben, bis die Besprechung in der Web-UI gelöscht wird. Die Container-Logs rotieren (je Dienst höchstens drei Dateien zu 10 MB).
+Die Sprache ist fest `de`. Das Modell bleibt nach dem ersten Gebrauch geladen (`STT_MODEL_TTL=-1` in `compose.yml`). Die Datenbank der Engine und das Audio der Besprechungen (`/data/audio`) liegen im Volume `voxa_voxa-data`, das Modell im Volume `voxa_hf-hub-cache`. Transkripte bleiben, bis die Besprechung in der Web-UI gelöscht wird. Die Container-Logs rotieren (je Dienst höchstens drei Dateien zu 10 MB).
 
 Die Engine hat keine eigene Anmeldung; die Bindung an `127.0.0.1` bleibt. Für den Betrieb auf einem Server gehört sie hinter einen Reverse-Proxy mit Anmeldung auf demselben Rechner, und der Hostname, unter dem der Proxy sie anbietet, kommt in `VOXA_ALLOWED_HOSTS`. Anfragen an andere Hostnamen beantwortet die Engine mit 400, schreibende Anfragen (`POST`, `PUT`, `PATCH`, `DELETE`) von einer Seite mit anderer Herkunft (`Origin`) mit 403.
 

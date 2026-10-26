@@ -3,8 +3,8 @@
 The client uploads finished Abschnitte of each Spur while the Besprechung runs.
 A single worker thread transcribes them in arrival order (speaches is serial on
 one GPU anyway). `beenden` queues the final step behind all Abschnitte received
-so far: interleave the segments of all Spuren by time, store the Transkript and
-delete all audio of the Besprechung.
+so far: interleave the segments of all Spuren by time and store the Transkript.
+The audio is deleted with it, or kept for the retention (`audio_aufbewahrung_tage`).
 
 Reading a Transkript marks unsichere segments (likely made up by the
 recognition), then doppelte Ich segments: without a headset the
@@ -30,7 +30,8 @@ import sqlite3
 import threading
 import uuid
 from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from datetime import datetime, timedelta, timezone
 from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Protocol
@@ -117,6 +118,9 @@ class BesprechungPipeline:
         *,
         language: str,
         user_id: str,
+        audio_aufbewahrung_tage: int = 0,
+        aufraeum_intervall: float = 3600.0,
+        clock: Callable[[], datetime] | None = None,
     ) -> None:
         self._db = connection
         self._lock = lock
@@ -124,6 +128,12 @@ class BesprechungPipeline:
         self._audio_dir = Path(audio_dir)
         self._language = language
         self._user_id = user_id
+        # Days the audio of a `fertig` Besprechung is kept after its Transkript; 0 = delete at once.
+        self.audio_aufbewahrung_tage = max(0, audio_aufbewahrung_tage)
+        self._aufraeum_intervall = aufraeum_intervall
+        self._clock = clock or (lambda: datetime.now(timezone.utc))
+        self._aufraeumer: threading.Thread | None = None
+        self._beendet = threading.Event()
         self._jobs: queue.Queue[tuple[str, object] | None] = queue.Queue()
         self._subscribers: dict[str, list[queue.Queue[dict]]] = {}
         self._worker: threading.Thread | None = None
@@ -141,11 +151,11 @@ class BesprechungPipeline:
     def start(self) -> None:
         """Start the worker and resume work left over from a previous run.
 
-        Audio left behind by a deletion that failed (e.g. a file still open) is
-        removed now: of `fertig`, `abgebrochen` and deleted Besprechungen.
+        Audio left behind by a deletion that failed (e.g. a file still open) or
+        kept past its retention is removed now, and then every `aufraeum_intervall`.
         """
         with self._lock:
-            self._verwaistes_audio_loeschen()
+            self.audio_aufraeumen()
             pending = self._db.execute(
                 """SELECT a.id FROM abschnitte a
                    JOIN spuren s ON s.id = a.spur_id
@@ -165,8 +175,17 @@ class BesprechungPipeline:
             target=self._run, name="besprechung-worker", daemon=True
         )
         self._worker.start()
+        if self.audio_aufbewahrung_tage > 0:
+            self._aufraeumer = threading.Thread(
+                target=self._aufraeumen_regelmaessig, name="audio-aufraeumer", daemon=True
+            )
+            self._aufraeumer.start()
 
     def close(self, timeout: float = 5.0) -> None:
+        self._beendet.set()
+        if self._aufraeumer is not None:
+            self._aufraeumer.join(timeout)
+            self._aufraeumer = None
         if self._worker is not None:
             self._jobs.put(None)
             self._worker.join(timeout)
@@ -677,7 +696,7 @@ class BesprechungPipeline:
                 return
             prompt = fachbegriffe_prompt(read_fachbegriffe(self._db))
 
-        # The audio is deleted with the Transkript; keep its envelope for the waveform.
+        # The audio is deleted sooner or later; keep its envelope for the waveform.
         try:
             huellkurve = berechne_huellkurve(audio)
         except Exception:  # the waveform must never fail the Transkript
@@ -803,18 +822,16 @@ class BesprechungPipeline:
                         for position, row in enumerate(ordered)
                     ],
                 )
-                self._db.execute(
-                    """UPDATE abschnitte SET datei = NULL
-                       WHERE spur_id IN (SELECT id FROM spuren WHERE besprechung_id = ?)""",
-                    (besprechung_id,),
-                )
+                if self.audio_aufbewahrung_tage == 0:
+                    self._abschnitt_dateien_vergessen(besprechung_id)
                 self._db.execute(
                     """UPDATE besprechungen SET status = 'fertig',
                        transkript_fertig_am = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
                        WHERE id = ?""",
                     (besprechung_id,),
                 )
-            self._delete_audio(besprechung_id)
+            if self.audio_aufbewahrung_tage == 0:
+                self._delete_audio(besprechung_id)
             self._notify(besprechung_id)
 
     # -- helpers (call with the lock held) -----------------------------------
@@ -849,8 +866,13 @@ class BesprechungPipeline:
             is not None
         )
 
-    def _verwaistes_audio_loeschen(self) -> None:
-        """Audio directories of `fertig`, `abgebrochen` and deleted Besprechungen."""
+    def audio_aufraeumen(self, jetzt: datetime | None = None) -> None:
+        """Delete audio directories that are no longer wanted (call with the lock held).
+
+        Of deleted and `abgebrochen` Besprechungen at once; of `fertig` ones once
+        `transkript_fertig_am` plus the retention is reached at `jetzt`.
+        """
+        jetzt = jetzt or self._clock()
         try:
             directories = [path for path in self._audio_dir.iterdir() if path.is_dir()]
         except OSError:
@@ -859,10 +881,62 @@ class BesprechungPipeline:
             if not _BESPRECHUNG_ID.fullmatch(directory.name):
                 continue  # not ours: the work directory is configurable
             row = self._db.execute(
-                "SELECT status FROM besprechungen WHERE id = ?", (directory.name,)
+                "SELECT status, transkript_fertig_am FROM besprechungen WHERE id = ?",
+                (directory.name,),
             ).fetchone()
-            if row is None or row["status"] in ("fertig", "abgebrochen"):
+            if row is None or row["status"] == "abgebrochen":
                 self._delete_audio(directory.name)
+            elif row["status"] == "fertig":
+                bis = self._audio_bis(row["transkript_fertig_am"])
+                if bis is None or jetzt >= bis:
+                    with self._db:
+                        self._abschnitt_dateien_vergessen(directory.name)
+                    self._delete_audio(directory.name)
+
+    def _aufraeumen_regelmaessig(self) -> None:
+        while not self._beendet.wait(self._aufraeum_intervall):
+            try:
+                with self._lock:
+                    self.audio_aufraeumen()
+            except Exception:  # the next round tries again
+                logger.exception("Cleaning up audio failed")
+
+    def _audio_bis(self, transkript_fertig_am: str | None) -> datetime | None:
+        """End of the retention of a Transkript done at the given time; None = no retention."""
+        if self.audio_aufbewahrung_tage == 0 or not transkript_fertig_am:
+            return None
+        fertig = datetime.strptime(transkript_fertig_am, "%Y-%m-%dT%H:%M:%SZ").replace(
+            tzinfo=timezone.utc
+        )
+        return fertig + timedelta(days=self.audio_aufbewahrung_tage)
+
+    def audio_bis(self, besprechung_id: str) -> str | None:
+        """`YYYY-MM-DDTHH:MM:SSZ` until which the audio of a `fertig` Besprechung is kept.
+
+        None when there is no audio any more (decided by the file system: a
+        directory that is gone, or empty, holds nothing a Transkript could be
+        made from) or the retention is 0. Also tells whether audio exists at all.
+        """
+        with self._lock:
+            row = self._require(besprechung_id)
+            if row["status"] != "fertig":
+                return None
+            directory = self._audio_dir / besprechung_id
+            try:
+                vorhanden = any(directory.iterdir())
+            except OSError:
+                return None
+            bis = self._audio_bis(row["transkript_fertig_am"])
+            if not vorhanden or bis is None:
+                return None
+            return bis.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    def _abschnitt_dateien_vergessen(self, besprechung_id: str) -> None:
+        self._db.execute(
+            """UPDATE abschnitte SET datei = NULL
+               WHERE spur_id IN (SELECT id FROM spuren WHERE besprechung_id = ?)""",
+            (besprechung_id,),
+        )
 
     def _delete_audio(self, besprechung_id: str) -> None:
         directory = self._audio_dir / besprechung_id

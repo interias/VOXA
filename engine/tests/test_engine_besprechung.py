@@ -8,7 +8,9 @@ import sqlite3
 import struct
 import threading
 import time
+import uuid
 import wave
+from datetime import datetime, timedelta, timezone
 
 from fastapi.testclient import TestClient
 
@@ -55,6 +57,7 @@ def make_config(tmp_path, **overrides) -> EngineConfig:
     values = {
         "database_path": tmp_path / "data" / "engine.sqlite3",
         "vocabulary": ("Kubernetes", "VOXA"),
+        "audio_aufbewahrung_tage": 0,  # tests of the retention set it
     }
     values.update(overrides)
     return EngineConfig(**values)
@@ -1337,3 +1340,119 @@ def test_an_existing_database_gets_the_confidence_columns_and_its_transkripte_lo
         ("Vielen Dank!", True),
     ]
     assert db.execute("SELECT COUNT(*) FROM transkript_segmente").fetchone()[0] == 4  # nothing deleted
+
+
+# -- Audio-Aufbewahrung --------------------------------------------------------
+
+
+def fertig_mit_audio(tmp_path, tage=7):
+    client, app = make_client(tmp_path, audio_aufbewahrung_tage=tage)
+    besprechung_id = client.post("/api/besprechungen").json()["id"]
+    upload_fixture(client, besprechung_id)
+    client.post(f"/api/besprechungen/{besprechung_id}/beenden")
+    app.state.besprechungen.wait_idle()
+    return client, app, besprechung_id, tmp_path / "data" / "audio" / besprechung_id
+
+
+def fertig_am(app, besprechung_id) -> datetime:
+    row = app.state.database.execute(
+        "SELECT transkript_fertig_am FROM besprechungen WHERE id = ?", (besprechung_id,)
+    ).fetchone()
+    return datetime.strptime(row[0], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+
+
+def test_audio_is_kept_until_the_retention_is_over(tmp_path):
+    client, app, besprechung_id, audio_dir = fertig_mit_audio(tmp_path)
+    pipeline = app.state.besprechungen
+    fertig = fertig_am(app, besprechung_id)
+
+    assert client.get(f"/api/besprechungen/{besprechung_id}").json()["status"] == "fertig"
+    assert sorted(path.name for path in audio_dir.iterdir()) == sorted(SEGMENTS)
+    assert pipeline.audio_bis(besprechung_id) == (fertig + timedelta(days=7)).strftime(
+        "%Y-%m-%dT%H:%M:%SZ"
+    )
+
+    with app.state.database_lock:
+        pipeline.audio_aufraeumen(fertig + timedelta(days=7) - timedelta(seconds=1))
+    assert audio_dir.exists()
+
+    with app.state.database_lock:
+        pipeline.audio_aufraeumen(fertig + timedelta(days=7))
+    assert not audio_dir.exists()
+    assert pipeline.audio_bis(besprechung_id) is None
+    files = app.state.database.execute("SELECT datei FROM abschnitte").fetchall()
+    assert [row["datei"] for row in files] == [None] * 4
+    assert client.get(f"/api/besprechungen/{besprechung_id}/transkript").status_code == 200
+
+
+def test_retention_of_zero_deletes_the_audio_at_once(tmp_path):
+    client, app, besprechung_id, audio_dir = fertig_mit_audio(tmp_path, tage=0)
+
+    assert not audio_dir.exists()
+    assert app.state.besprechungen.audio_bis(besprechung_id) is None
+
+
+def test_loeschen_and_abbrechen_delete_kept_audio_at_once(tmp_path):
+    client, app, besprechung_id, audio_dir = fertig_mit_audio(tmp_path)
+    assert audio_dir.exists()
+    assert client.delete(f"/api/besprechungen/{besprechung_id}").status_code == 204
+    assert not audio_dir.exists()
+
+    other = client.post("/api/besprechungen").json()["id"]
+    upload(client, other, "eigene", 0, 0.0, EIGENE[0])
+    app.state.besprechungen.wait_idle()
+    assert client.post(f"/api/besprechungen/{other}/abbrechen").status_code == 200
+    assert not (tmp_path / "data" / "audio" / other).exists()
+
+
+def test_cleanup_on_start_removes_audio_past_retention_and_of_deleted_besprechungen(tmp_path):
+    client, app, besprechung_id, audio_dir = fertig_mit_audio(tmp_path)
+    fertig = fertig_am(app, besprechung_id)
+    orphan = audio_dir.parent / uuid.uuid4().hex
+    orphan.mkdir()
+    (orphan / "eigene-00000.wav").write_bytes(b"x")
+    pipeline = app.state.besprechungen
+
+    def started(jetzt):
+        neu = besprechung_modul.BesprechungPipeline(
+            app.state.database, app.state.database_lock, FakeTranscriber(), audio_dir.parent,
+            language="de", user_id=app.state.user_id, audio_aufbewahrung_tage=7,
+            aufraeum_intervall=3600, clock=lambda: jetzt,
+        )
+        neu.start()
+        neu.close()
+
+    started(fertig + timedelta(days=6))
+    assert audio_dir.exists() and not orphan.exists()
+    started(fertig + timedelta(days=8))
+    assert not audio_dir.exists()
+    assert pipeline.audio_bis(besprechung_id) is None
+
+
+def test_periodic_cleanup_runs_without_waiting_an_hour(tmp_path):
+    client, app, besprechung_id, audio_dir = fertig_mit_audio(tmp_path)
+    fertig = fertig_am(app, besprechung_id)
+    jetzt = [fertig + timedelta(days=1)]
+    neu = besprechung_modul.BesprechungPipeline(
+        app.state.database, app.state.database_lock, FakeTranscriber(), audio_dir.parent,
+        language="de", user_id=app.state.user_id, audio_aufbewahrung_tage=7,
+        aufraeum_intervall=0.01, clock=lambda: jetzt[0],
+    )
+    neu.start()
+    try:
+        time.sleep(0.1)
+        assert audio_dir.exists()
+        jetzt[0] = fertig + timedelta(days=8)
+        for _ in range(500):
+            if not audio_dir.exists():
+                break
+            time.sleep(0.01)
+        assert not audio_dir.exists()
+    finally:
+        neu.close()
+
+
+def test_config_reads_audio_aufbewahrung_tage():
+    assert EngineConfig.from_env({}).audio_aufbewahrung_tage == 7
+    assert EngineConfig.from_env({"VOXA_AUDIO_AUFBEWAHRUNG_TAGE": "0"}).audio_aufbewahrung_tage == 0
+    assert EngineConfig.from_env({"VOXA_AUDIO_AUFBEWAHRUNG_TAGE": "30"}).audio_aufbewahrung_tage == 30

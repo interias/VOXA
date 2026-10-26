@@ -17,6 +17,7 @@ from ..besprechung import TITEL_MAX
 from .export import (
     dauer_text,
     datum_text,
+    lokale_zeit,
     sichtbare_segmente,
     stand_text,
     titel_text,
@@ -215,6 +216,13 @@ def status_html(besprechung: dict) -> str:
     elif status == "wird_transkribiert":
         inhalt += _fortschritt(besprechung)
     return f'<span class="status status--{e(status)}"{live}>{inhalt}</span>'
+
+
+def _audio_stand(audio_bis: str | None) -> str:
+    """What is left of the audio of a `fertig` Besprechung: `audio_bis` is None once it is gone."""
+    if audio_bis is None:
+        return "Audio gelöscht"
+    return f"Audio bis {lokale_zeit(audio_bis).strftime('%d.%m.')} aufbewahrt"
 
 
 def _ist_gemischt(besprechung: dict) -> bool:
@@ -561,6 +569,7 @@ def besprechung_detail(
     doppelte_zeigen: bool = False,
     unsichere_zeigen: bool = False,
     live: dict | None = None,
+    audio_bis: str | None = None,
 ) -> str:
     status = besprechung["status"]
     basis = f'/api/besprechungen/{e(besprechung["id"])}'
@@ -599,7 +608,7 @@ def besprechung_detail(
             for s in sichtbare_segmente(transkript, doppelte_zeigen, unsichere_zeigen)
             if suche and suche.lower() in s["text"].lower()
         )
-        hauptteil = f"""<p class="hinweis-ok">{icon("haken")}Audio nach dem Transkribieren gelöscht</p>
+        hauptteil = f"""<p class="hinweis-ok">{icon("haken")}{e(_audio_stand(audio_bis))}</p>
 {_suchleiste(suche, treffer, doppelte_zeigen, unsichere_zeigen)}
 {_wellenform(wellenform)}
 {_spur_ohne_text_hinweis(besprechung, transkript)}
@@ -685,7 +694,16 @@ def nicht_gefunden(text: str = "Diese Besprechung gibt es nicht.") -> str:
 # -- Hochladen ---------------------------------------------------------------
 
 
-def hochladen() -> str:
+def _aufbewahrung_text(tage: int) -> str:
+    if tage == 0:
+        return "Das Audio wird gelöscht, sobald das Transkript fertig ist."
+    return (
+        f"Die hochgeladene Datei wird nach dem Umwandeln gelöscht, ihr Audio bleibt nach dem Transkript "
+        f"{tage} {'Tag' if tage == 1 else 'Tage'} erhalten."
+    )
+
+
+def hochladen(aufbewahrung_tage: int = 0) -> str:
     """Upload form; voxa.js drives upload, Umwandlung and Transkript progress."""
     schritte = "".join(
         f"""<li class="schritt" data-schritt="{key}" data-zustand="wartet">
@@ -701,7 +719,7 @@ def hochladen() -> str:
     )
     return f"""<section class="karte schmal hochladen" data-hochladen>
 <h1>Aufnahme hochladen</h1>
-<p class="meta">Eine MP4-, WAV- oder M4A-Datei, zum Beispiel aus Teams, wird zu einer Besprechung mit Gemischter Spur: ein Transkript in einer Spalte, ohne Zuordnung zu Sprechern. Das Audio wird gelöscht, sobald das Transkript fertig ist.</p>
+<p class="meta">Eine MP4-, WAV- oder M4A-Datei, zum Beispiel aus Teams, wird zu einer Besprechung mit Gemischter Spur: ein Transkript in einer Spalte, ohne Zuordnung zu Sprechern. {e(_aufbewahrung_text(aufbewahrung_tage))}</p>
 <form class="formular" data-hochladen-formular>
 <input id="datei" class="datei sr-only" type="file" name="datei" accept="{ERLAUBTE_DATEIEN}">
 <label class="ablage" for="datei" data-ablage>
@@ -819,7 +837,7 @@ def diagnose(
 <h2 class="versal">Speicher</h2>
 <dl class="werte">
 <dt>Datenbank</dt><dd class="pfad">{e(database_path)}</dd>
-<dt>Audio bis zum Transkript</dt><dd class="pfad">{e(audio_dir)}</dd>
+<dt>Audio</dt><dd class="pfad">{e(audio_dir)}</dd>
 </dl>
 </section>
 <section class="karte">

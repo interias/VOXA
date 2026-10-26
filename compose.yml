@@ -64,6 +64,7 @@ services:
       VOXA_LANGUAGE: de
       VOXA_VOCABULARY: ${VOXA_VOCABULARY:-}
       VOXA_DATABASE_PATH: /data/voxa-engine.sqlite3
+      VOXA_AUDIO_AUFBEWAHRUNG_TAGE: ${VOXA_AUDIO_AUFBEWAHRUNG_TAGE:-7}
       # Empty: audio under /data/audio, next to the database.
       VOXA_WORK_DIR: ${VOXA_WORK_DIR:-}
       # Host names besides 127.0.0.1/localhost, comma-separated (reverse proxy).

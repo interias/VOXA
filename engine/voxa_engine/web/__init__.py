@@ -108,6 +108,7 @@ def besprechung_seite(
         doppelte_zeigen=doppelte == "zeigen",
         unsichere_zeigen=unsichere == "zeigen",
         live=live,
+        audio_bis=pipeline.audio_bis(besprechung_id),
     )
     return _html(
         seiten.seite(titel_text(besprechung), "besprechungen", inhalt, seitenleiste=leiste)
@@ -133,8 +134,9 @@ def besprechung_live(
 
 
 @router.get("/hochladen", response_class=HTMLResponse, include_in_schema=False)
-def hochladen_seite() -> HTMLResponse:
-    return _html(seiten.seite("Hochladen", "hochladen", seiten.hochladen()))
+def hochladen_seite(request: Request) -> HTMLResponse:
+    tage = _pipeline(request).audio_aufbewahrung_tage
+    return _html(seiten.seite("Hochladen", "hochladen", seiten.hochladen(tage)))
 
 
 @router.get("/fachbegriffe", response_class=HTMLResponse, include_in_schema=False)

@@ -46,6 +46,7 @@ def aufnahmen(tmp_path_factory) -> dict[str, bytes]:
 
 
 def make_client(tmp_path, **overrides):
+    overrides.setdefault("audio_aufbewahrung_tage", 0)  # tests of the retention set it
     config = EngineConfig(database_path=tmp_path / "data" / "engine.sqlite3", **overrides)
     app = create_app(config, FakeTranscriber(segments_for=segments_for))
     app.state.hochladen.abschnitt_sekunden = 1
@@ -119,7 +120,7 @@ def test_upload_becomes_gemischte_spur_with_one_column(tmp_path, aufnahmen, endu
 
     page = client.get(f"/besprechungen/{besprechung_id}").text
     assert "transkript transkript--eine" in page and "GEGENÜBER" not in page
-    assert "Audio nach dem Transkribieren gelöscht" in page
+    assert "Audio gelöscht" in page
 
 
 def test_rejected_format_and_wrong_besprechung(tmp_path, aufnahmen):
@@ -375,3 +376,18 @@ def test_finished_umwandlung_is_forgotten(tmp_path, aufnahmen):
     assert client.get(f"/api/besprechungen/{besprechung_id}").json()["status"] == "fertig"
     assert besprechung_id not in app.state.hochladen._threads
     assert besprechung_id not in app.state.hochladen._umwandlungen
+
+
+def test_upload_keeps_its_abschnitt_files_but_not_the_original(tmp_path, aufnahmen):
+    client, app = make_client(tmp_path, audio_aufbewahrung_tage=7)
+    besprechung_id = anlegen(client)
+
+    assert hochladen(client, besprechung_id, aufnahmen[".wav"], "Teams Termin.wav").status_code == 202
+    fertig_warten(app, besprechung_id)
+
+    verzeichnis = app.state.config.audio_dir / besprechung_id
+    assert sorted(path.name for path in verzeichnis.iterdir()) == [
+        "gemischt-00000.wav", "gemischt-00001.wav", "gemischt-00002.wav",
+    ]
+    page = client.get(f"/besprechungen/{besprechung_id}").text
+    assert "Audio bis " in page and "aufbewahrt" in page

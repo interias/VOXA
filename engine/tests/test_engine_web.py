@@ -58,8 +58,13 @@ SEGMENTS = {
 }
 
 
-def make_client(tmp_path, transcriber=None):
-    config = EngineConfig(database_path=tmp_path / "data" / "engine.sqlite3", vocabulary=("Kubernetes", "VOXA"))
+def make_client(tmp_path, transcriber=None, **overrides):
+    overrides.setdefault("audio_aufbewahrung_tage", 0)  # tests of the retention set it
+    config = EngineConfig(
+        database_path=tmp_path / "data" / "engine.sqlite3",
+        vocabulary=("Kubernetes", "VOXA"),
+        **overrides,
+    )
     app = create_app(config, transcriber or FakeTranscriber(segments_for=SEGMENTS.__getitem__))
     return TestClient(app, base_url="http://127.0.0.1"), app
 
@@ -248,7 +253,7 @@ def test_transkript_page_has_two_spuren_columns(tmp_path):
     assert '<span class="versal spur--gegenueber">GEGENÜBER</span>' in page
     assert "Ich · Mikrofon" in page and "Gegenüber · Systemaudio" in page
     assert "Transkript kopieren" in page
-    assert "Audio nach dem Transkribieren gelöscht" in page
+    assert "Audio gelöscht" in page
     assert f'href="/api/besprechungen/{besprechung["id"]}/transkript.md"' in page
     assert f'href="/api/besprechungen/{besprechung["id"]}/transkript.txt"' in page
     assert 'aria-label="Im Transkript suchen"' in page
@@ -1611,3 +1616,24 @@ def test_script_swaps_the_list_when_a_status_changes_but_reloads_the_page_of_its
         statusId=laufend["id"], statusNeu="wird_transkribiert", phasen=["status"],
     )
     assert eigene["neuGeladen"] == 1 and eigene["fetchesNachStatus"] == []
+
+
+def test_detail_page_names_the_state_of_the_audio(tmp_path):
+    from datetime import datetime, timedelta, timezone
+
+    client, app = make_client(tmp_path, audio_aufbewahrung_tage=7)
+    besprechung = fertige_besprechung(client, app)
+    fertig = datetime.strptime(besprechung["transkript_fertig_am"], "%Y-%m-%dT%H:%M:%SZ").replace(
+        tzinfo=timezone.utc
+    )
+    datum = (fertig + timedelta(days=7)).astimezone().strftime("%d.%m.")
+
+    page = client.get(f"/besprechungen/{besprechung['id']}").text
+    assert f"Audio bis {datum} aufbewahrt" in page
+
+    with app.state.database_lock:
+        app.state.besprechungen.audio_aufraeumen(fertig + timedelta(days=8))
+    page = client.get(f"/besprechungen/{besprechung['id']}").text
+    assert "Audio gelöscht" in page and "aufbewahrt" not in page
+
+    assert "7 Tage erhalten" in client.get("/hochladen").text

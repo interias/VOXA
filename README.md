@@ -14,7 +14,7 @@ VOXA besteht aus zwei Teilen, die über HTTP sprechen ([ADR 0001](docs/adr/0001-
 - **Client** (`client/`, Windows, Python): Diktat-Hotkey per Low-Level-Hook ([ADR 0003](docs/adr/0003-diktat-hotkey-per-low-level-hook.md)), Aufnahme, Einfügen, Tray-Symbol und Einstellungen. Die Besprechung nimmt der Aufnahme-Helfer `VoxaCapture.exe` auf, ein kleines C#-Programm auf dem .NET Framework 4.8 ([ADR 0004](docs/adr/0004-besprechung-in-zwei-spuren-per-nativem-aufnahme-helfer.md), [client/capture/README.md](client/capture/README.md)).
 - **Engine** (`engine/`, Docker Compose): VOXA-Engine mit API und Web-UI sowie [speaches](https://github.com/speaches-ai/speaches) für die Spracherkennung (faster-whisper `large-v3-turbo`). Sie läuft unter der Docker Engine in WSL2 mit GPU ([ADR 0002](docs/adr/0002-docker-engine-in-wsl2.md)).
 
-Das Audio einer Besprechung wird gelöscht, sobald ihr Transkript fertig ist.
+Das Audio einer Besprechung bleibt nach dem fertigen Transkript 7 Tage erhalten (`VOXA_AUDIO_AUFBEWAHRUNG_TAGE`, `0` = sofort löschen); danach löscht die Engine es selbst.
 
 ## Repository holen
 
@@ -33,7 +33,7 @@ Die vollständige Anleitung (WSL2, Docker Engine, NVIDIA Container Toolkit) steh
 docker compose -f compose.yml -f compose.gpu.yml up -d
 ```
 
-Ohne GPU genügt `docker compose up -d` (deutlich langsamer). Die Engine ist nur von diesem Rechner aus erreichbar, die Web-UI unter <http://127.0.0.1:8080>. Die Einstellungen der Engine (`VOXA_STT_MODEL`, `VOXA_VOCABULARY`, `VOXA_ENGINE_PORT`, `VOXA_SPEACHES_TIMEOUT`, `VOXA_WORK_DIR`, `VOXA_ALLOWED_HOSTS`, `TZ`) stehen in [.env.example](.env.example) und in [docs/setup-wsl2.md](docs/setup-wsl2.md#4-engine-starten). Wer `VOXA_ENGINE_PORT` ändert, trägt im Client unter **Einstellungen** die passende Engine-URL ein (z. B. `http://127.0.0.1:8090`); **Web-UI öffnen** folgt dieser URL.
+Ohne GPU genügt `docker compose up -d` (deutlich langsamer). Die Engine ist nur von diesem Rechner aus erreichbar, die Web-UI unter <http://127.0.0.1:8080>. Die Einstellungen der Engine (`VOXA_STT_MODEL`, `VOXA_VOCABULARY`, `VOXA_ENGINE_PORT`, `VOXA_SPEACHES_TIMEOUT`, `VOXA_AUDIO_AUFBEWAHRUNG_TAGE`, `VOXA_WORK_DIR`, `VOXA_ALLOWED_HOSTS`, `TZ`) stehen in [.env.example](.env.example) und in [docs/setup-wsl2.md](docs/setup-wsl2.md#4-engine-starten). Wer `VOXA_ENGINE_PORT` ändert, trägt im Client unter **Einstellungen** die passende Engine-URL ein (z. B. `http://127.0.0.1:8090`); **Web-UI öffnen** folgt dieser URL.
 
 Die Engine hat keine eigene Anmeldung und ist nur über `127.0.0.1` erreichbar. Auf einem Server gehört sie hinter einen Reverse-Proxy mit Anmeldung; dessen Hostname kommt in `VOXA_ALLOWED_HOSTS`. Andere Hostnamen weist die Engine mit 400 ab, schreibende Anfragen von Seiten fremder Herkunft (Origin) mit 403.
 
@@ -83,7 +83,7 @@ Nach dem Beenden meldet der Client „Transkript fertig“ bzw. „Transkript fe
 
 **Web-UI öffnen** im Tray-Menü führt zu <http://127.0.0.1:8080>: Besprechungen mit Transkript und Export, **Hochladen** einer vorhandenen Aufnahme, Fachbegriffe und Diagnose. Die Liste aktualisiert sich selbst (neue Besprechungen und Statuswechsel erscheinen ohne Neuladen, eine laufende Suche bleibt); ihre Suche findet Besprechungen über Titel und Transkript; den Titel änderst du mit dem Stift-Knopf neben der Überschrift. Hat das Besprechungs-Mikrofon ohne Headset das Gegenüber mit aufgenommen, blendet die Detailansicht diese doppelten Ich-Segmente aus; der Hinweis darüber zeigt sie auf Wunsch wieder an. Kopieren und Herunterladen folgen der Anzeige: Ausgeblendetes lassen sie weg. Läuft eine Besprechung noch, zeigt die Detailansicht das bisher transkribierte Transkript mit dem Hinweis „Live“ und ergänzt es selbst, sobald ein weiterer Abschnitt fertig ist (etwa ein bis zwei Minuten nach dem Gesprochenen); „Stand bis HH:MM kopieren“ kopiert den bisherigen Stand, Herunterladen gibt es erst beim fertigen Transkript.
 
-Transkripte bleiben in der Engine, bis du die Besprechung löschst. Gelöscht wird mit dem Löschknopf in der Detailansicht der Besprechung; das Löschen ist endgültig und entfernt Transkript, Wellenform und noch vorhandenes Audio.
+Transkripte bleiben in der Engine, bis du die Besprechung löschst. Gelöscht wird mit dem Löschknopf in der Detailansicht der Besprechung; das Löschen ist endgültig und entfernt Transkript, Wellenform und noch vorhandenes Audio sofort.
 
 Der Tooltip des Tray-Symbols zeigt, ob die Engine erreichbar ist („VOXA – Engine erreichbar“ bzw. „VOXA – Engine nicht erreichbar“). „VOXA – Engine erreichbar, Modell fehlt“ heißt: speaches lädt das Modell noch (erster Start, siehe [docs/setup-wsl2.md](docs/setup-wsl2.md#4-engine-starten)).
 
