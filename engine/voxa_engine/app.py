@@ -136,6 +136,7 @@ def create_app(
         config.audio_dir,
         language=config.language,
         user_id=user_id,
+        audio_aufbewahrung_tage=config.audio_aufbewahrung_tage,
     )
     hochladen = Hochladen(
         pipeline, config.audio_dir, ffmpeg=config.ffmpeg, ffprobe=config.ffprobe

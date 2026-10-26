@@ -21,12 +21,14 @@ class EngineConfig:
     work_dir: Path | None = None
     ffmpeg: str = "ffmpeg"
     ffprobe: str = "ffprobe"
+    # Days the audio of a finished Besprechung is kept after its Transkript; 0 = delete at once.
+    audio_aufbewahrung_tage: int = 7
     # Host names besides 127.0.0.1/localhost under which the engine answers.
     allowed_hosts: tuple[str, ...] = ()
 
     @property
     def audio_dir(self) -> Path:
-        """Where Besprechung audio lives until its Transkript is done."""
+        """Where Besprechung audio lives, until its Transkript is done and the retention is over."""
         if self.work_dir is not None:
             return self.work_dir
         return Path(self.database_path).parent / "audio"
@@ -55,5 +57,6 @@ class EngineConfig:
             work_dir=Path(env["VOXA_WORK_DIR"]) if env.get("VOXA_WORK_DIR") else None,
             ffmpeg=env.get("VOXA_FFMPEG") or "ffmpeg",
             ffprobe=env.get("VOXA_FFPROBE") or "ffprobe",
+            audio_aufbewahrung_tage=int(env.get("VOXA_AUDIO_AUFBEWAHRUNG_TAGE", "7")),
             allowed_hosts=allowed_hosts,
         )

@@ -665,7 +665,7 @@
           meldung.textContent = "Wird transkribiert …";
         } else if (snapshot.status === "fertig") {
           schritt("transkribieren", 100, "fertig");
-          ende("Das Transkript ist fertig. Das Audio ist gelöscht.", true);
+          ende("Das Transkript ist fertig.", true);
         } else if (snapshot.status === "fehler") {
           ende(snapshot.fehlergrund || "Das Transkript konnte nicht erstellt werden.", false);
         } else if (snapshot.status === "abgebrochen") {
