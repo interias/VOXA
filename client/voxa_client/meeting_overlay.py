@@ -98,6 +98,7 @@ class MeetingOverlay:
         self._upload = ""
         self._notice: str | None = None
         self._problem: str | None = None
+        self._silent: dict[str, str] = {}  # Spur -> text of its Stumm-Warnung
         self._jobs: dict[str, object] = {}
 
         self._user32 = ctypes.WinDLL("user32")
@@ -145,6 +146,7 @@ class MeetingOverlay:
         self._levels = {track: 0.0 for track in TRACKS}
         self._started_at, self._elapsed = time.monotonic(), None
         self._upload, self._notice, self._problem = devices_text(devices), None, None
+        self._silent = {}
         self._show()
         self._jobs["tick"] = self._root.after(TICK_MS, self._tick)
 
@@ -162,6 +164,13 @@ class MeetingOverlay:
         self._jobs["notice"] = self._root.after(NOTICE_MS, self._clear_notice)
         self._draw()
 
+    def silence(self, track: str, text: str | None) -> None:
+        if text is None:
+            self._silent.pop(track, None)
+        else:
+            self._silent[track] = text
+        self._draw()
+
     def problem(self, message: str) -> None:
         self._problem = message
         self._draw()
@@ -175,6 +184,7 @@ class MeetingOverlay:
         self._elapsed = time.monotonic() - self._started_at if self._state == RECORDING else self._elapsed
         self._state, self._title = FINISHING, "Besprechung beendet"
         self._levels = {track: 0.0 for track in TRACKS}
+        self._silent = {}
         self._notice = self._problem = None  # the footer now shows the delivery; problems go into the result
         self._cancel("tick")
         self._cancel("notice")
@@ -301,9 +311,10 @@ class MeetingOverlay:
                                         bar_y + px(4), fill=colours[track], outline="")
             y = bar_y + px(10)
 
-        # footer: hint after a Gerätewechsel, a problem, or the upload state
-        footer = self._notice or self._problem or self._upload
-        colour = c["overlay_fg"] if (self._notice or self._problem) else c["overlay_sub"]
+        # footer: Stumm-Warnung, hint after a Gerätewechsel, a problem, or the upload state
+        warning = " · ".join(self._silent.values()) if self._state == RECORDING else ""
+        footer = warning or self._notice or self._problem or self._upload
+        colour = c["rec"] if warning else c["overlay_fg"] if (self._notice or self._problem) else c["overlay_sub"]
         canvas.create_text(bar_left, y + px(2), anchor="nw", font=self._sub_font, fill=colour,
                            text=self._elide(footer, bar_right - bar_left))
 
@@ -348,6 +359,9 @@ class MeetingScreens:
 
     def device_changed(self, track: str, name: str, message: str) -> None:
         self._dispatch(lambda: self._overlay().device_changed(track, name, message))
+
+    def silence(self, track: str, text: str | None) -> None:
+        self._dispatch(lambda: self._overlay().silence(track, text))
 
     def problem(self, message: str) -> None:
         self._dispatch(lambda: self._overlay().problem(message))
