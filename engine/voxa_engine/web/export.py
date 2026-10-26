@@ -51,8 +51,10 @@ def _praefix(segment: dict) -> str:
 
 
 def sichtbare_segmente(transkript: dict, doppelte_zeigen: bool = False) -> list[dict]:
-    """The segments as the page shows them: the doppelte Ich segments only when shown."""
-    return [s for s in transkript["segmente"] if doppelte_zeigen or not s["doppelt"]]
+    """The segments as the page shows them: never the unsichere ones, the doppelte Ich segments only when shown."""
+    return [
+        s for s in transkript["segmente"] if not s["unsicher"] and (doppelte_zeigen or not s["doppelt"])
+    ]
 
 
 def transkript_text(

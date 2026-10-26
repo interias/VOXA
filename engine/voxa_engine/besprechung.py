@@ -6,7 +6,8 @@ one GPU anyway). `beenden` queues the final step behind all Abschnitte received
 so far: interleave the segments of all Spuren by time, store the Transkript and
 delete all audio of the Besprechung.
 
-Reading a Transkript marks doppelte Ich segments: without a headset the
+Reading a Transkript marks unsichere segments (likely made up by the
+recognition), then doppelte Ich segments: without a headset the
 Besprechungs-Mikrofon picks up the Gegenüber from the Wiedergabegerät. They are
 only filtered when read; the stored segments stay as transcribed.
 
@@ -69,6 +70,19 @@ DOPPELT_VERNEINUNGEN = frozenset(
 DOPPELT_VORSILBEN = frozenset(("über", "vor", "nach", "un", "miss", "gegen", "wieder", "nicht"))
 DOPPELT_MINDEST_STAMM = 4
 
+# A segment is unsicher when the recognition likely made it up. Unsichere
+# segments are hidden like doppelte ones, but stay stored.
+# A loop: the second and later of at least UNSICHER_SCHLEIFE segments in a row of
+# one Spur with the same normalized text.
+UNSICHER_SCHLEIFE = 3
+# A compression ratio above this means the text repeats itself (the threshold
+# faster-whisper uses to detect repetitions).
+UNSICHER_KOMPRESSION = 2.4
+# No speech: no_speech_prob above UNSICHER_KEINE_SPRACHE together with an
+# avg_logprob below UNSICHER_LOGPROB (the combination faster-whisper uses).
+UNSICHER_KEINE_SPRACHE = 0.6
+UNSICHER_LOGPROB = -1.0
+
 _SUFFIX = re.compile(r"\.[A-Za-z0-9]{1,5}")
 _BESPRECHUNG_ID = re.compile(r"[0-9a-f]{32}")  # uuid4().hex, see `anlegen`
 
@@ -114,7 +128,8 @@ class BesprechungPipeline:
         self._subscribers: dict[str, list[queue.Queue[dict]]] = {}
         self._worker: threading.Thread | None = None
         self._umwandlungen: dict[str, Umwandlungsstand] = {}
-        # Doppelte Ich segments per Besprechung: a stored Transkript never changes.
+        # Unsichere and doppelte segments per Besprechung: a stored Transkript never changes.
+        self._unsichere: dict[str, frozenset[int]] = {}
         self._doppelte: dict[str, frozenset[int]] = {}
         # The live Transkript of the last running Besprechung asked for, valid while
         # the number of its transcribed Abschnitte stays the same. Separate from
@@ -389,6 +404,7 @@ class BesprechungPipeline:
                 self._db.execute("DELETE FROM besprechungen WHERE id = ?", (besprechung_id,))
             self._umwandlungen.pop(besprechung_id, None)
             self._subscribers.pop(besprechung_id, None)
+            self._unsichere.pop(besprechung_id, None)
             self._doppelte.pop(besprechung_id, None)
             self._delete_audio(besprechung_id)
 
@@ -407,7 +423,8 @@ class BesprechungPipeline:
             if transkript is None:
                 raise BesprechungError(409, "Das Transkript liegt noch nicht vor.")
             rows = self._db.execute(
-                """SELECT s.art, t.sprecher, t.start, t.end, t.text
+                """SELECT s.art, t.spur_id, t.sprecher, t.start, t.end, t.text,
+                          t.avg_logprob, t.compression_ratio, t.no_speech_prob
                    FROM transkript_segmente t JOIN spuren s ON s.id = t.spur_id
                    WHERE t.transkript_id = ? ORDER BY t.position""",
                 (transkript["id"],),
@@ -422,13 +439,22 @@ class BesprechungPipeline:
                 }
                 for row in rows
             ]
-            # Under the lock, so `loeschen` cannot drop the entry while it is computed.
+            # Under the lock, so `loeschen` cannot drop an entry while it is computed.
+            unsichere = self._unsichere.get(besprechung_id)
             doppelte = self._doppelte.get(besprechung_id)
-            if doppelte is None:
-                doppelte = frozenset(doppelte_ich_segmente(segmente))
+            if unsichere is None or doppelte is None:
+                merkmale = [
+                    {**segment, **_konfidenz(row), "abschnitt_ende": ende}
+                    for segment, row, ende in zip(
+                        segmente, rows, self._abschnitt_enden(besprechung_id, rows)
+                    )
+                ]
+                unsichere, doppelte = map(frozenset, markieren(merkmale))
+                self._unsichere[besprechung_id] = unsichere
                 self._doppelte[besprechung_id] = doppelte
         for index, segment in enumerate(segmente):
             segment["doppelt"] = index in doppelte
+            segment["unsicher"] = index in unsichere
         return {
             "besprechung_id": besprechung_id,
             "erstellt_am": transkript["erstellt_am"],
@@ -439,7 +465,7 @@ class BesprechungPipeline:
         """The Transkript of a running Besprechung as far as it is transcribed.
 
         The same segments as `transkript` once the Besprechung is `fertig`: built
-        with `verzahnen` and `doppelte_ich_segmente`, times rounded as `_abschliessen`
+        with `verzahnen` and `markieren`, times rounded as `_abschliessen`
         stores them. `stand_sekunden` is how far into the Besprechung every Spur is
         transcribed (None while no Spur has a transcribed Abschnitt). Not stored; it
         is computed again only when another Abschnitt has been transcribed.
@@ -462,6 +488,7 @@ class BesprechungPipeline:
             ).fetchall()
             transkribiert = sum(row["transkribiert"] for row in spuren)
             if self._live is None or self._live[0] != (besprechung_id, transkribiert):
+                rows = verzahnen(self._db, besprechung_id)
                 segmente = [
                     {
                         "spur": row["spur"],
@@ -470,11 +497,17 @@ class BesprechungPipeline:
                         "end": round(row["end"], 3),
                         "text": row["text"],
                     }
-                    for row in verzahnen(self._db, besprechung_id)
+                    for row in rows
                 ]
-                doppelte = doppelte_ich_segmente(segmente)
+                unsichere, doppelte = markieren(
+                    [
+                        {**segment, **_konfidenz(row), "abschnitt_ende": row["abschnitt_ende"]}
+                        for segment, row in zip(segmente, rows)
+                    ]
+                )
                 for index, segment in enumerate(segmente):
                     segment["doppelt"] = index in doppelte
+                    segment["unsicher"] = index in unsichere
                 # A Spur that has sent nothing yet does not hold the Stand back.
                 enden = [row["ende"] or 0.0 for row in spuren if row["eingegangen"]]
                 stand = round(min(enden, default=0.0), 3) or None
@@ -674,10 +707,20 @@ class BesprechungPipeline:
                     "DELETE FROM abschnitt_segmente WHERE abschnitt_id = ?", (abschnitt_id,)
                 )
                 self._db.executemany(
-                    """INSERT INTO abschnitt_segmente (abschnitt_id, position, start, end, text)
-                       VALUES (?, ?, ?, ?, ?)""",
+                    """INSERT INTO abschnitt_segmente (abschnitt_id, position, start, end, text,
+                           avg_logprob, compression_ratio, no_speech_prob)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
                     [
-                        (abschnitt_id, position, segment.start, segment.end, segment.text)
+                        (
+                            abschnitt_id,
+                            position,
+                            segment.start,
+                            segment.end,
+                            segment.text,
+                            segment.avg_logprob,
+                            segment.compression_ratio,
+                            segment.no_speech_prob,
+                        )
                         for position, segment in enumerate(result.segments)
                         if segment.text.strip()
                     ],
@@ -741,8 +784,9 @@ class BesprechungPipeline:
                 )
                 self._db.executemany(
                     """INSERT INTO transkript_segmente
-                       (transkript_id, position, spur_id, sprecher, start, end, text)
-                       VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                       (transkript_id, position, spur_id, sprecher, start, end, text,
+                        avg_logprob, compression_ratio, no_speech_prob)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     [
                         (
                             cursor.lastrowid,
@@ -752,6 +796,9 @@ class BesprechungPipeline:
                             round(row["start"], 3),
                             round(row["end"], 3),
                             row["text"],
+                            row["avg_logprob"],
+                            row["compression_ratio"],
+                            row["no_speech_prob"],
                         )
                         for position, row in enumerate(ordered)
                     ],
@@ -823,6 +870,24 @@ class BesprechungPipeline:
         if directory.exists():
             logger.warning("Could not delete audio of Besprechung %s", besprechung_id)
 
+    def _abschnitt_enden(
+        self, besprechung_id: str, rows: Sequence[sqlite3.Row]
+    ) -> list[float | None]:
+        """End of the Abschnitt of each stored Transkript segment, None where it is unknown.
+
+        The Transkript keeps no reference to its Abschnitte. `_abschliessen` stores
+        the rows of `verzahnen` in their order and the Abschnitt segments stay, so
+        they still match position by position, also for a Transkript stored before.
+        If they do not (`spur_id`, `text`), no end is known.
+        """
+        quellen = verzahnen(self._db, besprechung_id)
+        if len(quellen) != len(rows) or any(
+            quelle["spur_id"] != row["spur_id"] or quelle["text"] != row["text"]
+            for quelle, row in zip(quellen, rows)
+        ):
+            return [None] * len(rows)
+        return [quelle["abschnitt_ende"] for quelle in quellen]
+
     def _dauer(self, besprechung_id: str) -> float | None:
         """End of the last Abschnitt with an envelope, in seconds since the start."""
         row = self._db.execute(
@@ -885,23 +950,87 @@ def verzahnen(connection: sqlite3.Connection, besprechung_id: str) -> list[sqlit
 
     Each row has `spur_id`, `spur` (its art), `nummer` (of the Abschnitt),
     `position`, `start` and `end` in seconds since the start of the Besprechung,
-    and `text`. Equal starts follow the order of `SPUREN`, then Abschnitt and
-    position. Reads only what is transcribed so far, so it also serves a running
-    Besprechung. Call with the lock held.
+    `text`, the confidence values (`avg_logprob`, `compression_ratio`,
+    `no_speech_prob`, NULL when not stored) and `abschnitt_ende` (end of its
+    Abschnitt from the envelope, NULL without one). Equal starts follow the
+    order of `SPUREN`, then Abschnitt and position. Reads only what is
+    transcribed so far, so it also serves a running Besprechung. Call with the
+    lock held.
     """
     rows = connection.execute(
         """SELECT s.id AS spur_id, s.art AS spur, a.nummer, g.position,
                   a.start_seconds + g.start AS start,
-                  a.start_seconds + g.end AS end, g.text
+                  a.start_seconds + g.end AS end, g.text,
+                  g.avg_logprob, g.compression_ratio, g.no_speech_prob,
+                  a.start_seconds + h.dauer AS abschnitt_ende
            FROM abschnitt_segmente g
            JOIN abschnitte a ON a.id = g.abschnitt_id
            JOIN spuren s ON s.id = a.spur_id
+           LEFT JOIN abschnitt_huellkurven h ON h.abschnitt_id = a.id
            WHERE s.besprechung_id = ?""",
         (besprechung_id,),
     ).fetchall()
     return sorted(
         rows, key=lambda r: (r["start"], SPUREN.index(r["spur"]), r["nummer"], r["position"])
     )
+
+
+def markieren(segmente: Sequence[Mapping]) -> tuple[set[int], set[int]]:
+    """Indices of the unsichere and of the doppelte segments, in this order.
+
+    An unsicher segment counts only as unsicher: the doppelte Ich segments are
+    found among the others, so an Ich segment is only doppelt by a Gegenüber
+    segment that is shown.
+    """
+    unsichere = unsichere_segmente(segmente)
+    sichtbar = [index for index in range(len(segmente)) if index not in unsichere]
+    doppelte = doppelte_ich_segmente([segmente[index] for index in sichtbar])
+    return unsichere, {sichtbar[index] for index in doppelte}
+
+
+def unsichere_segmente(segmente: Sequence[Mapping]) -> set[int]:
+    """Indices of the segments the recognition likely made up.
+
+    `segmente` have `spur`, `start` and `text`, optionally the confidence values
+    `compression_ratio`, `no_speech_prob`, `avg_logprob` and `abschnitt_ende`;
+    a rule whose values are missing (None) does not apply. A segment is unsicher
+    when it repeats the same text in a loop of its Spur (UNSICHER_SCHLEIFE), its
+    text repeats itself (UNSICHER_KOMPRESSION), it holds no speech
+    (UNSICHER_KEINE_SPRACHE with UNSICHER_LOGPROB), or it starts after the end
+    of its Abschnitt; one that only reaches beyond the end stays.
+    """
+    unsichere = set()
+    letzte: dict[str, tuple[str, list[int]]] = {}  # per Spur: text and indices of the run
+    for index, segment in enumerate(segmente):
+        text = " ".join(_woerter(segment["text"]))
+        vorher = letzte.get(segment["spur"])
+        if vorher is not None and vorher[0] == text:
+            vorher[1].append(index)
+            if len(vorher[1]) >= UNSICHER_SCHLEIFE:
+                unsichere.update(vorher[1][1:])
+        else:
+            letzte[segment["spur"]] = (text, [index])
+        kompression = segment.get("compression_ratio")
+        keine_sprache = segment.get("no_speech_prob")
+        logprob = segment.get("avg_logprob")
+        ende = segment.get("abschnitt_ende")
+        if (
+            (kompression is not None and kompression > UNSICHER_KOMPRESSION)
+            or (
+                keine_sprache is not None
+                and logprob is not None
+                and keine_sprache > UNSICHER_KEINE_SPRACHE
+                and logprob < UNSICHER_LOGPROB
+            )
+            or (ende is not None and segment["start"] > ende)
+        ):
+            unsichere.add(index)
+    return unsichere
+
+
+def _konfidenz(row: Mapping) -> dict:
+    """The confidence values of a segment row, for `unsichere_segmente`."""
+    return {key: row[key] for key in ("avg_logprob", "compression_ratio", "no_speech_prob")}
 
 
 def doppelte_ich_segmente(segmente: Sequence[Mapping]) -> set[int]:

@@ -14,9 +14,9 @@ from fastapi.testclient import TestClient
 
 import voxa_engine.besprechung as besprechung_modul
 from voxa_engine.app import create_app
-from voxa_engine.besprechung import doppelte_ich_segmente, verzahnen
+from voxa_engine.besprechung import doppelte_ich_segmente, markieren, unsichere_segmente, verzahnen
 from voxa_engine.config import EngineConfig
-from voxa_engine.db import DEFAULT_USER_ID
+from voxa_engine.db import _SCHEMA, DEFAULT_USER_ID, initialize_database, open_database
 from voxa_engine.transcriber import FakeTranscriber, Segment, TranscriberError
 
 
@@ -38,6 +38,9 @@ def sine_wav(seconds: float, rate: int, frequency: float = 440.0) -> bytes:
 # Eigene Spur at 48 kHz, Gegenüber-Spur at 16 kHz, two Abschnitte each.
 EIGENE = [sine_wav(0.2, 48000, 440.0), sine_wav(0.2, 48000, 550.0)]
 GEGENUEBER = [sine_wav(0.2, 16000, 330.0), sine_wav(0.2, 16000, 660.0)]
+# An Abschnitt long enough for all of its segments: one that starts after the
+# end of its Abschnitt is unsicher.
+LANG = sine_wav(10.0, 1000)
 
 # Segments relative to each Abschnitt, keyed by the stored file name.
 SEGMENTS = {
@@ -179,11 +182,11 @@ def test_live_transkript_marks_doppelte_ich_segmente_like_the_final_one(tmp_path
     client, app = make_client(tmp_path, FakeTranscriber(segments_for=echo.__getitem__))
     pipeline = app.state.besprechungen
     besprechung_id = client.post("/api/besprechungen").json()["id"]
-    assert upload(client, besprechung_id, "eigene", 0, 0.0, EIGENE[0]).status_code == 202
+    assert upload(client, besprechung_id, "eigene", 0, 0.0, LANG).status_code == 202
     pipeline.wait_idle()
     # Without the Gegenüber the Ich segment stands alone: not doppelt yet.
     assert [s["doppelt"] for s in pipeline.live_transkript(besprechung_id)["segmente"]] == [False, False]
-    assert upload(client, besprechung_id, "gegenueber", 0, 0.0, GEGENUEBER[0]).status_code == 202
+    assert upload(client, besprechung_id, "gegenueber", 0, 0.0, LANG).status_code == 202
     pipeline.wait_idle()
     live = pipeline.live_transkript(besprechung_id)
     assert [(s["sprecher"], s["doppelt"]) for s in live["segmente"]] == [
@@ -208,7 +211,7 @@ def test_live_transkript_is_computed_again_only_for_a_new_abschnitt(tmp_path, mo
         lambda segmente: aufrufe.append(len(segmente)) or original(segmente),
     )
     besprechung_id = client.post("/api/besprechungen").json()["id"]
-    upload(client, besprechung_id, "eigene", 0, 0.0, EIGENE[0])
+    upload(client, besprechung_id, "eigene", 0, 0.0, LANG)
     pipeline.wait_idle()
 
     erste = pipeline.live_transkript(besprechung_id)
@@ -220,7 +223,7 @@ def test_live_transkript_is_computed_again_only_for_a_new_abschnitt(tmp_path, mo
     assert pipeline.live_transkript(besprechung_id)["segmente"][0]["text"] == "Hallo zusammen."
     assert aufrufe == [2]
 
-    upload(client, besprechung_id, "gegenueber", 0, 0.0, GEGENUEBER[0])
+    upload(client, besprechung_id, "gegenueber", 0, 0.0, LANG)
     pipeline.wait_idle()
     assert len(pipeline.live_transkript(besprechung_id)["segmente"]) == 3
     assert aufrufe == [2, 3]
@@ -1053,7 +1056,7 @@ def test_doppelte_ich_segmente_stay_stored_and_are_marked_in_the_api(tmp_path):
     }
     client, app = make_client(tmp_path, FakeTranscriber(segments_for=segments.__getitem__))
     besprechung_id = client.post("/api/besprechungen").json()["id"]
-    assert upload(client, besprechung_id, "eigene", 0, 0.0, EIGENE[0]).status_code == 202
+    assert upload(client, besprechung_id, "eigene", 0, 0.0, LANG).status_code == 202
     assert upload(client, besprechung_id, "gegenueber", 0, 5.0, GEGENUEBER[0]).status_code == 202
     client.post(f"/api/besprechungen/{besprechung_id}/beenden")
     app.state.besprechungen.wait_idle()
@@ -1118,3 +1121,219 @@ def test_doppelte_ich_segmente_of_a_two_hour_besprechung_are_quick():
     begonnen = time.perf_counter()
     assert doppelte_ich_segmente(segmente) == set()
     assert time.perf_counter() - begonnen < 3.0  # about 0.2 s; generous for slow machines
+
+
+# -- Unsichere segments ------------------------------------------------------------
+
+
+def test_a_loop_of_the_same_text_in_one_spur_is_unsicher_from_its_second_segment():
+    # Without any confidence values, as in a Transkript stored before they were.
+    schleife = [
+        ich(1.0, 2.0, "Danke."),
+        gegenueber(1.5, 3.0, "Gern geschehen."),
+        ich(2.0, 3.0, "danke"),  # case and punctuation do not count
+        ich(3.0, 4.0, "Danke …"),  # nor ellipses
+        gegenueber(3.5, 4.0, "Danke."),  # another Spur: neither part of the loop nor breaking it
+        ich(4.0, 5.0, "Danke..."),
+    ]
+    assert unsichere_segmente(schleife) == {2, 3, 5}
+    untertitel = "Untertitel im Auftrag des ZDF."
+    gemischt = [{"spur": "gemischt", "start": float(i), "end": i + 1.0, "text": untertitel} for i in range(3)]
+    assert unsichere_segmente(gemischt) == {1, 2}
+
+
+def test_a_repetition_shorter_than_a_loop_or_broken_by_another_text_stays():
+    assert unsichere_segmente([ich(1.0, 2.0, "Danke."), ich(2.0, 3.0, "Danke.")]) == set()
+    unterbrochen = [
+        ich(1.0, 2.0, "Danke."),
+        ich(2.0, 3.0, "Danke."),
+        ich(3.0, 4.0, "Bitte."),
+        ich(4.0, 5.0, "Danke."),
+    ]
+    assert unsichere_segmente(unterbrochen) == set()
+    # The same text in both Spuren is a matter of the doppelte Ich segments, not a loop.
+    beide = [ich(1.0, 2.0, "Danke."), gegenueber(1.1, 2.0, "Danke."), gegenueber(2.0, 3.0, "Danke.")]
+    assert unsichere_segmente(beide) == set()
+
+
+def mit(segment, **werte):
+    return {**segment, **werte}
+
+
+def test_a_segment_whose_text_repeats_itself_is_unsicher():
+    satz = ich(1.0, 4.0, SATZ)
+    assert unsichere_segmente([mit(satz, compression_ratio=2.41)]) == {0}
+    assert unsichere_segmente([mit(satz, compression_ratio=2.4)]) == set()  # the threshold itself stays
+    assert unsichere_segmente([mit(satz, compression_ratio=None), satz]) == set()
+
+
+def test_a_segment_without_speech_is_unsicher_only_when_the_recognition_is_unsure_too():
+    satz = ich(1.0, 4.0, SATZ)
+    assert unsichere_segmente([mit(satz, no_speech_prob=0.7, avg_logprob=-1.2)]) == {0}
+    # One of both is not enough: faster-whisper keeps such a segment, too.
+    assert unsichere_segmente([mit(satz, no_speech_prob=0.7, avg_logprob=-0.4)]) == set()
+    assert unsichere_segmente([mit(satz, no_speech_prob=0.3, avg_logprob=-1.2)]) == set()
+    assert unsichere_segmente([mit(satz, no_speech_prob=0.6, avg_logprob=-1.2)]) == set()
+    assert unsichere_segmente([mit(satz, no_speech_prob=0.7, avg_logprob=None)]) == set()
+
+
+def test_a_segment_that_starts_after_the_end_of_its_abschnitt_is_unsicher():
+    assert unsichere_segmente([mit(ich(60.5, 62.0, SATZ), abschnitt_ende=60.0)]) == {0}
+    # Reaching beyond the end, or starting right at it, is no reason.
+    assert unsichere_segmente([mit(ich(58.0, 62.0, SATZ), abschnitt_ende=60.0)]) == set()
+    assert unsichere_segmente([mit(ich(60.0, 62.0, SATZ), abschnitt_ende=60.0)]) == set()
+    # Without an envelope (not WAV) the end is unknown.
+    assert unsichere_segmente([mit(ich(60.5, 62.0, SATZ), abschnitt_ende=None)]) == set()
+
+
+def test_an_unsicheres_segment_is_never_doppelt_nor_makes_an_ich_segment_doppelt():
+    # The Gegenüber segment is made up: the Ich segment it would duplicate stays.
+    segmente = [mit(gegenueber(10.0, 14.0, SATZ), compression_ratio=3.0), ich(10.3, 14.2, SATZ)]
+    assert markieren(segmente) == ({0}, set())
+    # An Ich segment that is unsicher and an echo counts only as unsicher.
+    segmente = [gegenueber(10.0, 14.0, SATZ), mit(ich(10.3, 14.2, SATZ), compression_ratio=3.0)]
+    assert markieren(segmente) == ({1}, set())
+    # Counter-check: without the reason both rules see the echo.
+    assert markieren([gegenueber(10.0, 14.0, SATZ), ich(10.3, 14.2, SATZ)]) == (set(), {1})
+
+
+# 0.2 s of audio per Abschnitt (EIGENE, GEGENUEBER); confidence values as speaches reports them.
+UNSICHER_SEGMENTS = {
+    "eigene-00000.wav": (
+        Segment(0.0, 0.5, "Reicht über das Ende.", avg_logprob=-0.2, compression_ratio=1.2, no_speech_prob=0.01),
+        Segment(0.3, 1.0, "Beginnt nach dem Ende."),
+    ),
+    "gegenueber-00000.wav": (
+        Segment(0.0, 0.1, "Ja ja ja ja ja ja ja ja ja ja.", compression_ratio=3.1),
+        Segment(0.1, 0.2, "Hm.", avg_logprob=-1.4, no_speech_prob=0.9),
+    ),
+}
+
+
+def test_unsichere_segmente_stay_stored_and_are_marked_in_the_api_and_live(tmp_path):
+    client, app = make_client(tmp_path, FakeTranscriber(segments_for=UNSICHER_SEGMENTS.__getitem__))
+    pipeline = app.state.besprechungen
+    besprechung_id = client.post("/api/besprechungen").json()["id"]
+    assert upload(client, besprechung_id, "eigene", 0, 0.0, EIGENE[0]).status_code == 202
+    assert upload(client, besprechung_id, "gegenueber", 0, 0.0, GEGENUEBER[0]).status_code == 202
+    pipeline.wait_idle()
+    live = pipeline.live_transkript(besprechung_id)["segmente"]
+    assert [(s["text"], s["unsicher"]) for s in live] == [
+        ("Reicht über das Ende.", False),
+        ("Ja ja ja ja ja ja ja ja ja ja.", True),
+        ("Hm.", True),
+        ("Beginnt nach dem Ende.", True),
+    ]
+    client.post(f"/api/besprechungen/{besprechung_id}/beenden")
+    pipeline.wait_idle()
+
+    transkript = client.get(f"/api/besprechungen/{besprechung_id}/transkript").json()
+    assert transkript["segmente"] == live
+    assert set(transkript["segmente"][0]) == {"spur", "sprecher", "start", "end", "text", "doppelt", "unsicher"}
+    db = app.state.database
+    gespeichert = db.execute(
+        """SELECT t.text, t.avg_logprob, t.compression_ratio, t.no_speech_prob
+           FROM transkript_segmente t JOIN transkripte k ON k.id = t.transkript_id
+           WHERE k.besprechung_id = ? ORDER BY t.position""",
+        (besprechung_id,),
+    ).fetchall()
+    assert [tuple(row) for row in gespeichert] == [
+        ("Reicht über das Ende.", -0.2, 1.2, 0.01),
+        ("Ja ja ja ja ja ja ja ja ja ja.", None, 3.1, None),
+        ("Hm.", -1.4, None, 0.9),
+        ("Beginnt nach dem Ende.", None, None, None),
+    ]
+    assert db.execute(
+        "SELECT COUNT(*) FROM abschnitt_segmente WHERE compression_ratio = 3.1"
+    ).fetchone()[0] == 1
+
+
+def test_unsichere_are_found_once_per_transkript_and_the_doppelte_among_the_others(tmp_path, monkeypatch):
+    aufrufe = []
+    finden = besprechung_modul.unsichere_segmente
+    monkeypatch.setattr(
+        besprechung_modul,
+        "unsichere_segmente",
+        lambda segmente: aufrufe.append(len(segmente)) or finden(segmente),
+    )
+    # The Gegenüber says the sentence once, the recognition loops on the echo.
+    segments = {
+        "eigene-00000.wav": (Segment(0.1, 3.0, SATZ), Segment(3.0, 4.0, SATZ), Segment(4.0, 5.0, SATZ)),
+        "gegenueber-00000.wav": (Segment(0.0, 3.0, SATZ),),
+    }
+    client, app = make_client(tmp_path, FakeTranscriber(segments_for=segments.__getitem__))
+    besprechung_id = client.post("/api/besprechungen").json()["id"]
+    assert upload(client, besprechung_id, "eigene", 0, 0.0, LANG).status_code == 202
+    assert upload(client, besprechung_id, "gegenueber", 0, 0.0, LANG).status_code == 202
+    client.post(f"/api/besprechungen/{besprechung_id}/beenden")
+    app.state.besprechungen.wait_idle()
+
+    for _ in range(3):
+        transkript = client.get(f"/api/besprechungen/{besprechung_id}/transkript").json()
+        assert [(s["spur"], s["doppelt"], s["unsicher"]) for s in transkript["segmente"]] == [
+            ("gegenueber", False, False),
+            ("eigene", True, False),
+            ("eigene", False, True),
+            ("eigene", False, True),
+        ]
+    assert aufrufe == [4]  # a stored Transkript never changes
+    assert client.delete(f"/api/besprechungen/{besprechung_id}").status_code == 204
+    assert app.state.besprechungen._unsichere == {}
+
+
+# The tables as they were before the confidence values were stored.
+ALTES_SCHEMA = _SCHEMA.replace(",\n    avg_logprob REAL,\n    compression_ratio REAL,\n    no_speech_prob REAL", "")
+
+
+def test_an_existing_database_gets_the_confidence_columns_and_its_transkripte_lose_their_loops(tmp_path):
+    pfad = tmp_path / "data" / "engine.sqlite3"
+    alt = open_database(pfad)
+    alt.executescript(ALTES_SCHEMA)
+    assert "avg_logprob" not in {row["name"] for row in alt.execute("PRAGMA table_info(transkript_segmente)")}
+    besprechung_id = "0" * 32
+    with alt:
+        alt.execute("INSERT INTO users (id, name) VALUES (?, 'Standardbenutzer')", (DEFAULT_USER_ID,))
+        alt.execute(
+            "INSERT INTO besprechungen (id, user_id, status) VALUES (?, ?, 'fertig')",
+            (besprechung_id, DEFAULT_USER_ID),
+        )
+        eigene = alt.execute(
+            "INSERT INTO spuren (besprechung_id, art) VALUES (?, 'eigene')", (besprechung_id,)
+        ).lastrowid
+        gegenueber_spur = alt.execute(
+            "INSERT INTO spuren (besprechung_id, art) VALUES (?, 'gegenueber')", (besprechung_id,)
+        ).lastrowid
+        transkript_id = alt.execute(
+            "INSERT INTO transkripte (besprechung_id) VALUES (?)", (besprechung_id,)
+        ).lastrowid
+        alt.executemany(
+            """INSERT INTO transkript_segmente (transkript_id, position, spur_id, sprecher, start, end, text)
+               VALUES (?, ?, ?, ?, ?, ?, ?)""",
+            [
+                (transkript_id, 0, eigene, "Ich", 1.0, 2.0, "Vielen Dank."),
+                (transkript_id, 1, gegenueber_spur, "Gegenüber", 1.5, 3.0, "Gern."),
+                (transkript_id, 2, eigene, "Ich", 2.0, 3.0, "Vielen Dank."),
+                (transkript_id, 3, eigene, "Ich", 3.0, 4.0, "Vielen Dank!"),
+            ],
+        )
+    alt.close()
+
+    client, app = make_client(tmp_path, database_path=pfad)
+    db = app.state.database
+    for table in ("abschnitt_segmente", "transkript_segmente"):
+        spalten = {row["name"] for row in db.execute(f"PRAGMA table_info({table})")}
+        assert {"avg_logprob", "compression_ratio", "no_speech_prob"} <= spalten, table
+    assert db.execute(
+        """SELECT COUNT(*) FROM transkript_segmente
+           WHERE avg_logprob IS NULL AND compression_ratio IS NULL AND no_speech_prob IS NULL"""
+    ).fetchone()[0] == 4
+    initialize_database(db)  # a second start changes nothing
+
+    transkript = client.get(f"/api/besprechungen/{besprechung_id}/transkript").json()
+    assert [(s["text"], s["unsicher"]) for s in transkript["segmente"]] == [
+        ("Vielen Dank.", False),
+        ("Gern.", False),
+        ("Vielen Dank.", True),
+        ("Vielen Dank!", True),
+    ]
+    assert db.execute("SELECT COUNT(*) FROM transkript_segmente").fetchone()[0] == 4  # nothing deleted
