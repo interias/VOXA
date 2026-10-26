@@ -391,3 +391,28 @@ def test_upload_keeps_its_abschnitt_files_but_not_the_original(tmp_path, aufnahm
     ]
     page = client.get(f"/besprechungen/{besprechung_id}").text
     assert "Audio bis " in page and "aufbewahrt" in page
+
+
+def test_upload_is_transcribed_again_from_its_abschnitt_files(tmp_path, aufnahmen):
+    client, app = make_client(tmp_path, audio_aufbewahrung_tage=7)
+    besprechung_id = anlegen(client, "Teams Termin")
+    assert hochladen(client, besprechung_id, aufnahmen[".wav"], "aufnahme.wav").status_code == 202
+    fertig_warten(app, besprechung_id)
+    namen = ["gemischt-00000.wav", "gemischt-00001.wav", "gemischt-00002.wav"]
+    with app.state.database_lock:
+        dateien = app.state.database.execute("SELECT datei FROM abschnitte ORDER BY nummer").fetchall()
+    assert [row["datei"] for row in dateien] == namen  # still there after the first Transkript
+    assert f'data-aktion="/api/besprechungen/{besprechung_id}/neu-transkribieren"' in client.get(
+        f"/besprechungen/{besprechung_id}"
+    ).text
+    fake = app.state.transcriber
+    fake.calls.clear()
+
+    assert client.post(f"/api/besprechungen/{besprechung_id}/neu-transkribieren").status_code == 202
+    app.state.besprechungen.wait_idle()
+
+    state = client.get(f"/api/besprechungen/{besprechung_id}").json()
+    assert state["status"] == "fertig" and state["titel"] == "Teams Termin"
+    assert [call.filename for call in fake.calls] == namen
+    transkript = client.get(f"/api/besprechungen/{besprechung_id}/transkript").json()
+    assert [s["text"] for s in transkript["segmente"]] == ["Satz 0.", "Satz 1.", "Satz 2."]

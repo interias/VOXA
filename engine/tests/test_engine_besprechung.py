@@ -996,24 +996,24 @@ def test_answers_after_the_gegenueber_stay_and_the_same_sentences_as_echo_go():
         assert doppelte_ich_segmente(echo) == {1}, antwort
 
 
-LANG = "Wir sollten das Angebot für den Kunden in Hamburg morgen früh per Post schicken."
+LANGER_SATZ = "Wir sollten das Angebot für den Kunden in Hamburg morgen früh per Post schicken."
 
 
 def test_ich_segment_that_changes_the_meaning_stays_although_said_at_the_same_time():
     def zeitgleich(gesagt, ich_text):
         return doppelte_ich_segmente([gegenueber(10.0, 15.0, gesagt), ich(10.05, 15.1, ich_text)])
 
-    assert zeitgleich(LANG, LANG) == {1}
+    assert zeitgleich(LANGER_SATZ, LANGER_SATZ) == {1}
     # Most words match, but a Verneinung the Gegenüber did not say turns it around.
     nein = "Nein, wir sollten das Angebot für den Kunden in Hamburg nicht morgen früh per Post schicken."
-    assert zeitgleich(LANG, nein) == set()
+    assert zeitgleich(LANGER_SATZ, nein) == set()
     assert zeitgleich(nein, nein) == {1}
-    assert zeitgleich(LANG, LANG.replace("für den", "für keinen")) == set()
-    assert zeitgleich(LANG, LANG.replace("morgen", "nie morgen")) == set()  # no part of a word
+    assert zeitgleich(LANGER_SATZ, LANGER_SATZ.replace("für den", "für keinen")) == set()
+    assert zeitgleich(LANGER_SATZ, LANGER_SATZ.replace("morgen", "nie morgen")) == set()  # no part of a word
     # A word that differs by a Vorsilbe: übermorgen is not morgen, nor the other way round.
-    uebermorgen = LANG.replace("morgen", "übermorgen")
-    assert zeitgleich(LANG, uebermorgen) == set()
-    assert zeitgleich(uebermorgen, LANG) == set()
+    uebermorgen = LANGER_SATZ.replace("morgen", "übermorgen")
+    assert zeitgleich(LANGER_SATZ, uebermorgen) == set()
+    assert zeitgleich(uebermorgen, LANGER_SATZ) == set()
     wichtig = "Das Angebot für den Kunden in Hamburg ist wichtig und muss morgen früh raus."
     assert zeitgleich(wichtig, wichtig.replace("wichtig", "unwichtig")) == set()
     assert zeitgleich(wichtig.replace("wichtig", "unwichtig"), wichtig) == set()
@@ -1031,7 +1031,7 @@ def test_slips_of_the_recognition_in_an_echo_do_not_change_the_meaning():
         ("Post", "Posten"),
         ("schicken", "verschicken"),  # "ver" is no Vorsilbe of DOPPELT_VORSILBEN
     ):
-        assert zeitgleich(LANG, LANG.replace(gesagt, gehoert)) == {1}, gehoert
+        assert zeitgleich(LANGER_SATZ, LANGER_SATZ.replace(gesagt, gehoert)) == {1}, gehoert
     # A Vorsilbe in front of a short word is a slip, too: "nachdem" for "nach dem".
     termin = "Wir schicken das Angebot nach dem Termin mit dem Kunden."
     assert zeitgleich(termin, termin.replace("nach dem", "nachdem")) == {1}
@@ -1456,3 +1456,253 @@ def test_config_reads_audio_aufbewahrung_tage():
     assert EngineConfig.from_env({}).audio_aufbewahrung_tage == 7
     assert EngineConfig.from_env({"VOXA_AUDIO_AUFBEWAHRUNG_TAGE": "0"}).audio_aufbewahrung_tage == 0
     assert EngineConfig.from_env({"VOXA_AUDIO_AUFBEWAHRUNG_TAGE": "30"}).audio_aufbewahrung_tage == 30
+
+
+# -- Neu transkribieren --------------------------------------------------------
+
+
+class AnhaltenderTranscriber(FakeTranscriber):
+    """Waits in each call until `weiter` is set, so a test can look at the state in between."""
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.weiter = threading.Event()
+        self.weiter.set()
+        self.wartet = threading.Event()
+
+    def transcribe(self, audio, filename, *, language, prompt):
+        self.wartet.set()
+        assert self.weiter.wait(10)
+        return super().transcribe(audio, filename, language=language, prompt=prompt)
+
+
+def neu_fixture(tmp_path, texte, tage=7):
+    """A `fertig` Besprechung of two 10 s Abschnitte whose segments come from `texte` (changeable)."""
+    fake = AnhaltenderTranscriber(segments_for=lambda name: texte[name])
+    client, app = make_client(tmp_path, fake, audio_aufbewahrung_tage=tage)
+    besprechung_id = client.post("/api/besprechungen", json={"titel": "Abstimmung"}).json()["id"]
+    assert upload(client, besprechung_id, "eigene", 0, 0.0, LANG).status_code == 202
+    assert upload(client, besprechung_id, "gegenueber", 0, 0.0, LANG).status_code == 202
+    client.post(f"/api/besprechungen/{besprechung_id}/beenden")
+    app.state.besprechungen.wait_idle()
+    assert client.get(f"/api/besprechungen/{besprechung_id}").json()["status"] == "fertig"
+    return client, app, fake, besprechung_id
+
+
+def markiert(client, besprechung_id) -> list[tuple]:
+    transkript = client.get(f"/api/besprechungen/{besprechung_id}/transkript").json()
+    return [(s["sprecher"], s["text"], s["doppelt"], s["unsicher"]) for s in transkript["segmente"]]
+
+
+def angehalten(fake):
+    """The next transcription waits until `fake.weiter` is set again."""
+    fake.weiter.clear()
+    fake.wartet.clear()
+
+
+ALT = {
+    "eigene-00000.wav": (Segment(1.0, 3.0, "Wir treffen uns morgen früh."),),
+    "gegenueber-00000.wav": (Segment(1.0, 3.0, "Wir treffen uns morgen früh."),),
+}
+NEU = {
+    "eigene-00000.wav": (Segment(1.0, 3.0, "Ich nehme Kubernetes dafür."),),
+    "gegenueber-00000.wav": (
+        Segment(1.0, 3.0, "Wir treffen uns morgen früh."),
+        Segment(12.0, 13.0, "Untertitel im Auftrag des ZDF."),  # after the 10 s of audio
+    ),
+}
+
+
+def test_neu_transkribieren_replaces_the_transkript_with_current_fachbegriffe_and_marks(tmp_path):
+    texte = dict(ALT)
+    client, app, fake, besprechung_id = neu_fixture(tmp_path, texte)
+    basis = f"/api/besprechungen/{besprechung_id}"
+    # Reading the old Transkript caches its marks.
+    assert markiert(client, besprechung_id) == [
+        ("Ich", "Wir treffen uns morgen früh.", True, False),
+        ("Gegenüber", "Wir treffen uns morgen früh.", False, False),
+    ]
+    client.put("/api/fachbegriffe", json={"fachbegriffe": ["Kubernetes", "Speaches"]})
+    texte.update(NEU)
+    with app.state.database_lock, app.state.database:
+        app.state.database.execute(
+            "UPDATE besprechungen SET transkript_fertig_am = '2026-01-01T00:00:00Z' WHERE id = ?",
+            (besprechung_id,),
+        )
+    fake.calls.clear()
+
+    response = client.post(f"{basis}/neu-transkribieren")
+    assert response.status_code == 202
+    assert response.json()["status"] == "wird_transkribiert"
+    app.state.besprechungen.wait_idle()
+
+    state = client.get(basis).json()
+    assert state["status"] == "fertig" and state["fehlergrund"] is None
+    assert state["titel"] == "Abstimmung"
+    assert state["abschnitte_transkribiert"] == 2
+    assert [call.prompt for call in fake.calls] == ["Kubernetes, Speaches"] * 2
+    # The new Transkript with its own marks: the cached ones of the old Transkript are gone.
+    assert markiert(client, besprechung_id) == [
+        ("Ich", "Ich nehme Kubernetes dafür.", False, False),
+        ("Gegenüber", "Wir treffen uns morgen früh.", False, False),
+        ("Gegenüber", "Untertitel im Auftrag des ZDF.", False, True),
+    ]
+    with app.state.database_lock:
+        assert app.state.database.execute("SELECT COUNT(*) FROM transkripte").fetchone()[0] == 1
+    treffer = client.get("/api/besprechungen", params={"q": "Kubernetes"}).json()["besprechungen"]
+    assert [b["id"] for b in treffer] == [besprechung_id]
+    # The retention starts again with the new Transkript.
+    assert state["transkript_fertig_am"] > "2026-01-01T00:00:00Z"
+    assert app.state.besprechungen.audio_bis(besprechung_id) is not None
+
+
+def test_neu_transkribieren_keeps_the_old_transkript_readable_and_the_audio_until_done(tmp_path):
+    texte = dict(ALT)
+    client, app, fake, besprechung_id = neu_fixture(tmp_path, texte)
+    basis = f"/api/besprechungen/{besprechung_id}"
+    pipeline = app.state.besprechungen
+    alt = markiert(client, besprechung_id)
+    audio_dir = tmp_path / "data" / "audio" / besprechung_id
+    texte.update(NEU)
+    angehalten(fake)
+
+    assert client.post(f"{basis}/neu-transkribieren").status_code == 202
+    try:
+        assert fake.wartet.wait(10)  # the worker hangs in the first Abschnitt
+        state = client.get(basis).json()
+        assert state["status"] == "wird_transkribiert"
+        assert state["abschnitte_transkribiert"] == 0 and state["abschnitte_eingegangen"] == 2
+        assert markiert(client, besprechung_id) == alt
+        assert pipeline.live_transkript(besprechung_id)["segmente"] == []
+        # A second request and Verwerfen are refused; the cleanup, far past the retention, keeps the audio.
+        assert client.post(f"{basis}/neu-transkribieren").status_code == 409
+        assert client.post(f"{basis}/abbrechen").status_code == 409
+        with app.state.database_lock:
+            pipeline.audio_aufraeumen(datetime.now(timezone.utc) + timedelta(days=365))
+        assert sorted(path.name for path in audio_dir.iterdir()) == sorted(ALT)
+    finally:
+        fake.weiter.set()
+    pipeline.wait_idle()
+
+    assert client.get(basis).json()["status"] == "fertig"
+    assert markiert(client, besprechung_id)[0][1] == "Ich nehme Kubernetes dafür."
+
+
+def test_live_transkript_of_neu_transkribieren_is_not_the_one_of_the_first_run(tmp_path):
+    texte = dict(ALT)
+    client, app, fake, besprechung_id = neu_fixture(tmp_path, texte)
+    pipeline = app.state.besprechungen
+    # The live Transkript of the first run, cached under 2 transcribed Abschnitte.
+    with app.state.database_lock, app.state.database:
+        app.state.database.execute(
+            "UPDATE besprechungen SET status = 'wird_transkribiert' WHERE id = ?", (besprechung_id,)
+        )
+    assert pipeline.live_transkript(besprechung_id)["abschnitte_transkribiert"] == 2
+    with app.state.database_lock, app.state.database:
+        app.state.database.execute(
+            "UPDATE besprechungen SET status = 'fertig' WHERE id = ?", (besprechung_id,)
+        )
+    texte.update(NEU)
+
+    assert client.post(f"/api/besprechungen/{besprechung_id}/neu-transkribieren").status_code == 202
+    pipeline.wait_idle()
+    with app.state.database_lock, app.state.database:
+        app.state.database.execute(
+            "UPDATE besprechungen SET status = 'wird_transkribiert' WHERE id = ?", (besprechung_id,)
+        )
+    # Again at 2 transcribed Abschnitte: the segments of the new run.
+    live = pipeline.live_transkript(besprechung_id)
+    assert live["abschnitte_transkribiert"] == 2
+    assert live["segmente"][0]["text"] == "Ich nehme Kubernetes dafür."
+
+
+def test_neu_transkribieren_is_refused_without_audio_or_unless_fertig(tmp_path):
+    client, app, fake, besprechung_id = neu_fixture(tmp_path, dict(ALT), tage=0)
+    response = client.post(f"/api/besprechungen/{besprechung_id}/neu-transkribieren")
+    assert response.status_code == 409 and "Audio" in response.json()["detail"]
+
+    laeuft = client.post("/api/besprechungen").json()["id"]
+    upload(client, laeuft, "eigene", 0, 0.0, LANG)
+    app.state.besprechungen.wait_idle()
+    assert client.post(f"/api/besprechungen/{laeuft}/neu-transkribieren").status_code == 409
+    client.post(f"/api/besprechungen/{laeuft}/abbrechen")
+    assert client.post(f"/api/besprechungen/{laeuft}/neu-transkribieren").status_code == 409
+    assert client.post(f"/api/besprechungen/{uuid.uuid4().hex}/neu-transkribieren").status_code == 404
+
+
+def test_neu_transkribieren_after_the_retention_is_refused(tmp_path):
+    client, app, fake, besprechung_id = neu_fixture(tmp_path, dict(ALT))
+    with app.state.database_lock:
+        app.state.besprechungen.audio_aufraeumen(datetime.now(timezone.utc) + timedelta(days=8))
+    response = client.post(f"/api/besprechungen/{besprechung_id}/neu-transkribieren")
+    assert response.status_code == 409
+
+
+def test_failed_neu_transkribieren_keeps_the_old_transkript_and_says_why(tmp_path):
+    texte = dict(ALT)
+    client, app, fake, besprechung_id = neu_fixture(tmp_path, texte)
+    basis = f"/api/besprechungen/{besprechung_id}"
+    alt = markiert(client, besprechung_id)
+    vorher = client.get(basis).json()
+    texte.update(NEU)
+    fake.reachable = False
+
+    assert client.post(f"{basis}/neu-transkribieren").status_code == 202
+    app.state.besprechungen.wait_idle()
+
+    # Back to `fertig` with the old Transkript and its retention, the reason as a hint.
+    state = client.get(basis).json()
+    assert state["status"] == "fertig"
+    assert "offline" in state["fehlergrund"]
+    assert state["abschnitte_fehler"] == 2
+    assert state["transkript_fertig_am"] == vorher["transkript_fertig_am"]
+    assert markiert(client, besprechung_id) == alt
+    assert app.state.besprechungen.audio_bis(besprechung_id) is not None
+
+    # The audio is still there: it can be tried again.
+    fake.reachable = True
+    assert client.post(f"{basis}/neu-transkribieren").status_code == 202
+    app.state.besprechungen.wait_idle()
+    state = client.get(basis).json()
+    assert state["status"] == "fertig" and state["fehlergrund"] is None
+    assert markiert(client, besprechung_id)[0][1] == "Ich nehme Kubernetes dafür."
+
+
+def test_loeschen_during_neu_transkribieren_deletes_everything(tmp_path):
+    client, app, fake, besprechung_id = neu_fixture(tmp_path, dict(ALT))
+    angehalten(fake)
+    assert client.post(f"/api/besprechungen/{besprechung_id}/neu-transkribieren").status_code == 202
+    try:
+        assert fake.wartet.wait(10)
+        assert client.delete(f"/api/besprechungen/{besprechung_id}").status_code == 204
+    finally:
+        fake.weiter.set()
+    app.state.besprechungen.wait_idle()
+
+    assert client.get(f"/api/besprechungen/{besprechung_id}").status_code == 404
+    assert not (tmp_path / "data" / "audio" / besprechung_id).exists()
+    with app.state.database_lock:
+        for table in ("transkripte", "transkript_segmente", "abschnitte", "abschnitt_segmente"):
+            assert app.state.database.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 0
+
+
+def test_neu_transkribieren_resumes_after_a_restart(tmp_path):
+    texte = dict(ALT)
+    client, app, fake, besprechung_id = neu_fixture(tmp_path, texte)
+    pipeline = app.state.besprechungen
+    texte.update(NEU)
+    pipeline.close()  # the engine stops before the worker takes the jobs
+    pipeline.neu_transkribieren(besprechung_id)
+
+    neu = besprechung_modul.BesprechungPipeline(
+        app.state.database, app.state.database_lock, FakeTranscriber(segments_for=texte.__getitem__),
+        tmp_path / "data" / "audio", language="de", user_id=app.state.user_id,
+        audio_aufbewahrung_tage=7,
+    )
+    neu.start()
+    try:
+        neu.wait_idle()
+        assert neu.abrufen(besprechung_id)["status"] == "fertig"
+        assert neu.transkript(besprechung_id)["segmente"][0]["text"] == "Ich nehme Kubernetes dafür."
+    finally:
+        neu.close()

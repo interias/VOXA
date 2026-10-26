@@ -332,6 +332,15 @@ def create_app(
         except BesprechungError as exc:
             raise _http_error(exc) from exc
 
+    @app.post("/api/besprechungen/{besprechung_id}/neu-transkribieren", status_code=202)
+    def besprechung_neu_transkribieren(
+        besprechung_id: str, pipeline: BesprechungPipeline = Depends(get_pipeline)
+    ) -> dict:
+        try:
+            return pipeline.neu_transkribieren(besprechung_id)
+        except BesprechungError as exc:
+            raise _http_error(exc) from exc
+
     @app.post("/api/besprechungen/{besprechung_id}/abbrechen")
     def besprechung_abbrechen(
         besprechung_id: str, pipeline: BesprechungPipeline = Depends(get_pipeline)
