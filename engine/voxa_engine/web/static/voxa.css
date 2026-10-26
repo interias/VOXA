@@ -359,6 +359,7 @@ a.knopf { text-decoration: none; }
 .hinweis-ok { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
 .hinweis-ok .icon { color: var(--ok); }
 .hinweis-doppelt, .hinweis-unsicher, .hinweis-spur, .hinweis-live { font-size: 12px; color: var(--muted); }
+.hinweis-fehler { font-size: 12px; }
 .live { display: flex; flex-direction: column; gap: 16px; }
 
 .download { position: relative; }

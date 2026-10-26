@@ -523,19 +523,21 @@
     });
   }
 
-  // Beenden / Verwerfen of a running Besprechung after asking (e.g. its client is gone).
+  // Beenden / Verwerfen of a running Besprechung (e.g. its client is gone) and Neu transkribieren
+  // of a finished one, after asking. A symbol button has no feedback line: it alerts.
   document.querySelectorAll("[data-aktion]").forEach(function (knopf) {
     const meldung = knopf.parentElement.querySelector("[data-rueckmeldung]");
     knopf.addEventListener("click", function () {
       if (!window.confirm(knopf.dataset.frage)) return;
       knopf.disabled = true;
-      meldung.textContent = "";
+      if (meldung) meldung.textContent = "";
       fetch(knopf.dataset.aktion, { method: "POST" })
         .then(antwortLesen)
         .then(function () { window.location.reload(); })
         .catch(function (error) {
           knopf.disabled = false;
-          meldung.textContent = error.message;
+          if (meldung) meldung.textContent = error.message;
+          else window.alert(error.message);
         });
     });
   });

@@ -5,6 +5,7 @@ A single worker thread transcribes them in arrival order (speaches is serial on
 one GPU anyway). `beenden` queues the final step behind all Abschnitte received
 so far: interleave the segments of all Spuren by time and store the Transkript.
 The audio is deleted with it, or kept for the retention (`audio_aufbewahrung_tage`).
+While it is kept, `neu_transkribieren` runs the Besprechung through again.
 
 Reading a Transkript marks unsichere segments (likely made up by the
 recognition), then doppelte Ich segments: without a headset the
@@ -138,7 +139,8 @@ class BesprechungPipeline:
         self._subscribers: dict[str, list[queue.Queue[dict]]] = {}
         self._worker: threading.Thread | None = None
         self._umwandlungen: dict[str, Umwandlungsstand] = {}
-        # Unsichere and doppelte segments per Besprechung: a stored Transkript never changes.
+        # Unsichere and doppelte segments per stored Transkript; `_abschliessen` drops
+        # them when it replaces the Transkript of a Besprechung transcribed again.
         self._unsichere: dict[str, frozenset[int]] = {}
         self._doppelte: dict[str, frozenset[int]] = {}
         # The live Transkript of the last running Besprechung asked for, valid while
@@ -361,15 +363,58 @@ class BesprechungPipeline:
             self._notify(besprechung_id)
             return self._snapshot(besprechung_id)
 
+    def neu_transkribieren(self, besprechung_id: str) -> dict:
+        """Transcribe a `fertig` Besprechung again from its kept audio, with the current Fachbegriffe.
+
+        Every Abschnitt goes back to `wartet` without its segments, so status and
+        progress run as the first time; the title stays. The stored Transkript
+        stays until `_abschliessen` replaces it, and if that fails, it is kept.
+        """
+        with self._lock:
+            status = self._require(besprechung_id)["status"]
+            if status != "fertig":
+                raise BesprechungError(
+                    409, f"Nur eine fertige Besprechung lässt sich neu transkribieren ({status})."
+                )
+            if self.audio_bis(besprechung_id) is None:
+                raise BesprechungError(409, "Das Audio dieser Besprechung ist gelöscht.")
+            with self._db:
+                abschnitte = self._db.execute(
+                    """SELECT a.id FROM abschnitte a JOIN spuren s ON s.id = a.spur_id
+                       WHERE s.besprechung_id = ? ORDER BY a.id""",
+                    (besprechung_id,),
+                ).fetchall()
+                self._db.executemany(
+                    "DELETE FROM abschnitt_segmente WHERE abschnitt_id = ?",
+                    [(row["id"],) for row in abschnitte],
+                )
+                self._db.executemany(
+                    "UPDATE abschnitte SET status = 'wartet', fehlergrund = NULL WHERE id = ?",
+                    [(row["id"],) for row in abschnitte],
+                )
+                self._db.execute(
+                    """UPDATE besprechungen SET status = 'wird_transkribiert', fehlergrund = NULL
+                       WHERE id = ?""",
+                    (besprechung_id,),
+                )
+            if self._live is not None and self._live[0][0] == besprechung_id:
+                self._live = None  # its key (Abschnitte transcribed) is reached again
+            for row in abschnitte:
+                self._jobs.put(("abschnitt", row["id"]))
+            self._jobs.put(("abschliessen", besprechung_id))
+            self._notify(besprechung_id)
+            return self._snapshot(besprechung_id)
+
     def abbrechen(self, besprechung_id: str) -> dict:
         """Discard the Besprechung: no Transkript, all audio deleted.
 
         Never waits for the worker; a transcription in flight is dropped when it returns.
         The status is set under the lock; stopping ffmpeg (up to seconds) comes after it.
+        A Besprechung that is transcribed again keeps its Transkript: it cannot be discarded.
         """
         with self._lock:
             status = self._require(besprechung_id)["status"]
-            if status == "fertig":
+            if status == "fertig" or self._hat_transkript(besprechung_id):
                 raise BesprechungError(409, "Das Transkript liegt bereits vor.")
             if status == "abgebrochen":
                 return self._snapshot(besprechung_id)
@@ -410,11 +455,13 @@ class BesprechungPipeline:
     def loeschen(self, besprechung_id: str) -> None:
         """Delete the Besprechung for good: rows, Transkript, envelopes and remaining audio.
 
-        A running Umwandlung or transcription is stopped first via `abbrechen`.
+        A running Umwandlung or transcription is stopped first via `abbrechen`; one
+        that transcribes a Transkript again drops its result when it finds the row gone.
         """
         with self._lock:
             status = self._require(besprechung_id)["status"]
-        if status not in TERMINAL_STATUS:
+            neu = self._hat_transkript(besprechung_id)
+        if status not in TERMINAL_STATUS and not neu:
             self.abbrechen(besprechung_id)  # takes the lock itself, not while ffmpeg stops
         with self._lock:
             self._require(besprechung_id)
@@ -788,16 +835,23 @@ class BesprechungPipeline:
                     f"{len(failed)} Abschnitt(e) nicht transkribiert: "
                     f"{failed[-1]['fehlergrund'] or 'unbekannt'}"
                 )
+                # Transcribed again: back to `fertig` with the stored Transkript and
+                # its retention, the reason stays as a hint until the next try.
+                status = "fertig" if self._hat_transkript(besprechung_id) else "fehler"
                 with self._db:
                     self._db.execute(
-                        "UPDATE besprechungen SET status = 'fehler', fehlergrund = ? WHERE id = ?",
-                        (grund, besprechung_id),
+                        "UPDATE besprechungen SET status = ?, fehlergrund = ? WHERE id = ?",
+                        (status, grund, besprechung_id),
                     )
                 self._notify(besprechung_id)
                 return
 
             ordered = verzahnen(self._db, besprechung_id)
             with self._db:
+                # Transcribed again: the new Transkript replaces the old one in this transaction.
+                self._db.execute(
+                    "DELETE FROM transkripte WHERE besprechung_id = ?", (besprechung_id,)
+                )
                 cursor = self._db.execute(
                     "INSERT INTO transkripte (besprechung_id) VALUES (?)", (besprechung_id,)
                 )
@@ -824,12 +878,16 @@ class BesprechungPipeline:
                 )
                 if self.audio_aufbewahrung_tage == 0:
                     self._abschnitt_dateien_vergessen(besprechung_id)
+                # The retention starts again with the new Transkript.
                 self._db.execute(
-                    """UPDATE besprechungen SET status = 'fertig',
+                    """UPDATE besprechungen SET status = 'fertig', fehlergrund = NULL,
                        transkript_fertig_am = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
                        WHERE id = ?""",
                     (besprechung_id,),
                 )
+            # Their marks belong to the Transkript just replaced.
+            self._unsichere.pop(besprechung_id, None)
+            self._doppelte.pop(besprechung_id, None)
             if self.audio_aufbewahrung_tage == 0:
                 self._delete_audio(besprechung_id)
             self._notify(besprechung_id)
@@ -852,6 +910,14 @@ class BesprechungPipeline:
                 """SELECT 1 FROM abschnitte a JOIN spuren s ON s.id = a.spur_id
                    WHERE s.besprechung_id = ? AND a.status != 'verworfen' LIMIT 1""",
                 (besprechung_id,),
+            ).fetchone()
+            is not None
+        )
+
+    def _hat_transkript(self, besprechung_id: str) -> bool:
+        return (
+            self._db.execute(
+                "SELECT 1 FROM transkripte WHERE besprechung_id = ?", (besprechung_id,)
             ).fetchone()
             is not None
         )

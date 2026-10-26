@@ -1836,3 +1836,95 @@ def test_gemischte_spur_reads_aeusserungen_by_the_same_rules(tmp_path):
     text = client.get(f"/api/besprechungen/{besprechung['id']}/transkript.txt").text
     assert text.endswith("\n\n[00:01] Erster Satz.\n[00:04] Neuer Satz.\n")
     assert len(ZEILEN.findall(client.get(f"/besprechungen/{besprechung['id']}").text)) == 2
+
+
+# -- Neu transkribieren ------------------------------------------------------------
+
+
+NEU_TRANSKRIBIEREN = re.compile(r'data-aktion="(/api/besprechungen/[0-9a-f]+/neu-transkribieren)" data-frage="([^"]*)"')
+
+
+def test_neu_transkribieren_is_offered_with_a_question_only_while_the_audio_is_kept(tmp_path):
+    from datetime import datetime, timezone
+
+    client, app = make_client(tmp_path, audio_aufbewahrung_tage=7)
+    besprechung = fertige_besprechung(client, app, titel='Abstimmung "<b>"')
+    page = client.get(f"/besprechungen/{besprechung['id']}").text
+    [(aktion, frage)] = NEU_TRANSKRIBIEREN.findall(page)
+    assert aktion == f"/api/besprechungen/{besprechung['id']}/neu-transkribieren"
+    assert html.unescape(frage).startswith('„Abstimmung "<b>"“ neu transkribieren?\n')
+    assert "aktuellen Fachbegriffen" in frage and "ersetzt das bisherige" in frage
+    assert 'aria-label="Neu transkribieren" title="Neu transkribieren"' in page
+
+    fertig = datetime.strptime(besprechung["transkript_fertig_am"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    with app.state.database_lock:
+        app.state.besprechungen.audio_aufraeumen(fertig + timedelta(days=8))
+    assert "neu-transkribieren" not in client.get(f"/besprechungen/{besprechung['id']}").text
+
+    ohne, ohne_app = make_client(tmp_path / "ohne")  # retention 0: the audio goes with the Transkript
+    sofort = fertige_besprechung(ohne, ohne_app)
+    assert "neu-transkribieren" not in ohne.get(f"/besprechungen/{sofort['id']}").text
+
+
+def test_page_shows_the_live_transkript_while_transcribed_again_and_the_new_one_after(tmp_path):
+    segmente = dict(SEGMENTS)
+    client, app = make_client(
+        tmp_path, FakeTranscriber(segments_for=lambda name: segmente[name]), audio_aufbewahrung_tage=7
+    )
+    besprechung = fertige_besprechung(client, app)
+    pipeline = app.state.besprechungen
+    segmente["eigene-00000.wav"] = (Segment(0.2, 1.5, "Neu erkannt."),)
+    pipeline.close()  # the worker stops: the page shows the state in between
+    assert client.post(f"/api/besprechungen/{besprechung['id']}/neu-transkribieren").status_code == 202
+
+    page = client.get(f"/besprechungen/{besprechung['id']}").text
+    assert 'data-status="wird_transkribiert"' in page and 'aria-valuenow="0"' in page
+    assert "Das neue Transkript ersetzt das bisherige, sobald es fertig ist." in page
+    assert f'data-live-bereich="{besprechung["id"]}"' in page
+    assert "Live – wird beim Transkribieren ergänzt" in page and "Noch kein Text." in page
+    assert "data-download" not in page and "neu-transkribieren" not in page
+    assert client.get(f"/besprechungen/{besprechung['id']}/live").status_code == 200
+    # The old Transkript is still what the API and the downloads hand out.
+    assert "Hallo zusammen." in client.get(f"/api/besprechungen/{besprechung['id']}/transkript.txt").text
+
+    neu = type(pipeline)(
+        app.state.database, app.state.database_lock, app.state.transcriber, app.state.config.audio_dir,
+        language="de", user_id=app.state.user_id, audio_aufbewahrung_tage=7,
+    )
+    app.state.besprechungen = neu
+    neu.start()
+    try:
+        neu.wait_idle()
+        page = client.get(f"/besprechungen/{besprechung['id']}").text
+        assert "Neu erkannt." in page and "Hallo zusammen." not in page
+        assert "Transkript kopieren" in page and "data-live-bereich" not in page
+    finally:
+        neu.close()
+
+
+def test_uploaded_besprechung_transcribed_again_has_progress_but_no_live_area(tmp_path):
+    client, app = make_client(tmp_path, audio_aufbewahrung_tage=7)
+    besprechung = gemischte_besprechung(client, app)
+    assert NEU_TRANSKRIBIEREN.findall(client.get(f"/besprechungen/{besprechung['id']}").text)
+    app.state.besprechungen.close()
+    assert client.post(f"/api/besprechungen/{besprechung['id']}/neu-transkribieren").status_code == 202
+
+    page = client.get(f"/besprechungen/{besprechung['id']}").text
+    assert 'data-status="wird_transkribiert"' in page and "ersetzt das bisherige" in page
+    assert "data-live-bereich" not in page
+
+
+def test_failed_neu_transkribieren_shows_the_old_transkript_with_the_reason(tmp_path):
+    fake = FakeTranscriber(segments_for=SEGMENTS.__getitem__)
+    client, app = make_client(tmp_path, fake, audio_aufbewahrung_tage=7)
+    besprechung = fertige_besprechung(client, app)
+    fake.reachable = False
+    assert client.post(f"/api/besprechungen/{besprechung['id']}/neu-transkribieren").status_code == 202
+    app.state.besprechungen.wait_idle()
+
+    page = client.get(f"/besprechungen/{besprechung['id']}").text
+    assert '<p class="hinweis-fehler">Neu transkribieren fehlgeschlagen, das bisherige Transkript bleibt. ' in page
+    assert "offline" in page
+    assert "Hallo zusammen." in page and "Transkript kopieren" in page
+    assert NEU_TRANSKRIBIEREN.findall(page)  # it can be tried again
+    assert ">Fertig<" in client.get("/besprechungen/liste").text

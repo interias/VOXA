@@ -591,8 +591,20 @@ def besprechung_detail(
             }
         )
         export = f"?{export}" if export else ""
+        neu = ""
+        if audio_bis is not None:
+            frage = (
+                f"„{titel_text(besprechung)}“ neu transkribieren?\n"
+                "Das Transkript entsteht noch einmal aus dem aufbewahrten Audio, mit den aktuellen "
+                "Fachbegriffen. Es ersetzt das bisherige, sobald es fertig ist."
+            )
+            neu = (
+                f'\n<button class="symbolknopf" type="button" data-aktion="{basis}/neu-transkribieren"'
+                f' data-frage="{e(frage)}" aria-label="Neu transkribieren"'
+                f' title="Neu transkribieren">{icon("wiederholen")}</button>'
+            )
         aktionen = f"""<div class="kopf__aktionen">
-{loeschen}
+{loeschen}{neu}
 <button class="symbolknopf" type="button" data-suche-umschalten aria-controls="suche" aria-expanded="{"true" if suche else "false"}" aria-label="Im Transkript suchen" title="Im Transkript suchen">{icon("suchen")}</button>
 <div class="download">
 <button class="symbolknopf" type="button" data-download aria-haspopup="true" aria-expanded="false" aria-controls="download-menue" aria-label="Transkript herunterladen" title="Transkript herunterladen">{icon("herunterladen")}</button>
@@ -609,7 +621,13 @@ def besprechung_detail(
             for s in sichtbare_aeusserungen(transkript, doppelte_zeigen, unsichere_zeigen)
             if suche and suche.lower() in s["text"].lower()
         )
-        hauptteil = f"""<p class="hinweis-ok">{icon("haken")}{e(_audio_stand(audio_bis))}</p>
+        fehlschlag = ""
+        if besprechung["fehlergrund"]:  # only a failed Neu transkribieren leaves one on `fertig`
+            fehlschlag = (
+                '<p class="hinweis-fehler">Neu transkribieren fehlgeschlagen, das bisherige '
+                f'Transkript bleibt. {e(besprechung["fehlergrund"])}</p>\n'
+            )
+        hauptteil = f"""{fehlschlag}<p class="hinweis-ok">{icon("haken")}{e(_audio_stand(audio_bis))}</p>
 {_suchleiste(suche, treffer, doppelte_zeigen, unsichere_zeigen)}
 {_wellenform(wellenform)}
 {_spur_ohne_text_hinweis(besprechung, transkript)}
@@ -631,9 +649,13 @@ def besprechung_detail(
 {_laufend_aktionen(besprechung, basis)}
 </div>"""
     elif status == "wird_transkribiert":
+        if besprechung["transkript_fertig_am"]:  # transcribed again
+            erscheint = "Das neue Transkript ersetzt das bisherige, sobald es fertig ist."
+        else:
+            erscheint = "Das Transkript erscheint hier, sobald es fertig ist."
         hauptteil = f"""<div class="karte zustand">
 <p class="status" data-live="{e(besprechung["id"])}" data-status="wird_transkribiert"><span class="status__text">Wird transkribiert</span>{_fortschritt(besprechung, "fortschritt fortschritt--gross")}</p>
-<p>Das Transkript erscheint hier, sobald es fertig ist.</p>
+<p>{erscheint}</p>
 </div>
 {_wellenform(wellenform)}"""
     elif status == "fehler":
