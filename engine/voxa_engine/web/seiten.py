@@ -18,6 +18,7 @@ from .export import (
     dauer_text,
     datum_text,
     lokale_zeit,
+    sichtbare_aeusserungen,
     sichtbare_segmente,
     stand_text,
     titel_text,
@@ -320,7 +321,7 @@ def _transkript_raster(
     gemischt = _ist_gemischt(besprechung)
     arten = [spur["spur"] for spur in besprechung["spuren"]]
     zeilen = []
-    for segment in sichtbare_segmente(transkript, doppelte_zeigen, unsichere_zeigen):
+    for segment in sichtbare_aeusserungen(transkript, doppelte_zeigen, unsichere_zeigen):
         treffer = not suche or suche.lower() in segment["text"].lower()
         text = f'<p class="zelle__text">{_hervorheben(segment["text"], suche)}</p>'
         if segment["doppelt"]:
@@ -605,7 +606,7 @@ def besprechung_detail(
 </div>"""
         treffer = sum(
             1
-            for s in sichtbare_segmente(transkript, doppelte_zeigen, unsichere_zeigen)
+            for s in sichtbare_aeusserungen(transkript, doppelte_zeigen, unsichere_zeigen)
             if suche and suche.lower() in s["text"].lower()
         )
         hauptteil = f"""<p class="hinweis-ok">{icon("haken")}{e(_audio_stand(audio_bis))}</p>
@@ -661,7 +662,7 @@ def besprechung_detail(
         text, _, leer = _live_kopieren(besprechung, live, doppelte_zeigen, unsichere_zeigen)
         treffer = sum(
             1
-            for s in sichtbare_segmente(live, doppelte_zeigen, unsichere_zeigen)
+            for s in sichtbare_aeusserungen(live, doppelte_zeigen, unsichere_zeigen)
             if suche and suche.lower() in s["text"].lower()
         )
         aktionen = f"""<div class="kopf__aktionen">
