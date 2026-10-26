@@ -45,6 +45,10 @@ def tone_wav(seconds: float, rate: int = 8000, amplitude: int = 16384, *, width:
 # Eigene Spur: 2 s from 0 s; Gegenüber-Spur: 1 s from 3 s -> Dauer 4 s.
 EIGENE = tone_wav(2.0)
 GEGENUEBER = tone_wav(1.0)
+# Long enough for the segments below: one that starts after the end of its
+# Abschnitt is unsicher and hidden. From 3 s the Gegenüber-Spur ends at 8 s.
+EIGENE_LANG = tone_wav(66.0, rate=1000)
+GEGENUEBER_LANG = tone_wav(5.0, rate=1000)
 
 SEGMENTS = {
     "eigene-00000.wav": (Segment(0.2, 1.5, "Hallo zusammen."), Segment(65.0, 66.0, "Gut, danke.")),
@@ -70,8 +74,8 @@ def upload(client, besprechung_id, spur, nummer, start_seconds, audio, filename=
 
 def fertige_besprechung(client, app, titel="Abstimmung Release") -> dict:
     besprechung = client.post("/api/besprechungen", json={"titel": titel}).json()
-    assert upload(client, besprechung["id"], "eigene", 0, 0.0, EIGENE).status_code == 202
-    assert upload(client, besprechung["id"], "gegenueber", 0, 3.0, GEGENUEBER).status_code == 202
+    assert upload(client, besprechung["id"], "eigene", 0, 0.0, EIGENE_LANG).status_code == 202
+    assert upload(client, besprechung["id"], "gegenueber", 0, 3.0, GEGENUEBER_LANG).status_code == 202
     client.post(f"/api/besprechungen/{besprechung['id']}/beenden")
     app.state.besprechungen.wait_idle()
     return client.get(f"/api/besprechungen/{besprechung['id']}").json()
@@ -79,7 +83,7 @@ def fertige_besprechung(client, app, titel="Abstimmung Release") -> dict:
 
 def gemischte_besprechung(client, app) -> dict:
     besprechung = client.post("/api/besprechungen", json={"titel": "Interview", "spuren": ["gemischt"]}).json()
-    assert upload(client, besprechung["id"], "gemischt", 0, 0.0, EIGENE).status_code == 202
+    assert upload(client, besprechung["id"], "gemischt", 0, 0.0, EIGENE_LANG).status_code == 202
     client.post(f"/api/besprechungen/{besprechung['id']}/beenden")
     app.state.besprechungen.wait_idle()
     return client.get(f"/api/besprechungen/{besprechung['id']}").json()
@@ -209,7 +213,7 @@ def test_list_shows_status_with_progress_and_dauer(tmp_path):
     assert f'data-live="{offen["id"]}" data-status="wird_transkribiert"' in page
     assert "Fertig" in page
     assert f'data-live="{fertig["id"]}"' not in page
-    assert '<span class="mono" title="Dauer">00:04</span>' in page
+    assert '<span class="mono" title="Dauer">01:06</span>' in page
     assert datum_text(fertig["erstellt_am"]) in page
     assert f'datetime="{fertig["erstellt_am"]}"' in page
 
@@ -676,8 +680,8 @@ ECHO_SEGMENTS = {
 
 def echo_besprechung(client, app) -> dict:
     besprechung = client.post("/api/besprechungen", json={"titel": "Ohne Headset"}).json()
-    assert upload(client, besprechung["id"], "eigene", 0, 0.0, EIGENE).status_code == 202
-    assert upload(client, besprechung["id"], "gegenueber", 0, 3.0, GEGENUEBER).status_code == 202
+    assert upload(client, besprechung["id"], "eigene", 0, 0.0, EIGENE_LANG).status_code == 202
+    assert upload(client, besprechung["id"], "gegenueber", 0, 3.0, GEGENUEBER_LANG).status_code == 202
     client.post(f"/api/besprechungen/{besprechung['id']}/beenden")
     app.state.besprechungen.wait_idle()
     return client.get(f"/api/besprechungen/{besprechung['id']}").json()
@@ -786,6 +790,31 @@ def test_copy_text_and_download_follow_the_switch(tmp_path):
     assert f'<a href="{basis}/transkript.txt?doppelte=zeigen" download>.txt</a>' in page  # noscript
 
 
+def test_unsichere_segmente_are_neither_shown_nor_copied_nor_downloaded(tmp_path):
+    client, app = make_client(tmp_path)
+    besprechung = client.post("/api/besprechungen", json={"titel": "Kurz"}).json()
+    # 2 s of the Eigene Spur: "Gut, danke." at 65 s starts after the end of its Abschnitt.
+    assert upload(client, besprechung["id"], "eigene", 0, 0.0, EIGENE).status_code == 202
+    assert upload(client, besprechung["id"], "gegenueber", 0, 3.0, GEGENUEBER).status_code == 202
+    client.post(f"/api/besprechungen/{besprechung['id']}/beenden")
+    app.state.besprechungen.wait_idle()
+    basis = f"/api/besprechungen/{besprechung['id']}"
+    segmente = client.get(f"{basis}/transkript").json()["segmente"]
+    assert [(s["text"], s["unsicher"]) for s in segmente] == [
+        ("Hallo zusammen.", False),
+        ("Hallo, wie geht es?", False),
+        ("Gut, danke.", True),
+    ]
+
+    for params in ({}, {"doppelte": "zeigen"}):
+        page = client.get(f"/besprechungen/{besprechung['id']}", params=params).text
+        assert "Hallo zusammen." in RASTER.search(page).group(0)
+        assert "Gut, danke." not in page
+        for endung in ("txt", "md"):
+            text = client.get(f"{basis}/transkript.{endung}", params=params).text
+            assert "Hallo zusammen." in text and "Gut, danke." not in text
+
+
 # -- Live Transkript while the Besprechung runs -------------------------------------
 
 LIVE_BEREICH = re.compile(r'<div class="live" data-live-bereich=.*?</textarea>\s*</div>', re.S)
@@ -825,7 +854,7 @@ def test_running_besprechung_without_text_shows_the_hint_and_an_empty_state(tmp_
     # An Abschnitt without recognised text is not "no Abschnitt yet".
     leer = laufende_besprechung(client, "Stille")
     app.state.transcriber.segments_for = lambda name: ()
-    upload(client, leer["id"], "eigene", 0, 0.0, EIGENE)
+    upload(client, leer["id"], "eigene", 0, 0.0, EIGENE_LANG)
     app.state.besprechungen.wait_idle()
     page = client.get(f"/besprechungen/{leer['id']}").text
     assert "Bisher wurde kein Text erkannt." in page and "Noch kein Text" not in page
@@ -835,16 +864,16 @@ def test_running_besprechung_shows_the_transkript_so_far_like_the_final_one(tmp_
     client, app = echo_client(tmp_path)
     besprechung = laufende_besprechung(client)
     pfad = f"/besprechungen/{besprechung['id']}"
-    upload(client, besprechung["id"], "eigene", 0, 0.0, EIGENE)
+    upload(client, besprechung["id"], "eigene", 0, 0.0, EIGENE_LANG)
     app.state.besprechungen.wait_idle()
 
     page = client.get(pfad).text
     assert page.count("zelle zelle--eigene") == 4 and "zelle zelle--gegenueber" not in page
-    assert f'<p class="hinweis-live">Live – wird während der Aufnahme ergänzt · Stand bis {stand_um(besprechung, 2.0)}</p>' in page
+    assert f'<p class="hinweis-live">Live – wird während der Aufnahme ergänzt · Stand bis {stand_um(besprechung, 66.0)}</p>' in page
     assert 'data-transkribiert="1"' in page and "Noch kein Text" not in page
     assert 'class="zeile zeile--kopf"' in page  # two columns, as in the final Transkript
 
-    upload(client, besprechung["id"], "gegenueber", 0, 3.0, GEGENUEBER)
+    upload(client, besprechung["id"], "gegenueber", 0, 3.0, GEGENUEBER_LANG)
     app.state.besprechungen.wait_idle()
     live = RASTER.search(client.get(pfad).text).group(0)
     assert 'data-transkribiert="2"' in client.get(pfad).text
@@ -860,8 +889,8 @@ def test_running_besprechung_hides_the_doppelte_ich_segmente_like_the_final_one(
     client, app = echo_client(tmp_path)
     besprechung = laufende_besprechung(client)
     pfad = f"/besprechungen/{besprechung['id']}"
-    upload(client, besprechung["id"], "eigene", 0, 0.0, EIGENE)
-    upload(client, besprechung["id"], "gegenueber", 0, 3.0, GEGENUEBER)
+    upload(client, besprechung["id"], "eigene", 0, 0.0, EIGENE_LANG)
+    upload(client, besprechung["id"], "gegenueber", 0, 3.0, GEGENUEBER_LANG)
     app.state.besprechungen.wait_idle()
 
     page = client.get(pfad).text
@@ -892,11 +921,11 @@ def test_running_besprechung_hides_the_doppelte_ich_segmente_like_the_final_one(
 def test_live_copy_text_has_the_stand_the_button_names_and_the_final_one_has_none(tmp_path):
     client, app = echo_client(tmp_path)
     besprechung = laufende_besprechung(client, "Wochenplanung")
-    upload(client, besprechung["id"], "eigene", 0, 0.0, EIGENE)
-    upload(client, besprechung["id"], "gegenueber", 0, 3.0, GEGENUEBER)
+    upload(client, besprechung["id"], "eigene", 0, 0.0, EIGENE_LANG)
+    upload(client, besprechung["id"], "gegenueber", 0, 3.0, GEGENUEBER_LANG)
     app.state.besprechungen.wait_idle()
-    # Eigene Spur is transcribed to 2 s, Gegenüber to 4 s: the Stand is the slower one.
-    stand = stand_um(besprechung, 2.0)
+    # Eigene Spur is transcribed to 66 s, Gegenüber to 8 s: the Stand is the slower one.
+    stand = stand_um(besprechung, 8.0)
     datum = datum_text(besprechung["erstellt_am"])
     pfad = f"/besprechungen/{besprechung['id']}"
 
@@ -926,8 +955,8 @@ def test_live_area_is_served_as_a_fragment_for_voxa_js(tmp_path):
     client, app = echo_client(tmp_path)
     besprechung = laufende_besprechung(client)
     pfad = f"/besprechungen/{besprechung['id']}/live"
-    upload(client, besprechung["id"], "eigene", 0, 0.0, EIGENE)
-    upload(client, besprechung["id"], "gegenueber", 0, 3.0, GEGENUEBER)
+    upload(client, besprechung["id"], "eigene", 0, 0.0, EIGENE_LANG)
+    upload(client, besprechung["id"], "gegenueber", 0, 3.0, GEGENUEBER_LANG)
     app.state.besprechungen.wait_idle()
 
     antwort = client.get(pfad)
@@ -949,7 +978,7 @@ def test_live_area_is_served_as_a_fragment_for_voxa_js(tmp_path):
 def test_running_besprechung_offers_no_download_and_an_uploaded_one_no_live_area(tmp_path):
     client, app = echo_client(tmp_path)
     besprechung = laufende_besprechung(client)
-    upload(client, besprechung["id"], "eigene", 0, 0.0, EIGENE)
+    upload(client, besprechung["id"], "eigene", 0, 0.0, EIGENE_LANG)
     app.state.besprechungen.wait_idle()
     page = client.get(f"/besprechungen/{besprechung['id']}").text
     assert "transkript.md" not in page and "transkript.txt" not in page and "data-download" not in page
@@ -963,7 +992,7 @@ def test_running_besprechung_offers_no_download_and_an_uploaded_one_no_live_area
 def test_live_hint_says_so_while_the_rest_is_transcribed(tmp_path):
     client, app = echo_client(tmp_path)
     besprechung = laufende_besprechung(client)
-    upload(client, besprechung["id"], "eigene", 0, 0.0, EIGENE)
+    upload(client, besprechung["id"], "eigene", 0, 0.0, EIGENE_LANG)
     app.state.besprechungen.wait_idle()
     live = app.state.besprechungen.live_transkript(besprechung["id"])
     beim_aufnehmen = seiten.live_bereich(besprechung, live)
@@ -979,7 +1008,7 @@ def test_live_area_escapes_text_and_title_everywhere(tmp_path):
         tmp_path, FakeTranscriber(segments_for=lambda name: (Segment(0.0, 1.0, boese),))
     )
     besprechung = laufende_besprechung(client, boese)
-    upload(client, besprechung["id"], "eigene", 0, 0.0, EIGENE)
+    upload(client, besprechung["id"], "eigene", 0, 0.0, EIGENE_LANG)
     app.state.besprechungen.wait_idle()
     pfad = f"/besprechungen/{besprechung['id']}"
     for antwort in (client.get(pfad).text, client.get(pfad + "/live").text):
@@ -1021,7 +1050,7 @@ def test_script_swaps_the_live_area_without_reloading_and_keeps_the_position(tmp
     start = LIVE_BEREICH.search(client.get(pfad).text).group(0)
     fragmente = []
     for spur, nummer, beginn, audio in (
-        ("eigene", 0, 0.0, EIGENE), ("gegenueber", 0, 3.0, GEGENUEBER), ("eigene", 1, 10.0, EIGENE),
+        ("eigene", 0, 0.0, EIGENE_LANG), ("gegenueber", 0, 3.0, GEGENUEBER_LANG), ("eigene", 1, 10.0, EIGENE_LANG),
     ):
         upload(client, besprechung["id"], spur, nummer, beginn, audio)
         app.state.besprechungen.wait_idle()
@@ -1065,12 +1094,12 @@ def test_script_follows_the_rows_in_view_when_rows_arrive_above_them(tmp_path):
     client, app = echo_client(tmp_path)
     besprechung = laufende_besprechung(client)
     pfad = f"/besprechungen/{besprechung['id']}"
-    upload(client, besprechung["id"], "eigene", 0, 0.0, EIGENE)
+    upload(client, besprechung["id"], "eigene", 0, 0.0, EIGENE_LANG)
     app.state.besprechungen.wait_idle()
     # The Gegenüber's Abschnitt covers the same minute: its rows land between the Ich rows.
     zeigen = {"doppelte": "zeigen"}
     start = LIVE_BEREICH.search(client.get(pfad, params=zeigen).text).group(0)
-    upload(client, besprechung["id"], "gegenueber", 0, 3.0, GEGENUEBER)
+    upload(client, besprechung["id"], "gegenueber", 0, 3.0, GEGENUEBER_LANG)
     app.state.besprechungen.wait_idle()
     fragment = client.get(pfad + "/live", params=zeigen).text
     # 380 px down, the rows are 50 px apart: Ich 00:03 is the first row in view. It and Ich 00:06
@@ -1124,7 +1153,7 @@ def test_list_fragment_has_a_signature_that_changes_only_with_the_list(tmp_path)
     neu = laufende_besprechung(client, "Neue Runde")
     mit_neuer = client.get("/besprechungen/liste").text
     assert "Neue Runde" in mit_neuer and signatur(mit_neuer) != signatur(erste)
-    upload(client, laufend["id"], "eigene", 0, 0.0, EIGENE)
+    upload(client, laufend["id"], "eigene", 0, 0.0, EIGENE_LANG)
     assert client.post(f"/api/besprechungen/{laufend['id']}/beenden").status_code == 202
     app.state.besprechungen.wait_idle()
     nach_status = client.get("/besprechungen/liste").text
