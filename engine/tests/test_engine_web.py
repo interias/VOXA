@@ -19,7 +19,7 @@ from voxa_engine.config import EngineConfig
 from voxa_engine.huellkurve import berechne_huellkurve
 from voxa_engine.transcriber import FakeTranscriber, Segment
 from voxa_engine.web import seiten
-from voxa_engine.web.export import datum_text, lokale_zeit
+from voxa_engine.web.export import aeusserungen, datum_text, lokale_zeit, sichtbare_aeusserungen
 
 
 def tone_wav(seconds: float, rate: int = 8000, amplitude: int = 16384, *, width: int = 2, channels: int = 1) -> bytes:
@@ -1637,3 +1637,202 @@ def test_detail_page_names_the_state_of_the_audio(tmp_path):
     assert "Audio gelöscht" in page and "aufbewahrt" not in page
 
     assert "7 Tage erhalten" in client.get("/hochladen").text
+
+
+# -- Äußerungen: following segments of one Spur are read as one ----------------------------
+
+
+def seg(spur, start, end, text, *, unsicher=False, doppelt=False) -> dict:
+    return {
+        "spur": spur, "sprecher": "Ich" if spur == "eigene" else "Gegenüber", "start": start, "end": end,
+        "text": text, "unsicher": unsicher, "doppelt": doppelt,
+    }
+
+
+def texte(segmente) -> list[str]:
+    return [s["text"] for s in aeusserungen(segmente)]
+
+
+def test_aeusserung_joins_segments_with_a_gap_under_one_second():
+    assert texte([seg("eigene", 0.0, 2.0, "Also"), seg("eigene", 2.99, 4.0, "los")]) == ["Also los"]
+    assert texte([seg("eigene", 0.0, 2.0, "Also"), seg("eigene", 3.01, 4.0, "los")]) == ["Also", "los"]
+    # Exactly one second is no join; overlapping segments are.
+    assert texte([seg("eigene", 0.0, 2.0, "Also"), seg("eigene", 3.0, 4.0, "los")]) == ["Also", "los"]
+    assert texte([seg("eigene", 0.0, 2.0, "Also"), seg("eigene", 1.5, 4.0, "los")]) == ["Also los"]
+    # Start of the first, end of the last, texts with a space; the input stays as it is.
+    eingabe = [seg("eigene", 1.0, 2.0, "a"), seg("eigene", 2.5, 3.0, "b"), seg("eigene", 3.2, 4.5, "c")]
+    ergebnis = aeusserungen(eingabe)
+    assert [(s["start"], s["end"], s["text"]) for s in ergebnis] == [(1.0, 4.5, "a b c")]
+    assert [s["text"] for s in eingabe] == ["a", "b", "c"] and eingabe[0]["end"] == 2.0
+
+
+def test_aeusserung_is_split_by_a_visible_segment_that_begins_in_between_on_the_other_spur():
+    ich1, ich2 = seg("eigene", 0.0, 2.0, "Ich eins"), seg("eigene", 2.6, 3.0, "Ich zwei")
+    # Begins between the two starts, even while the first Ich segment is still running.
+    assert texte([ich1, seg("gegenueber", 1.5, 2.2, "Hm"), ich2]) == ["Ich eins", "Hm", "Ich zwei"]
+    assert texte([ich1, seg("gegenueber", 2.1, 2.3, "Hm"), ich2]) == ["Ich eins", "Hm", "Ich zwei"]
+    # One that began before the first and ends in between does not split: it is not in between.
+    assert texte([seg("gegenueber", 0.0, 2.3, "Lang"), ich1, ich2]) == ["Lang", "Ich eins Ich zwei"]
+    # Each Spur is joined on its own when they take turns.
+    wechsel = [seg("eigene", 0.0, 1.0, "a"), seg("eigene", 1.2, 2.0, "b"), seg("gegenueber", 2.2, 3.0, "c"),
+               seg("gegenueber", 3.2, 4.0, "d")]
+    assert texte(wechsel) == ["a b", "c d"]
+
+
+def test_aeusserung_ends_after_45_seconds_at_the_latest():
+    assert texte([seg("eigene", 0.0, 20.0, "a"), seg("eigene", 20.5, 45.0, "b")]) == ["a b"]
+    assert texte([seg("eigene", 0.0, 20.0, "a"), seg("eigene", 20.5, 45.01, "b")]) == ["a", "b"]
+    # The segment that does not fit starts a new Äußerung that joins on.
+    kette = [seg("eigene", 0.0, 30.0, "a"), seg("eigene", 30.5, 50.0, "b"), seg("eigene", 50.5, 60.0, "c")]
+    assert texte(kette) == ["a", "b c"]
+
+
+def test_hidden_segments_do_not_split_but_their_gap_counts_and_shown_ones_are_never_joined():
+    transkript = {"segmente": [
+        seg("eigene", 0.0, 2.0, "a"),
+        seg("gegenueber", 2.2, 2.8, "unsicher weg", unsicher=True),  # hidden: no split ...
+        seg("gegenueber", 2.3, 2.9, "doppelt weg", doppelt=True),
+        seg("eigene", 2.5, 3.0, "b"),  # ... the gap is 0.5 s
+        seg("eigene", 3.1, 4.0, "c", unsicher=True),  # hidden: the gap to the next counts
+        seg("eigene", 5.5, 6.0, "d"),
+        seg("eigene", 6.2, 7.0, "e"),
+    ]}
+    assert [s["text"] for s in sichtbare_aeusserungen(transkript)] == ["a b", "d e"]
+    # Shown, they stay single cells and split their Spur as well as the other one.
+    assert [s["text"] for s in sichtbare_aeusserungen(transkript, True, True)] == [
+        "a", "unsicher weg", "doppelt weg", "b", "c", "d e",
+    ]
+    assert [s["text"] for s in sichtbare_aeusserungen(transkript, False, True)] == [
+        "a", "unsicher weg", "b", "c", "d e",
+    ]
+    assert [s["text"] for s in sichtbare_aeusserungen(transkript, True, False)] == ["a", "doppelt weg", "b", "d e"]
+    # The gap counts from the visible ones: a hidden segment in between does not bridge it.
+    luecke = {"segmente": [seg("eigene", 0.0, 1.0, "x"), seg("eigene", 1.2, 2.0, "y", unsicher=True),
+                           seg("eigene", 2.5, 3.0, "z")]}
+    assert [s["text"] for s in sichtbare_aeusserungen(luecke)] == ["x", "z"]
+
+
+# The Ich segments at 1.0 and 3.0 s are one Äußerung; the Gegenüber's at 3.5 s splits the next one off.
+AEUSSERUNG_SEGMENTS = {
+    "eigene-00000.wav": (
+        Segment(1.0, 2.5, "Also,"),
+        Segment(3.0, 4.0, "ich denke, wir"),
+        Segment(4.2, 5.0, "starten Montag."),
+        Segment(9.0, 10.0, "Fertig."),
+        Segment(64.6, 65.8, "Gut."),
+        Segment(66.5, 67.0, "Spuk."),  # starts after the end of the Abschnitt: unsicher, never joined
+    ),
+    "gegenueber-00000.wav": (Segment(0.5, 1.0, "Moment bitte."),),
+}
+AEUSSERUNG_ZEILEN = (
+    "[00:01] Ich: Also, ich denke, wir\n",
+    "[00:03] Gegenüber: Moment bitte.\n",
+    "[00:04] Ich: starten Montag.\n",
+    "[00:09] Ich: Fertig.\n",
+    "[01:04] Ich: Gut.\n",
+)
+
+
+def aeusserung_besprechung(tmp_path):
+    client, app = make_client(tmp_path, FakeTranscriber(segments_for=lambda name: AEUSSERUNG_SEGMENTS.get(name, ())))
+    return client, app, fertige_besprechung(client, app, "Planung")
+
+
+def test_page_copy_and_export_read_aeusserungen_while_the_api_keeps_the_segments(tmp_path):
+    client, app, besprechung = aeusserung_besprechung(tmp_path)
+    pfad = f"/besprechungen/{besprechung['id']}"
+    basis = f"/api/besprechungen/{besprechung['id']}"
+    kopf = f"Planung\n{datum_text(besprechung['erstellt_am'])}\n\n"
+    unsicher = "[01:06] Ich: Spuk.\n"
+
+    # The API: segments as stored.
+    segmente = client.get(f"{basis}/transkript").json()["segmente"]
+    assert [s["text"] for s in segmente if s["spur"] == "eigene"] == [
+        "Also,", "ich denke, wir", "starten Montag.", "Fertig.", "Gut.", "Spuk.",
+    ]
+    assert segmente[-1]["unsicher"] is True
+
+    page = client.get(pfad).text
+    assert len(ZEILEN.findall(page)) == 5 and page.count("zelle zelle--eigene") == 4
+    assert "Also, ich denke, wir</p>" in page and "Also,</p>" not in page
+    assert '<span class="zeit mono">00:01</span>' in page
+    assert html.unescape(KOPIERTEXT.search(page).group(1)) == kopf + "".join(AEUSSERUNG_ZEILEN)
+    assert client.get(f"{basis}/transkript.txt").text == kopf + "".join(AEUSSERUNG_ZEILEN)
+    md = client.get(f"{basis}/transkript.md").text
+    assert "**[00:01] Ich:** Also, ich denke, wir\n" in md and "Also,\n" not in md and "Spuk" not in md
+
+    # The unsicheres Segment shown stays a cell of its own, in the page, the copy and both downloads.
+    zeigen = client.get(pfad, params={"unsichere": "zeigen"}).text
+    assert len(ZEILEN.findall(zeigen)) == 6 and zeigen.count("zeile zeile--unsicher") == 1
+    erwartet = kopf + "".join(AEUSSERUNG_ZEILEN) + unsicher
+    assert html.unescape(KOPIERTEXT.search(zeigen).group(1)) == erwartet
+    assert client.get(f"{basis}/transkript.txt", params={"unsichere": "zeigen"}).text == erwartet
+    assert "**[01:06] Ich:** Spuk." in client.get(f"{basis}/transkript.md", params={"unsichere": "zeigen"}).text
+
+
+def test_search_counts_and_marks_aeusserungen(tmp_path):
+    client, app, besprechung = aeusserung_besprechung(tmp_path)
+    pfad = f"/besprechungen/{besprechung['id']}"
+    # A term across the join of two segments is one hit; across the Gegenüber's cell it is none.
+    page = client.get(pfad, params={"q": "Also, ich"}).text
+    assert "1 Treffer" in page and "<mark>Also, ich</mark> denke, wir" in page
+    assert "0 Treffer" in client.get(pfad, params={"q": "wir starten"}).text
+    # voxa.js counts and marks the rows of the page, which are Äußerungen: nothing to change there.
+    script = client.get("/static/voxa.js").text
+    assert 'document.querySelectorAll(".zelle__text")' in script
+
+
+def test_running_besprechung_reads_aeusserungen_like_the_final_one(tmp_path):
+    client, app = make_client(tmp_path, FakeTranscriber(segments_for=lambda name: AEUSSERUNG_SEGMENTS.get(name, ())))
+    besprechung = laufende_besprechung(client, "Planung")
+    pfad = f"/besprechungen/{besprechung['id']}"
+    upload(client, besprechung["id"], "eigene", 0, 0.0, EIGENE_LANG)
+    app.state.besprechungen.wait_idle()
+    upload(client, besprechung["id"], "gegenueber", 0, 3.0, GEGENUEBER_LANG)
+    app.state.besprechungen.wait_idle()
+    live = client.get(pfad).text
+    assert len(ZEILEN.findall(live)) == 5 and "Also, ich denke, wir</p>" in live
+    # The text to copy has the same Äußerungen and the Stand, the fragment voxa.js fetches as well.
+    stand = stand_um(besprechung, 8.0)
+    assert html.unescape(KOPIERTEXT.search(live).group(1)) == (
+        f"Planung\n{datum_text(besprechung['erstellt_am'])}\nStand: {stand}\n\n" + "".join(AEUSSERUNG_ZEILEN)
+    )
+    assert f'data-kopier-text="Stand bis {stand} kopieren"' in live
+    fragment = client.get(pfad + "/live").text
+    assert len(ZEILEN.findall(fragment)) == 5
+
+    client.post(f"/api/besprechungen/{besprechung['id']}/beenden")
+    app.state.besprechungen.wait_idle()
+    assert RASTER.search(client.get(pfad).text).group(0) == RASTER.search(live).group(0)
+
+
+def test_script_swaps_in_the_aeusserungen_of_the_live_fragment(tmp_path):
+    if shutil.which("node") is None:
+        pytest.skip("node is not installed: behaviour of voxa.js not run")
+    client, app = make_client(tmp_path, FakeTranscriber(segments_for=lambda name: AEUSSERUNG_SEGMENTS.get(name, ())))
+    besprechung = laufende_besprechung(client, "Planung")
+    pfad = f"/besprechungen/{besprechung['id']}"
+    upload(client, besprechung["id"], "eigene", 0, 0.0, EIGENE_LANG)
+    app.state.besprechungen.wait_idle()
+    start = LIVE_BEREICH.search(client.get(pfad).text).group(0)
+    upload(client, besprechung["id"], "gegenueber", 0, 3.0, GEGENUEBER_LANG)
+    app.state.besprechungen.wait_idle()
+    lauf = node_lauf(
+        tmp_path, "aeusserungen", start=start, fragmente=[client.get(pfad + "/live").text], scroll=0, gemerkt=None,
+        phasen=["zeilen"],
+    )
+    assert lauf["nachZeilen"]["zeilen"] == [
+        "00:01IchAlso, ich denke, wir", "00:03GegenüberMoment bitte.", "00:04Ichstarten Montag.",
+        "00:09IchFertig.", "01:04IchGut.",
+    ]
+
+
+def test_gemischte_spur_reads_aeusserungen_by_the_same_rules(tmp_path):
+    segmente = {"gemischt-00000.wav": (
+        Segment(1.0, 2.0, "Erster"), Segment(2.5, 3.5, "Satz."), Segment(4.5, 5.0, "Neuer Satz."),
+    )}
+    client, app = make_client(tmp_path, FakeTranscriber(segments_for=lambda name: segmente.get(name, ())))
+    besprechung = gemischte_besprechung(client, app)
+    text = client.get(f"/api/besprechungen/{besprechung['id']}/transkript.txt").text
+    assert text.endswith("\n\n[00:01] Erster Satz.\n[00:04] Neuer Satz.\n")
+    assert len(ZEILEN.findall(client.get(f"/besprechungen/{besprechung['id']}").text)) == 2

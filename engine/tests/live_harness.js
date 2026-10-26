@@ -208,6 +208,7 @@ async function lauf() {
     protokoll.nachZeilen = {
       fetches: protokoll.fetches.slice(), bereich: stand.bereich.dataset.transkribiert,
       scrollTo: protokoll.scrollTo.slice(), neuGeladen: protokoll.neuGeladen,
+      zeilen: stand.bereich.zeilen.map(function (z) { return z.textContent; }),
     };
   }
   if (phasen.includes("fertig")) {
