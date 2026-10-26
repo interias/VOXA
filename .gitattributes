@@ -1,0 +1,3 @@
+# The installer entry point is a batch file; cmd.exe needs CRLF, also in the
+# Gitea source archive.
+*.cmd text eol=crlf
