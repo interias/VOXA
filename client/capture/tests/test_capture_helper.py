@@ -2,7 +2,8 @@
 
 Covers what runs without real audio: the csc build, the read-only device
 list, the WAV header repair on synthetic files, argument errors and the
-recording loop with device-less silent tracks (SilentTracksDriver.cs). No device is recorded and nothing is played.
+recording loop with device-less silent tracks (SilentTracksDriver.cs) and the
+pause cut with a synthetic signal (SyntheticTrackDriver.cs). No device is recorded and nothing is played.
 """
 
 from __future__ import annotations
@@ -196,14 +197,18 @@ def test_unusable_output_directory(exe: Path, tmp_path: Path) -> None:
 CSC = Path(r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe")
 
 
-@pytest.fixture(scope="module")
-def silent_driver(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    out = tmp_path_factory.mktemp("driver") / "SilentTracksDriver.exe"
-    sources = sorted(str(p) for p in CAPTURE.glob("*.cs")) + [str(CAPTURE / "tests" / "SilentTracksDriver.cs")]
-    result = subprocess.run([str(CSC), "-nologo", "-platform:x64", "-main:VoxaCapture.Tests.SilentTracksDriver",
+def build_driver(name: str, tmp_path_factory: pytest.TempPathFactory) -> Path:
+    out = tmp_path_factory.mktemp("driver") / f"{name}.exe"
+    sources = sorted(str(p) for p in CAPTURE.glob("*.cs")) + [str(CAPTURE / "tests" / f"{name}.cs")]
+    result = subprocess.run([str(CSC), "-nologo", "-platform:x64", f"-main:VoxaCapture.Tests.{name}",
                              f"-out:{out}", *sources], capture_output=True, text=True, timeout=300)
     assert result.returncode == 0, result.stdout + result.stderr
     return out
+
+
+@pytest.fixture(scope="module")
+def silent_driver(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    return build_driver("SilentTracksDriver", tmp_path_factory)
 
 
 def start_driver(driver: Path, out: Path) -> subprocess.Popen:
@@ -215,10 +220,12 @@ def events_of(stdout: bytes) -> list[dict]:
     return [json.loads(line) for line in stdout.decode("utf-8").splitlines() if line.strip()]
 
 
-def test_recording_loop_writes_sections_on_the_grid(silent_driver: Path, tmp_path: Path) -> None:
+def test_recording_loop_writes_gapless_sections(silent_driver: Path, tmp_path: Path) -> None:
+    # N = 1: the pause search runs from 0.5 to 1.5 s (M = N / 2); silence has
+    # no quieter spot, so every section is cut at the latest point, 1.5 s
     proc = start_driver(silent_driver, tmp_path)
     try:
-        time.sleep(2.5)
+        time.sleep(3.6)
         out, err = proc.communicate(b"stop\n", timeout=30)
     finally:
         proc.kill()
@@ -232,8 +239,8 @@ def test_recording_loop_writes_sections_on_the_grid(silent_driver: Path, tmp_pat
         assert [s["index"] for s in sections] == list(range(len(sections)))
         assert len(sections) == 3
         for s in sections[:-1]:
-            assert s["duration_seconds"] == 1.0 and s["frames"] == rate
-        assert [s["start_seconds"] for s in sections] == [0.0, 1.0, 2.0]
+            assert s["duration_seconds"] == 1.5 and s["frames"] == rate * 3 // 2
+        assert [s["start_seconds"] for s in sections] == [0.0, 1.5, 3.0]
         total = sum(s["frames"] for s in sections)
         assert abs(total - wall * rate) <= 1  # length = wall clock
         for s in sections:
@@ -245,7 +252,7 @@ def test_recording_loop_writes_sections_on_the_grid(silent_driver: Path, tmp_pat
 @pytest.mark.parametrize("when", ["during_recording", "at_stop"])
 def test_output_failure_stops_the_recording_with_exit_4(silent_driver: Path, tmp_path: Path, when: str) -> None:
     # a directory with the name of the first finished section makes the rename fail:
-    # at the 1 s section boundary, or when the open section is closed by an immediate EOF
+    # at the first cut (1.5 s), or when the open section is closed by an immediate EOF
     (tmp_path / "eigene-00000.wav").mkdir()
     proc = start_driver(silent_driver, tmp_path)
     try:
@@ -266,10 +273,100 @@ def test_output_failure_stops_the_recording_with_exit_4(silent_driver: Path, tmp
     assert "\r" not in errors[0]["message"] and "\n" not in errors[0]["message"]
     assert events[-1]["event"] == "beendet" and events[-1]["exit_code"] == 4
     if when == "during_recording":
-        assert events[-1]["wall_seconds"] >= 1.0  # ended by the failure at the boundary
+        assert events[-1]["wall_seconds"] >= 1.5  # ended by the failure at the first cut
     assert b"Unhandled" not in err
     assert (tmp_path / "eigene-00000.wav.part").is_file()  # left for repair
     finished = [e for e in events if e["event"] == "abschnitt"]
     assert all(e["track"] == "gegenueber" for e in finished) and finished
     for e in finished:
         assert Path(e["file"]).is_file()
+
+
+# ------------------------------------------- pause cut with synthetic audio
+
+@pytest.fixture(scope="module")
+def synthetic_driver(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    return build_driver("SyntheticTrackDriver", tmp_path_factory)
+
+
+def synthetic_signal(rate: int, seconds: float, pause_start: float | None, pause_seconds: float) -> bytes:
+    """The signal of SyntheticTrackDriver.cs: 400 Hz triangle tone, silent in the pause."""
+    period = rate // 400
+    tone = [(abs(2 * p - period) - period // 2) * (16000 // period) for p in range(period)]
+    total = round(seconds * rate)
+    samples = [tone[i % period] for i in range(total)]
+    if pause_start is not None:
+        start = round(pause_start * rate)
+        samples[start:start + round(pause_seconds * rate)] = [0] * round(pause_seconds * rate)
+    return struct.pack(f"<{total}h", *samples)
+
+
+def run_synthetic(driver: Path, out: Path, rate: int, seconds: float,
+                  pause_start: float | None = None, pause_seconds: float = 0.0) -> list[dict]:
+    args = [str(driver), str(out), str(rate), "60", str(seconds)]
+    if pause_start is not None:
+        args += [str(pause_start), str(pause_seconds)]
+    result = subprocess.run(args, capture_output=True, timeout=60)
+    assert result.returncode == 0, result.stderr.decode(errors="replace")
+    sections = [e for e in events_of(result.stdout) if e["event"] == "abschnitt"]
+    # gapless: each section starts after the frames before it, to the frame, and
+    # the files joined are exactly the recorded signal
+    assert [s["index"] for s in sections] == list(range(len(sections)))
+    before = 0
+    joined = b""
+    for s in sections:
+        assert s["start_seconds"] == pytest.approx(before / rate, abs=1e-6)
+        assert s["duration_seconds"] == pytest.approx(s["frames"] / rate, abs=1e-6)
+        got_rate, data = read_wav(Path(s["file"]))
+        assert got_rate == rate and len(data) == 2 * s["frames"]
+        joined += data
+        before += s["frames"]
+    assert before == round(seconds * rate)
+    assert sum(s["duration_seconds"] for s in sections) == pytest.approx(seconds, abs=1e-5)
+    assert joined == synthetic_signal(rate, seconds, pause_start, pause_seconds)
+    assert not list(out.glob("*.part"))
+    return sections
+
+
+def test_pause_cut_lands_in_the_pause(synthetic_driver: Path, tmp_path: Path) -> None:
+    # 0.6 s of silence at 55 s: the quietest 300 ms window lies inside it, and
+    # of the equally silent ones the latest, centred at 55.45 s, is taken
+    rate = 16000
+    sections = run_synthetic(synthetic_driver, tmp_path, rate, 130.0, 55.0, 0.6)
+    assert 55.15 <= sections[1]["start_seconds"] <= 55.45  # the whole window is silent
+    # the second section has no pause: cut at its latest point, 70 s after its start
+    assert [s["frames"] for s in sections] == [round(55.45 * rate), 70 * rate, round(4.55 * rate)]
+
+
+def test_pause_cut_ignores_a_pause_before_50_seconds(synthetic_driver: Path, tmp_path: Path) -> None:
+    # the pause at 45 s lies before the search range: the steady tone after it is cut at 70 s
+    rate = 16000
+    sections = run_synthetic(synthetic_driver, tmp_path, rate, 80.0, 45.0, 2.0)
+    assert [s["frames"] for s in sections] == [70 * rate, 10 * rate]
+
+
+@pytest.mark.parametrize("blocked, parts", [
+    ("eigene-00001.wav.part", [70.15]),     # next .part not creatable: the old one keeps the tail
+    ("eigene-00000.wav", [70.0, 0.15]),     # old one not renamable: the tail is already in the next
+])
+def test_pause_cut_failure_loses_nothing(synthetic_driver: Path, tmp_path: Path, blocked: str,
+                                         parts: list[float]) -> None:
+    # a directory in the way makes the cut at 70 s fail; the .part files left
+    # behind hold every frame up to the cut search end (70.15 s)
+    rate = 16000
+    (tmp_path / blocked).mkdir()
+    result = subprocess.run([str(synthetic_driver), str(tmp_path), str(rate), "60", "80"],
+                            capture_output=True, timeout=60)
+    assert result.returncode == 4, result.stderr.decode(errors="replace")
+    assert not [e for e in events_of(result.stdout) if e["event"] == "abschnitt"]
+    files = [tmp_path / f"eigene-{i:05d}.wav.part" for i in range(len(parts))]
+    data = [f.read_bytes()[44:] for f in files]
+    assert [len(d) for d in data] == [2 * round(p * rate) for p in parts]
+    assert b"".join(data) == synthetic_signal(rate, 70.15, None, 0.0)
+
+
+def test_pause_cut_of_a_steady_tone_is_at_70_seconds(synthetic_driver: Path, tmp_path: Path) -> None:
+    rate = 48000
+    sections = run_synthetic(synthetic_driver, tmp_path, rate, 150.0)
+    assert [s["start_seconds"] for s in sections] == [0.0, 70.0, 140.0]
+    assert [s["frames"] for s in sections] == [70 * rate, 70 * rate, 10 * rate]
