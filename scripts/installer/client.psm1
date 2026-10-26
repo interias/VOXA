@@ -15,13 +15,15 @@ $script:MinNetFxRelease = 528040
 # ---------------------------------------------------------------- payload
 # The one place that says what goes into the install folder: the client and
 # what the engine steps (P3) need for Compose, taken from there so updates
-# never point at an unpacked folder. Items are relative to the release root;
+# never point at an unpacked folder, and the installer itself (start menu
+# entries "VOXA Status" and "VOXA deinstallieren" of P5 run this copy after
+# the unpacked folder is deleted). Items are relative to the release root;
 # missing ones are skipped. Excluded names (anywhere in the path) and paths
 # are neither copied, compared nor removed: tests, caches, and capture\bin,
 # which is built in the install folder.
 
 $script:ClientPayload = @{
-    Items        = @('client', 'engine', 'docker', 'compose.yml', 'compose.gpu.yml')
+    Items        = @('client', 'engine', 'docker', 'compose.yml', 'compose.gpu.yml', 'scripts\installer')
     ExcludeNames = @('tests', '__pycache__', 'conftest.py', '*.pyc')
     ExcludePaths = @('client\capture\bin')
 }
