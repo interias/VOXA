@@ -717,7 +717,7 @@ def test_doppelte_ich_segmente_are_hidden_behind_a_hint(tmp_path):
     assert '<input type="hidden" name="doppelte" value="zeigen">' in shown  # search keeps them
     # The live search writes its term into the link, too.
     script = client.get("/static/voxa.js").text
-    assert 'document.querySelector(".hinweis-doppelt a")' in script
+    assert 'document.querySelectorAll(".hinweis-doppelt a, .hinweis-unsicher a")' in script
     assert 'ziel.searchParams.set("q", suchfeld.value.trim())' in script
 
     # The search keeps its term in the link and counts only what is shown.
@@ -1118,6 +1118,295 @@ def test_script_follows_the_rows_in_view_when_rows_arrive_above_them(tmp_path):
         phasen=["zeilen"],
     )
     assert lauf["nachZeilen"]["scrollTo"] == [380]
+
+
+# -- Unsichere segments: the switch, copy and download, the Spur without text ------------
+
+# The Gegenüber's Abschnitt ends at 8 s: "Spuk im Nirgendwo." at 8.5 s starts after it, so it is unsicher.
+UNSICHERE_SEGMENTS = {
+    **ECHO_SEGMENTS,
+    "gegenueber-00000.wav": ECHO_SEGMENTS["gegenueber-00000.wav"] + (Segment(5.5, 7.0, "Spuk im Nirgendwo."),),
+}
+ZEILEN = re.compile(r'<div class="zeile(?: zeile--doppelt)?(?: zeile--unsicher)?"[^>]*>(.*?)</div></div>')
+UNSICHERE_ZEILE = '[00:08] Gegenüber: Spuk im Nirgendwo.\n'
+DOPPELTE_ZEILEN = (
+    "[00:03] Ich: Wir verschieben das Release auf Freitag.\n",
+    "[00:06] Ich: der Test fehlt noch komplett\n",
+)
+
+
+def unsichere_echo_besprechung(tmp_path):
+    client, app = make_client(tmp_path, FakeTranscriber(segments_for=UNSICHERE_SEGMENTS.__getitem__))
+    return client, echo_besprechung(client, app)
+
+
+def test_unsichere_segmente_can_be_shown_like_the_doppelten_and_both_switches_combine(tmp_path):
+    client, besprechung = unsichere_echo_besprechung(tmp_path)
+    pfad = f"/besprechungen/{besprechung['id']}"
+    d, u = "doppelte=zeigen", "unsichere=zeigen"
+
+    def hinweise(page):
+        return re.findall(r'<p class="(hinweis-(?:doppelt|unsicher))">(.*?)</p>', page)
+
+    # Default: both hidden, each link switches only its own kind.
+    page = client.get(pfad).text
+    assert len(ZEILEN.findall(page)) == 4 and "Spuk im Nirgendwo." not in page
+    assert hinweise(page) == [
+        ("hinweis-doppelt", f'2 doppelte Ich-Segmente ausgeblendet · <a href="{pfad}?{d}">Anzeigen</a>'),
+        ("hinweis-unsicher", f'1 unsicheres Segment ausgeblendet · <a href="{pfad}?{u}">Anzeigen</a>'),
+    ]
+    assert 'name="doppelte"' not in page and 'name="unsichere"' not in page
+
+    # Only the unsicheren shown: muted row with its line; the link of the doppelten keeps the switch.
+    page = client.get(pfad, params={"unsichere": "zeigen"}).text
+    zeilen = re.findall(r'<div class="zeile zeile--unsicher">(.*?)</div></div>', page)
+    assert len(ZEILEN.findall(page)) == 5 and len(zeilen) == 1
+    assert "Spuk im Nirgendwo." in zeilen[0] and '<span class="meta">Unsicher erkannt</span>' in zeilen[0]
+    assert "zelle--gegenueber" in zeilen[0] and "zeile--doppelt" not in page
+    assert hinweise(page) == [
+        ("hinweis-doppelt", f'2 doppelte Ich-Segmente ausgeblendet · <a href="{pfad}?{d}&amp;{u}">Anzeigen</a>'),
+        ("hinweis-unsicher", f'1 unsicheres Segment eingeblendet · <a href="{pfad}">Ausblenden</a>'),
+    ]
+    assert '<input type="hidden" name="unsichere" value="zeigen">' in page and 'name="doppelte"' not in page
+
+    # Only the doppelten shown: the unsicheren stay hidden, their link keeps the other switch.
+    page = client.get(pfad, params={"doppelte": "zeigen"}).text
+    assert len(ZEILEN.findall(page)) == 6 and "Spuk im Nirgendwo." not in page
+    assert hinweise(page) == [
+        ("hinweis-doppelt", f'2 doppelte Ich-Segmente eingeblendet · <a href="{pfad}">Ausblenden</a>'),
+        ("hinweis-unsicher", f'1 unsicheres Segment ausgeblendet · <a href="{pfad}?{d}&amp;{u}">Anzeigen</a>'),
+    ]
+
+    # Both shown: every link hides its own kind, the search form keeps both, the search keeps its term.
+    page = client.get(pfad, params={"doppelte": "zeigen", "unsichere": "zeigen"}).text
+    assert len(ZEILEN.findall(page)) == 7
+    assert hinweise(page) == [
+        ("hinweis-doppelt", f'2 doppelte Ich-Segmente eingeblendet · <a href="{pfad}?{u}">Ausblenden</a>'),
+        ("hinweis-unsicher", f'1 unsicheres Segment eingeblendet · <a href="{pfad}?{d}">Ausblenden</a>'),
+    ]
+    assert '<input type="hidden" name="doppelte" value="zeigen">' in page
+    assert '<input type="hidden" name="unsichere" value="zeigen">' in page
+    gesucht = client.get(pfad, params={"doppelte": "zeigen", "unsichere": "zeigen", "q": "spuk"}).text
+    assert f'<a href="{pfad}?{u}&amp;q=spuk">Ausblenden</a>' in gesucht
+    assert f'<a href="{pfad}?{d}&amp;q=spuk">Ausblenden</a>' in gesucht
+    assert "1 Treffer" in gesucht
+    assert "1 Treffer" not in client.get(pfad, params={"q": "spuk"}).text.replace("0 Treffer", "")
+
+    # The live search of voxa.js updates the links of both hints.
+    script = client.get("/static/voxa.js").text
+    assert 'document.querySelectorAll(".hinweis-doppelt a, .hinweis-unsicher a")' in script
+
+    # One unsicheres Segment says so in the singular, none shows no hint.
+    client, app = make_client(tmp_path / "ohne")
+    page = client.get(f"/besprechungen/{fertige_besprechung(client, app)['id']}").text
+    assert "hinweis-unsicher" not in page and "zeile--unsicher" not in page
+
+
+def test_copy_text_and_download_follow_the_unsichere_switch_alone_and_combined(tmp_path):
+    client, besprechung = unsichere_echo_besprechung(tmp_path)
+    datum = datum_text(besprechung["erstellt_am"])
+    basis = f"/api/besprechungen/{besprechung['id']}"
+    kopf = f"Ohne Headset\n{datum}\n\n"
+    ich0, g3, g6, ich9 = (
+        "[00:00] Ich: Hallo zusammen.\n",
+        "[00:03] Gegenüber: Wir verschieben das Release auf Freitag.\n",
+        "[00:06] Gegenüber: Denn der Test fehlt noch komplett.\n",
+        "[00:09] Ich: Klingt gut, machen wir.\n",
+    )
+    erwartet = {
+        (False, False): kopf + ich0 + g3 + g6 + ich9,
+        (False, True): kopf + ich0 + g3 + g6 + UNSICHERE_ZEILE + ich9,
+        (True, False): kopf + ich0 + g3 + DOPPELTE_ZEILEN[0] + g6 + DOPPELTE_ZEILEN[1] + ich9,
+        (True, True): kopf + ich0 + g3 + DOPPELTE_ZEILEN[0] + g6 + DOPPELTE_ZEILEN[1] + UNSICHERE_ZEILE + ich9,
+    }
+    for (doppelte, unsichere), text in erwartet.items():
+        params = {**({"doppelte": "zeigen"} if doppelte else {}), **({"unsichere": "zeigen"} if unsichere else {})}
+        query = "".join(f"{'?' if i == 0 else '&amp;'}{name}=zeigen" for i, name in enumerate(params))
+        assert client.get(f"{basis}/transkript.txt", params=params).text == text
+        md = client.get(f"{basis}/transkript.md", params=params).text
+        assert ("Spuk im Nirgendwo." in md) is unsichere
+        assert ("**[00:03] Ich:** Wir verschieben" in md) is doppelte
+        if unsichere:
+            assert "**[00:08] Gegenüber:** Spuk im Nirgendwo." in md
+        page = client.get(f"/besprechungen/{besprechung['id']}", params=params).text
+        assert html.unescape(KOPIERTEXT.search(page).group(1)) == text
+        for endung in ("md", "txt"):
+            assert f'<a href="{basis}/transkript.{endung}{query.replace("&amp;", "&")}" download>' in page
+        assert f'<a href="{basis}/transkript.txt{query.replace("&amp;", "&")}" download>.txt</a>' in page
+
+
+def test_running_besprechung_follows_the_unsichere_switch_in_view_copy_and_fragment(tmp_path):
+    client, app = make_client(tmp_path, FakeTranscriber(segments_for=lambda name: UNSICHERE_SEGMENTS.get(name, ())))
+    besprechung = laufende_besprechung(client)
+    pfad = f"/besprechungen/{besprechung['id']}"
+    upload(client, besprechung["id"], "eigene", 0, 0.0, EIGENE_LANG)
+    upload(client, besprechung["id"], "gegenueber", 0, 3.0, GEGENUEBER_LANG)
+    app.state.besprechungen.wait_idle()
+    u = "unsichere=zeigen"
+
+    page = client.get(pfad).text
+    assert "Spuk im Nirgendwo." not in page and "Spuk im Nirgendwo." not in KOPIERTEXT.search(page).group(1)
+    assert f'1 unsicheres Segment ausgeblendet · <a href="{pfad}?{u}">Anzeigen</a>' in page
+    zeigen = client.get(pfad, params={"unsichere": "zeigen"}).text
+    assert zeigen.count("zeile zeile--unsicher") == 1 and "Unsicher erkannt" in zeigen
+    assert UNSICHERE_ZEILE in html.unescape(KOPIERTEXT.search(zeigen).group(1))
+    assert f'<a href="{pfad}">Ausblenden</a>' in zeigen
+    assert '<input type="hidden" name="unsichere" value="zeigen">' in zeigen
+
+    # The fragment voxa.js fetches follows the parameter, alone and with the other switch.
+    fragment = f"{pfad}/live"
+    assert "zeile--unsicher" not in client.get(fragment).text
+    assert client.get(fragment, params={"unsichere": "zeigen"}).text.count("zeile zeile--unsicher") == 1
+    beide = client.get(fragment, params={"unsichere": "zeigen", "doppelte": "zeigen"}).text
+    assert beide.count("zeile zeile--unsicher") == 1 and beide.count("zeile zeile--doppelt") == 2
+
+    # Once finished, the final Transkript shows the same rows.
+    client.post(f"/api/besprechungen/{besprechung['id']}/beenden")
+    app.state.besprechungen.wait_idle()
+    assert RASTER.search(client.get(pfad, params={"unsichere": "zeigen"}).text).group(0) == RASTER.search(zeigen).group(0)
+
+
+def test_live_copy_button_is_disabled_when_every_segment_is_hidden(tmp_path):
+    only_unsicher = {"gegenueber-00000.wav": (Segment(5.0, 6.0, "Nur Spuk."),)}
+    client, app = make_client(tmp_path, FakeTranscriber(segments_for=lambda name: only_unsicher.get(name, ())))
+    besprechung = laufende_besprechung(client)
+    pfad = f"/besprechungen/{besprechung['id']}"
+    upload(client, besprechung["id"], "gegenueber", 0, 0.0, GEGENUEBER)  # 1 s: the segment starts after its end
+    app.state.besprechungen.wait_idle()
+    assert app.state.besprechungen.live_transkript(besprechung["id"])["segmente"][0]["unsicher"] is True
+
+    page = client.get(pfad).text
+    assert re.search(r"<button[^>]*data-kopieren disabled>", page) and "data-kopier-leer" in page
+    assert "Bisher wurde kein Text erkannt." in page
+    assert "data-kopier-leer" in client.get(f"{pfad}/live").text
+    # Shown, there is something to copy.
+    page = client.get(pfad, params={"unsichere": "zeigen"}).text
+    assert not re.search(r"<button[^>]*data-kopieren disabled>", page) and "data-kopier-leer" not in page
+    assert "Nur Spuk." in html.unescape(KOPIERTEXT.search(page).group(1))
+    assert "data-kopier-leer" not in client.get(f"{pfad}/live", params={"unsichere": "zeigen"}).text
+
+
+def test_script_fetches_the_live_area_with_both_switches_and_follows_the_unsichere_rows(tmp_path):
+    if shutil.which("node") is None:
+        pytest.skip("node is not installed: behaviour of voxa.js not run")
+    client, app = make_client(tmp_path, FakeTranscriber(segments_for=lambda name: UNSICHERE_SEGMENTS.get(name, ())))
+    besprechung = laufende_besprechung(client)
+    pfad = f"/besprechungen/{besprechung['id']}"
+    upload(client, besprechung["id"], "eigene", 0, 0.0, EIGENE_LANG)
+    app.state.besprechungen.wait_idle()
+    zeigen = {"doppelte": "zeigen", "unsichere": "zeigen"}
+    start = LIVE_BEREICH.search(client.get(pfad, params=zeigen).text).group(0)
+    upload(client, besprechung["id"], "gegenueber", 0, 3.0, GEGENUEBER_LANG)
+    app.state.besprechungen.wait_idle()
+    fragment = client.get(pfad + "/live", params=zeigen).text
+    assert "zeile zeile--unsicher" in fragment
+    # Ich 00:09 was the fourth row, now it is the seventh (two doppelte, one unsichere and two
+    # Gegenüber rows came in above it, one row down): the rows are found by their text, 150 px further down.
+    lauf = node_lauf(
+        tmp_path, "unsichere", start=start, fragmente=[fragment], scroll=380, gemerkt=None,
+        suche="?doppelte=zeigen&unsichere=zeigen", phasen=["zeilen"],
+    )
+    assert lauf["nachZeilen"]["fetches"] == [pfad + "/live?doppelte=zeigen&unsichere=zeigen"]
+    assert lauf["nachZeilen"]["neuGeladen"] == 0
+    assert lauf["nachZeilen"]["scrollTo"] == [530]
+    lauf = node_lauf(
+        tmp_path, "unsichere-allein", start=start, fragmente=[fragment], scroll=380, gemerkt=None,
+        suche="?unsichere=zeigen", phasen=["zeilen"],
+    )
+    assert lauf["nachZeilen"]["fetches"] == [pfad + "/live?unsichere=zeigen"]
+
+
+# A Spur is "without text" when it has at least 5 transcribed Abschnitte and no visible segment.
+KURZ = tone_wav(1.0)
+
+
+def spuren_besprechung(tmp_path, eigene: int, gegenueber: int, segmente=None, *, fertig=True):
+    """A Besprechung with that many Abschnitte per Spur; `segmente` maps a Spur to its segments of Abschnitt 0."""
+    segmente = segmente or {}
+    client, app = make_client(
+        tmp_path,
+        FakeTranscriber(
+            segments_for=lambda name: segmente.get(name.split("-")[0], ()) if name.endswith("-00000.wav") else ()
+        ),
+    )
+    besprechung = client.post("/api/besprechungen", json={"titel": "Stille Spur"}).json()
+    for spur, anzahl in (("eigene", eigene), ("gegenueber", gegenueber)):
+        for nummer in range(anzahl):
+            assert upload(client, besprechung["id"], spur, nummer, nummer * 60.0, KURZ).status_code == 202
+    app.state.besprechungen.wait_idle()
+    if fertig:
+        client.post(f"/api/besprechungen/{besprechung['id']}/beenden")
+        app.state.besprechungen.wait_idle()
+    return client, besprechung["id"]
+
+
+def test_spur_without_text_is_named_from_five_transcribed_abschnitte(tmp_path):
+    ich = (Segment(0.1, 0.9, "Ich rede, das Gegenüber schweigt."),)
+    client, bid = spuren_besprechung(tmp_path / "fuenf", 5, 5, {"eigene": ich})
+    page = client.get(f"/besprechungen/{bid}").text
+    assert '<p class="hinweis-spur">Gegenüber-Spur ohne Text</p>' in page
+    assert "Eigene Spur ohne Text" not in page
+
+    client, bid = spuren_besprechung(tmp_path / "eigene", 5, 5, {"gegenueber": (Segment(0.1, 0.9, "Nur ich schweige."),)})
+    page = client.get(f"/besprechungen/{bid}").text
+    assert '<p class="hinweis-spur">Eigene Spur ohne Text</p>' in page and "Gegenüber-Spur ohne" not in page
+
+    client, bid = spuren_besprechung(tmp_path / "beide", 5, 5)
+    page = client.get(f"/besprechungen/{bid}").text
+    assert page.count('class="hinweis-spur"') == 2
+    assert "Eigene Spur ohne Text" in page and "Gegenüber-Spur ohne Text" in page
+
+
+def test_spur_without_text_needs_five_abschnitte_and_no_visible_segment(tmp_path):
+    ich = (Segment(0.1, 0.9, "Ich rede."),)
+    # Four transcribed Abschnitte: too few to tell.
+    client, bid = spuren_besprechung(tmp_path / "vier", 5, 4, {"eigene": ich})
+    assert "hinweis-spur" not in client.get(f"/besprechungen/{bid}").text
+    # A visible segment: no hint.
+    client, bid = spuren_besprechung(tmp_path / "sichtbar", 5, 5, {"eigene": ich, "gegenueber": (Segment(0.1, 0.9, "Auch da."),)})
+    assert "hinweis-spur" not in client.get(f"/besprechungen/{bid}").text
+
+    # Only an unsicheres segment (it starts after its Abschnitt): not visible, so the hint stays,
+    # also when the switch shows the segment; the hint refers to the default view.
+    unsicher = {"eigene": ich, "gegenueber": (Segment(5.0, 6.0, "Spuk."),)}
+    client, bid = spuren_besprechung(tmp_path / "unsicher", 5, 5, unsicher)
+    for params in ({}, {"unsichere": "zeigen"}):
+        page = client.get(f"/besprechungen/{bid}", params=params).text
+        assert "Gegenüber-Spur ohne Text" in page
+    assert "Spuk." in client.get(f"/besprechungen/{bid}", params={"unsichere": "zeigen"}).text
+
+    # The Gemischte Spur has none, however empty it is.
+    client, app = make_client(tmp_path / "gemischt", FakeTranscriber(segments_for=lambda name: ()))
+    besprechung = client.post("/api/besprechungen", json={"spuren": ["gemischt"]}).json()
+    for nummer in range(5):
+        assert upload(client, besprechung["id"], "gemischt", nummer, nummer * 60.0, KURZ).status_code == 202
+    client.post(f"/api/besprechungen/{besprechung['id']}/beenden")
+    app.state.besprechungen.wait_idle()
+    page = client.get(f"/besprechungen/{besprechung['id']}").text
+    assert "hinweis-spur" not in page and "Im Transkript steht kein Text." in page
+
+
+def test_spur_with_only_doppelte_segments_counts_as_without_text():
+    spuren = [
+        {"spur": art, "sprecher": art, "abschnitte_transkribiert": 5} for art in ("eigene", "gegenueber")
+    ]
+    besprechung = {"spuren": spuren}
+    segment = {"spur": "eigene", "doppelt": True, "unsicher": False, "text": "Echo."}
+    transkript = {"segmente": [segment, {**segment, "spur": "gegenueber", "doppelt": False, "text": "Da."}]}
+    assert seiten._spur_ohne_text_hinweis(besprechung, transkript) == (
+        '<p class="hinweis-spur">Eigene Spur ohne Text</p>'
+    )
+
+
+def test_running_besprechung_names_a_silent_spur_in_the_live_area(tmp_path):
+    ich = (Segment(0.1, 0.9, "Ich rede."),)
+    client, bid = spuren_besprechung(tmp_path / "live", 5, 5, {"eigene": ich}, fertig=False)
+    page = client.get(f"/besprechungen/{bid}").text
+    assert '<p class="hinweis-spur">Gegenüber-Spur ohne Text</p>' in page
+    assert '<p class="hinweis-spur">Gegenüber-Spur ohne Text</p>' in client.get(f"/besprechungen/{bid}/live").text
+
+    client, bid = spuren_besprechung(tmp_path / "live-vier", 5, 4, {"eigene": ich}, fertig=False)
+    assert "hinweis-spur" not in client.get(f"/besprechungen/{bid}").text
 
 
 # -- The list refreshes itself (Story 8) ----------------------------------------------

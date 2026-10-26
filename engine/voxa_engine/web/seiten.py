@@ -49,6 +49,9 @@ SPUR_LEGENDE = {
     "gemischt": "Gemischte Spur",
 }
 SPUR_KOPF = {"eigene": "ICH", "gegenueber": "GEGENÜBER"}
+SPUR_NAME = {"eigene": "Eigene Spur", "gegenueber": "Gegenüber-Spur"}
+# A Spur with this many transcribed Abschnitte and no visible segment is worth a hint.
+SPUR_OHNE_TEXT_AB = 5
 
 WELLEN_BALKEN_MAX = 480
 
@@ -300,16 +303,22 @@ def _wellenform(wellenform: dict) -> str:
 
 
 def _transkript_raster(
-    besprechung: dict, transkript: dict, suche: str, doppelte_zeigen: bool
+    besprechung: dict,
+    transkript: dict,
+    suche: str,
+    doppelte_zeigen: bool,
+    unsichere_zeigen: bool = False,
 ) -> str:
     gemischt = _ist_gemischt(besprechung)
     arten = [spur["spur"] for spur in besprechung["spuren"]]
     zeilen = []
-    for segment in sichtbare_segmente(transkript, doppelte_zeigen):
+    for segment in sichtbare_segmente(transkript, doppelte_zeigen, unsichere_zeigen):
         treffer = not suche or suche.lower() in segment["text"].lower()
         text = f'<p class="zelle__text">{_hervorheben(segment["text"], suche)}</p>'
         if segment["doppelt"]:
             text += '<span class="meta">Doppelt, steht auch beim Gegenüber</span>'
+        if segment["unsicher"]:
+            text += '<span class="meta">Unsicher erkannt</span>'
         if gemischt:
             zellen = f'<div class="zelle zelle--gemischt">{text}</div>'
         else:
@@ -322,7 +331,11 @@ def _transkript_raster(
                 else '<div class="zelle-leer"></div>'
                 for art in arten
             )
-        zeile_klasse = "zeile zeile--doppelt" if segment["doppelt"] else "zeile"
+        zeile_klasse = "zeile"
+        if segment["doppelt"]:
+            zeile_klasse += " zeile--doppelt"
+        if segment["unsicher"]:
+            zeile_klasse += " zeile--unsicher"
         zeilen.append(
             f'<div class="{zeile_klasse}"{"" if treffer else " hidden"}>'
             f'<span class="zeit mono">{zeitstempel(segment["start"])}</span>{zellen}</div>'
@@ -342,37 +355,100 @@ def _transkript_raster(
     return f'<section class="{klasse}" aria-label="Transkript">{kopf}{"".join(zeilen)}</section>'
 
 
-def _doppelte_hinweis(besprechung: dict, transkript: dict, suche: str, zeigen: bool) -> str:
-    """Count of the doppelte Ich segments with a link that shows or hides them.
+def _umschalter_hinweis(
+    besprechung: dict,
+    anzahl: int,
+    menge: tuple[str, str],
+    klasse: str,
+    parameter: str,
+    suche: str,
+    doppelte_zeigen: bool,
+    unsichere_zeigen: bool,
+) -> str:
+    """Count of the hidden or shown segments of one kind with a link that shows or hides them.
 
-    A plain link with `?doppelte=zeigen`, so it works without JavaScript; hidden
-    segments are not rendered, the live search must not reveal them. The live
-    search keeps `q` of the link up to date.
+    A plain link with `?{parameter}=zeigen`, so it works without JavaScript; hidden
+    segments are not rendered, the live search must not reveal them. The link keeps
+    the other switch and the search; the live search keeps `q` of the link up to date.
     """
-    anzahl = sum(1 for s in transkript["segmente"] if s["doppelt"])
     if not anzahl:
         return ""
-    menge = "doppeltes Ich-Segment" if anzahl == 1 else "doppelte Ich-Segmente"
-    parameter = {"doppelte": "zeigen"} if not zeigen else {}
+    zeigen = doppelte_zeigen if parameter == "doppelte" else unsichere_zeigen
+    gesetzt = {"doppelte": doppelte_zeigen, "unsichere": unsichere_zeigen}
+    gesetzt[parameter] = not zeigen
+    query = {name: "zeigen" for name, an in gesetzt.items() if an}
     if suche:
-        parameter["q"] = suche
-    href = f'/besprechungen/{besprechung["id"]}' + (f"?{urlencode(parameter)}" if parameter else "")
+        query["q"] = suche
+    href = f'/besprechungen/{besprechung["id"]}' + (f"?{urlencode(query)}" if query else "")
+    name = menge[0] if anzahl == 1 else menge[1]
     if zeigen:
-        text, link = f"{anzahl} {menge} eingeblendet", "Ausblenden"
+        text, link = f"{anzahl} {name} eingeblendet", "Ausblenden"
     else:
-        text, link = f"{anzahl} {menge} ausgeblendet", "Anzeigen"
-    return f'<p class="hinweis-doppelt">{e(text)} · <a href="{e(href)}">{link}</a></p>'
+        text, link = f"{anzahl} {name} ausgeblendet", "Anzeigen"
+    return f'<p class="{klasse}">{e(text)} · <a href="{e(href)}">{link}</a></p>'
 
 
-def _suchleiste(suche: str, treffer: int, doppelte_zeigen: bool) -> str:
-    """The search field above a Transkript; it keeps `doppelte` when they are shown."""
-    doppelte_feld = (
-        '\n<input type="hidden" name="doppelte" value="zeigen">' if doppelte_zeigen else ""
+def _umschalter_hinweise(
+    besprechung: dict, transkript: dict, suche: str, doppelte_zeigen: bool, unsichere_zeigen: bool
+) -> str:
+    """The hints of both switches, the doppelte Ich segments first."""
+    segmente = transkript["segmente"]
+    hinweise = (
+        _umschalter_hinweis(
+            besprechung,
+            sum(1 for s in segmente if s["doppelt"]),
+            ("doppeltes Ich-Segment", "doppelte Ich-Segmente"),
+            "hinweis-doppelt",
+            "doppelte",
+            suche,
+            doppelte_zeigen,
+            unsichere_zeigen,
+        ),
+        _umschalter_hinweis(
+            besprechung,
+            sum(1 for s in segmente if s["unsicher"]),
+            ("unsicheres Segment", "unsichere Segmente"),
+            "hinweis-unsicher",
+            "unsichere",
+            suche,
+            doppelte_zeigen,
+            unsichere_zeigen,
+        ),
+    )
+    return "\n".join(hinweis for hinweis in hinweise if hinweis)
+
+
+def _spur_ohne_text_hinweis(besprechung: dict, transkript: dict) -> str:
+    """Hint for a Spur of a recorded Besprechung that has no visible segment.
+
+    Refers to the default view: unsichere and doppelte segments count as hidden even
+    when the switches show them, since the Spur is the thing to check. The Gemischte
+    Spur has none: its only Spur without text is the empty Transkript, which the page says.
+    """
+    if _ist_gemischt(besprechung):
+        return ""
+    sichtbar = {s["spur"] for s in sichtbare_segmente(transkript)}
+    hinweise = [
+        f'<p class="hinweis-spur">{e(SPUR_NAME[spur["spur"]])} ohne Text</p>'
+        for spur in besprechung["spuren"]
+        if spur["abschnitte_transkribiert"] >= SPUR_OHNE_TEXT_AB and spur["spur"] not in sichtbar
+    ]
+    return "\n".join(hinweise)
+
+
+def _suchleiste(
+    suche: str, treffer: int, doppelte_zeigen: bool, unsichere_zeigen: bool = False
+) -> str:
+    """The search field above a Transkript; it keeps `doppelte` and `unsichere` when they are shown."""
+    felder = "".join(
+        f'\n<input type="hidden" name="{name}" value="zeigen">'
+        for name, zeigen in (("doppelte", doppelte_zeigen), ("unsichere", unsichere_zeigen))
+        if zeigen
     )
     return f"""<form id="suche" class="suchleiste" role="search" method="get"{"" if suche else " hidden"}>
 <label class="sr-only" for="suchfeld">Im Transkript suchen</label>
 {icon("suchen")}<input id="suchfeld" type="search" name="q" value="{e(suche)}" placeholder="Im Transkript suchen" autocomplete="off">
-<span class="treffer" aria-live="polite">{f"{treffer} Treffer" if suche else ""}</span>{doppelte_feld}
+<span class="treffer" aria-live="polite">{f"{treffer} Treffer" if suche else ""}</span>{felder}
 </form>"""
 
 
@@ -381,15 +457,21 @@ def zeigt_live(besprechung: dict) -> bool:
     return besprechung["status"] in LIVE_STATUS and not _ist_gemischt(besprechung)
 
 
-def _live_kopieren(besprechung: dict, live: dict) -> tuple[str, str | None, bool]:
-    """Button text, `Stand` (HH:MM) and whether there is nothing to copy yet."""
+def _live_kopieren(
+    besprechung: dict, live: dict, doppelte_zeigen: bool, unsichere_zeigen: bool
+) -> tuple[str, str | None, bool]:
+    """Button text, `Stand` (HH:MM) and whether there is nothing to copy yet (nothing visible)."""
     stand = stand_text(besprechung["erstellt_am"], live["stand_sekunden"])
     text = f"Stand bis {stand} kopieren" if stand else "Bisherigen Stand kopieren"
-    return text, stand, not live["segmente"]
+    return text, stand, not sichtbare_segmente(live, doppelte_zeigen, unsichere_zeigen)
 
 
 def live_bereich(
-    besprechung: dict, live: dict, suche: str = "", doppelte_zeigen: bool = False
+    besprechung: dict,
+    live: dict,
+    suche: str = "",
+    doppelte_zeigen: bool = False,
+    unsichere_zeigen: bool = False,
 ) -> str:
     """The part of the page that grows while Abschnitte are transcribed.
 
@@ -397,7 +479,7 @@ def live_bereich(
     The data attributes tell voxa.js how many Abschnitte it shows and what the copy
     button says; the text to copy holds the same `Stand` as the button.
     """
-    text, stand, leer = _live_kopieren(besprechung, live)
+    text, stand, leer = _live_kopieren(besprechung, live, doppelte_zeigen, unsichere_zeigen)
     laeuft = besprechung["status"] == "laeuft"
     hinweis = (
         "Live – wird während der Aufnahme ergänzt"
@@ -406,8 +488,8 @@ def live_bereich(
     )
     if stand:
         hinweis += f" · Stand bis {stand}"
-    if sichtbare_segmente(live, doppelte_zeigen):
-        raster = _transkript_raster(besprechung, live, suche, doppelte_zeigen)
+    if sichtbare_segmente(live, doppelte_zeigen, unsichere_zeigen):
+        raster = _transkript_raster(besprechung, live, suche, doppelte_zeigen, unsichere_zeigen)
     elif live["abschnitte_transkribiert"]:
         raster = '<p class="leer">Bisher wurde kein Text erkannt.</p>'
     else:
@@ -415,10 +497,11 @@ def live_bereich(
             '<p class="leer">Noch kein Text. '
             "Der erste Abschnitt erscheint nach etwa ein bis zwei Minuten.</p>"
         )
-    kopiertext = transkript_text(besprechung, live, doppelte_zeigen, stand)
+    kopiertext = transkript_text(besprechung, live, doppelte_zeigen, unsichere_zeigen, stand)
     return f"""<div class="live" data-live-bereich="{e(besprechung["id"])}" data-transkribiert="{live["abschnitte_transkribiert"]}" data-kopier-text="{e(text)}"{" data-kopier-leer" if leer else ""}>
 <p class="hinweis-live">{e(hinweis)}</p>
-{_doppelte_hinweis(besprechung, live, suche, doppelte_zeigen)}
+{_spur_ohne_text_hinweis(besprechung, live)}
+{_umschalter_hinweise(besprechung, live, suche, doppelte_zeigen, unsichere_zeigen)}
 {raster}
 <label class="sr-only" for="kopiertext">Bisheriger Stand als Text</label>
 <textarea id="kopiertext" class="kopiertext" readonly hidden>{e(kopiertext)}</textarea>
@@ -476,6 +559,7 @@ def besprechung_detail(
     suche: str,
     erneut_transkribierbar: bool,
     doppelte_zeigen: bool = False,
+    unsichere_zeigen: bool = False,
     live: dict | None = None,
 ) -> str:
     status = besprechung["status"]
@@ -488,8 +572,15 @@ def besprechung_detail(
     aktionen = f'<div class="kopf__aktionen">\n{loeschen}\n</div>'
     hauptteil = ""
     if status == "fertig" and transkript is not None:
-        # Copy and download follow the page: doppelte Ich segments only when shown.
-        export = "?doppelte=zeigen" if doppelte_zeigen else ""
+        # Copy and download follow the page: doppelte Ich and unsichere segments only when shown.
+        export = urlencode(
+            {
+                name: "zeigen"
+                for name, zeigen in (("doppelte", doppelte_zeigen), ("unsichere", unsichere_zeigen))
+                if zeigen
+            }
+        )
+        export = f"?{export}" if export else ""
         aktionen = f"""<div class="kopf__aktionen">
 {loeschen}
 <button class="symbolknopf" type="button" data-suche-umschalten aria-controls="suche" aria-expanded="{"true" if suche else "false"}" aria-label="Im Transkript suchen" title="Im Transkript suchen">{icon("suchen")}</button>
@@ -505,16 +596,17 @@ def besprechung_detail(
 </div>"""
         treffer = sum(
             1
-            for s in sichtbare_segmente(transkript, doppelte_zeigen)
+            for s in sichtbare_segmente(transkript, doppelte_zeigen, unsichere_zeigen)
             if suche and suche.lower() in s["text"].lower()
         )
         hauptteil = f"""<p class="hinweis-ok">{icon("haken")}Audio nach dem Transkribieren gelöscht</p>
-{_suchleiste(suche, treffer, doppelte_zeigen)}
+{_suchleiste(suche, treffer, doppelte_zeigen, unsichere_zeigen)}
 {_wellenform(wellenform)}
-{_doppelte_hinweis(besprechung, transkript, suche, doppelte_zeigen)}
-{_transkript_raster(besprechung, transkript, suche, doppelte_zeigen)}
+{_spur_ohne_text_hinweis(besprechung, transkript)}
+{_umschalter_hinweise(besprechung, transkript, suche, doppelte_zeigen, unsichere_zeigen)}
+{_transkript_raster(besprechung, transkript, suche, doppelte_zeigen, unsichere_zeigen)}
 <label class="sr-only" for="kopiertext">Transkript als Text</label>
-<textarea id="kopiertext" class="kopiertext" readonly hidden>{e(transkript_text(besprechung, transkript, doppelte_zeigen))}</textarea>"""
+<textarea id="kopiertext" class="kopiertext" readonly hidden>{e(transkript_text(besprechung, transkript, doppelte_zeigen, unsichere_zeigen))}</textarea>"""
     elif status == "laeuft" and _ist_gemischt(besprechung):
         hauptteil = f"""<div class="karte zustand">
 <p>{status_html(besprechung)}</p>
@@ -557,10 +649,10 @@ def besprechung_detail(
 </div>"""
     if live is not None and zeigt_live(besprechung):
         # No download: it would hand out an unfinished Transkript under a file name.
-        text, _, leer = _live_kopieren(besprechung, live)
+        text, _, leer = _live_kopieren(besprechung, live, doppelte_zeigen, unsichere_zeigen)
         treffer = sum(
             1
-            for s in sichtbare_segmente(live, doppelte_zeigen)
+            for s in sichtbare_segmente(live, doppelte_zeigen, unsichere_zeigen)
             if suche and suche.lower() in s["text"].lower()
         )
         aktionen = f"""<div class="kopf__aktionen">
@@ -569,8 +661,8 @@ def besprechung_detail(
 <button class="knopf knopf--primaer" type="button" data-kopieren{" disabled" if leer else ""}>{icon("kopieren", "icon icon--kopieren")}{icon("haken", "icon icon--kopiert")}<span class="knopf__text">{e(text)}</span></button>
 </div>"""
         hauptteil += f"""
-{_suchleiste(suche, treffer, doppelte_zeigen)}
-{live_bereich(besprechung, live, suche, doppelte_zeigen)}"""
+{_suchleiste(suche, treffer, doppelte_zeigen, unsichere_zeigen)}
+{live_bereich(besprechung, live, suche, doppelte_zeigen, unsichere_zeigen)}"""
     return f"""<article class="ansicht">
 <header class="kopf">
 <div class="kopf__text">
