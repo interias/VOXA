@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import inspect
 import json
+import logging
 import os
 import queue
 import subprocess
@@ -27,8 +28,10 @@ from voxa_client.meeting import (
     FINISHING,
     IDLE,
     RECORDING,
+    SILENCE_LEVEL,
     CounterpartSource,
     Journal,
+    LevelWatch,
     MeetingApp,
     MeetingController,
     MeetingRequest,
@@ -39,6 +42,9 @@ from voxa_client.meeting import (
     helper_arguments,
     main_process,
     recover_meetings,
+    silence_seconds,
+    silence_text,
+    source_log_text,
     start_failure,
     started_devices,
 )
@@ -1600,3 +1606,84 @@ def test_a_result_handler_that_fails_gets_only_one_result(tmp_path):
     uploader.finish()
     uploader.join(5)
     assert [result.discarded for result in results] == [True]
+
+
+# -- Stumm-Warnung and client.log ---------------------------------------------------------
+
+LOUD = SILENCE_LEVEL * 2
+QUIET = SILENCE_LEVEL / 2
+
+
+def test_silence_level_is_the_diktat_threshold_in_normalised_units():
+    from voxa_client.audio import SILENCE_RMS
+
+    assert SILENCE_LEVEL == SILENCE_RMS / 32768.0
+
+
+def test_silence_never_had_sound_after_three_minutes():
+    state = LevelWatch()
+    state.feed(100.0, {"eigene": QUIET, "gegenueber": QUIET})
+    assert state.last_sound == {"eigene": None, "gegenueber": None}
+    assert silence_seconds(None, 179.9) is None
+    assert silence_seconds(None, 180.0) == 180.0
+
+
+def test_silence_after_sound_needs_ten_minutes_in_a_row():
+    state = LevelWatch()
+    for at, rms in [(30.0, LOUD), (31.0, QUIET), (600.0, SILENCE_LEVEL)]:
+        state.feed(at, {"eigene": rms, "gegenueber": rms})
+    last = state.last_sound["eigene"]
+    assert last == 30.0  # exactly at the threshold is still silence
+    assert silence_seconds(last, 30.0 + 599.9) is None
+    assert silence_seconds(last, 30.0 + 600.0) == 600.0
+
+
+def test_silence_ends_when_sound_returns():
+    state = LevelWatch()
+    assert state.feed(200.0, {"eigene": LOUD, "gegenueber": QUIET}) == {"eigene": None, "gegenueber": 200.0}
+    assert state.feed(210.0, {"eigene": LOUD, "gegenueber": LOUD}) == {"eigene": None, "gegenueber": None}
+    assert state.sound_seconds == {"eigene": 210.0, "gegenueber": 10.0}
+
+
+def test_silence_texts_name_the_spur_and_the_remedy():
+    assert silence_text("gegenueber", 185) == "Gegenüber-Spur ohne Ton seit 3 min – Quelle prüfen"
+    assert silence_text("eigene", 600) == "Eigene Spur ohne Ton seit 10 min – Mikrofon prüfen"
+
+
+def test_the_source_of_a_spur_in_the_log_is_the_app_or_the_device():
+    assert source_log_text({"source": "app", "pid": 4711, "process_name": "ms-teams"}, "Wiedergabegerät") == (
+        "App ms-teams (PID 4711)")
+    assert source_log_text({"source": "device", "name": "Lautsprecher"}, "Wiedergabegerät") == (
+        "Wiedergabegerät „Lautsprecher“")
+    assert source_log_text({"source": "device"}, "Gerät") == "Gerät „Windows-Standard“"
+
+
+def pegel(at: float, me: float, them: float) -> dict:
+    return {"event": "pegel", "seconds": at, "eigene": {"rms": me}, "gegenueber": {"rms": them}}
+
+
+def test_besprechung_log_and_warning_follow_the_levels(engine, tmp_path, caplog):
+    caplog.set_level(logging.INFO, logger="voxa_client.meeting")
+    starter, view = Starter(), View()
+    controller = controller_for(engine, tmp_path, starter, view)
+    process = start_recording(controller, starter, view)
+    process.emit(pegel(60.0, LOUD, LOUD))
+    process.emit({"event": "geraet_gewechselt", "track": "eigene", "reason": "geraet_fehlt",
+                  "old_name": None, "new_name": "Mikrofon (C920)"})
+    process.emit(pegel(185.0, LOUD, QUIET))  # Gegenüber-Spur: sound at 60 s, so no warning yet
+    process.emit(pegel(700.0, LOUD, QUIET))  # 640 s without sound
+    process.emit(pegel(710.0, LOUD, LOUD))  # sound again
+    wait_until(lambda: len(view.named("levels")) == 4)
+    assert view.named("silence") == [
+        ("gegenueber", "Gegenüber-Spur ohne Ton seit 10 min – Quelle prüfen"), ("gegenueber", None)]
+    process.end()
+    assert view.done.wait(5)  # the upload thread is through with the engine
+    assert "Besprechung beendet" in caplog.text
+
+    log = [record.getMessage() for record in caplog.records]
+    assert any("gestartet" in line and "App ms-teams (PID 4711)" in line and "Headset (Jabra)" in line
+               for line in log)
+    assert any("Mikrofon (C920)" in line and "gewähltes Gerät fehlt" in line for line in log)
+    assert any("Stumm-Warnung Beginn" in line and "Gegenüber-Spur" in line for line in log)
+    assert any("Gegenüber-Spur wieder mit Ton" in line and "Ende" in line for line in log)
+    assert any(line.endswith("Eigene Spur 710 s, Gegenüber-Spur 70 s") for line in log)
