@@ -267,6 +267,7 @@ class MeetingRequest:
     counterpart: CounterpartSource
     consent: bool  # Einwilligungsbestätigung
     titel: str | None = None  # None: the engine's standard title
+    echo_cancellation: bool = True  # `--aec on|off` for the capture helper
 
 
 def helper_arguments(out_dir: Path, request: MeetingRequest, section_seconds: float | None = None) -> list[str]:
@@ -281,6 +282,7 @@ def helper_arguments(out_dir: Path, request: MeetingRequest, section_seconds: fl
         args += ["--gegenueber", "device", "--device", source.device.id or "default"]
     if section_seconds is not None:
         args += ["--section-seconds", f"{section_seconds:g}"]
+    args += ["--aec", "on" if request.echo_cancellation else "off"]
     return args
 
 
@@ -336,11 +338,28 @@ def error_text(event: dict) -> str | None:
         if spur:
             return f"{spur}: kein Gerät, die Spur bleibt still"
         return "Gerätewechsel werden nicht erkannt"
+    if code == "aec" and not event.get("fatal"):
+        return None  # the recording goes on without it; only client.log
     if code == "spur" and spur:
         return f"{spur} ist still: Aufnahme dieser Spur abgebrochen"
     if code == "argumente":
         return "Aufnahme-Helfer: ungültige Argumente"
     return "Fehler im Aufnahme-Helfer"
+
+
+def aec_summary(aec: dict) -> str:
+    """The `aec` block of `beendet` for client.log."""
+    def number(key: str, unit: str, digits: int = 1) -> str:
+        value = aec.get(key)
+        return "?" if value is None else f"{value:.{digits}f} {unit}"
+
+    failed = aec.get("failed_at_seconds")
+    return (
+        f"Echounterdrückung: Dämpfung {number('erle_db', 'dB')} über {aec.get('windows', 0)} Fenster, "
+        f"Versatz {number('delay_ms', 'ms')}, Drift {number('drift_ms_per_min', 'ms/min', 2)}, "
+        f"Sprünge {aec.get('delay_jumps', 0)}, Neustarts {aec.get('restarts', 0)}, "
+        f"Ausfall {'keiner' if failed is None else f'nach {failed:.0f} s'}"
+    )
 
 
 # -- journal and leftovers -----------------------------------------------------
@@ -1107,9 +1126,10 @@ class MeetingController:
             self._set_state(RECORDING)
             self._view.started(started_devices(event))
             tracks = event.get("tracks") or {}
-            logger.info("Besprechung gestartet: Gegenüber-Quelle %s, Besprechungs-Mikrofon %s",
+            logger.info("Besprechung gestartet: Gegenüber-Quelle %s, Besprechungs-Mikrofon %s, Echounterdrückung %s",
                         source_log_text(tracks.get("gegenueber") or {}, "Wiedergabegerät"),
-                        source_log_text(tracks.get("eigene") or {}, "Gerät"))
+                        source_log_text(tracks.get("eigene") or {}, "Gerät"),
+                        "an" if (tracks.get("eigene") or {}).get("aec") else "aus")
             if session.journal.meeting_id is None:
                 self._view.problem(LOCAL_START_TEXT)
                 self._notify(LOCAL_START_TEXT)
@@ -1146,6 +1166,9 @@ class MeetingController:
                 self._view.problem(text)
         elif kind == "beendet":
             session.exit_code = int(event.get("exit_code") or 0)
+            aec = ((event.get("tracks") or {}).get("eigene") or {}).get("aec")
+            if aec:
+                logger.info("Besprechung: %s", aec_summary(aec))
 
     def _watch_silence(self, session: _Session, at: float, levels: dict[str, float]) -> None:
         state = session.levels
