@@ -19,6 +19,12 @@
 // "<track>-<index>.wav" and reported. A rate change (device switch) closes the
 // current section early; the next one starts at the exact timeline position
 // with the new rate.
+//
+// With --aec on (ADR 0006) the Eigene Spur's writer runs at 16 kHz and an
+// EchoCanceller sits between the timeline and the section files: it holds
+// placed frames back until the reference is there, so the files trail the
+// timeline by Held frames. The Gegenueber-Spur's writer hands every placed
+// frame (silence included) to a ReferenceTap. Without --aec nothing changes.
 using System;
 using System.Diagnostics;
 using System.Globalization;
@@ -69,6 +75,10 @@ namespace VoxaCapture
         double lastHeader;
         public double LastPacketWall = double.NaN;
 
+        // --aec on: the echo cancellation (Eigene Spur) and the reference tap (Gegenueber-Spur)
+        public EchoCanceller Aec { get; private set; }
+        ReferenceTap reference;
+
         // stats for the "beendet" event
         public int Sections;
         public double Seconds, PaddedSeconds;
@@ -87,8 +97,24 @@ namespace VoxaCapture
             OpenSection(0);
         }
 
-        // Timeline position (seconds since t0) of the next frame to be written.
-        public double Position { get { return sectionStart + sectionFrames / (double)Rate; } }
+        // Timeline position (seconds since t0) of the next frame to be placed.
+        public double Position { get { return sectionStart + (sectionFrames + Held) / (double)Rate; } }
+
+        // Frames placed on the timeline but not yet in the section files.
+        long Held { get { return Aec != null ? Aec.Pending : 0; } }
+
+        // A write failure reaches the EchoCanceller as WriterException, so it is not taken for a DSP failure.
+        public void AttachEchoCanceller(EchoCanceller aec)
+        {
+            Aec = aec;
+            aec.Output = (data, count) =>
+            {
+                try { Write(data, count); }
+                catch (Exception e) { throw e as WriterException ?? new WriterException(e); }
+            };
+        }
+
+        public void AttachReference(ReferenceTap tap) { reference = tap; tap.Begin(Rate, Position); }
 
         void SetRate(int rate)
         {
@@ -142,10 +168,12 @@ namespace VoxaCapture
             File.Move(partPath, final);
             double duration = sectionFrames / (double)Rate;
             Seconds += duration; Sections++;
-            Events.Emit(new JObj {
+            var o = new JObj {
                 { "event", "abschnitt" }, { "track", Track }, { "index", index }, { "file", final },
                 { "start_seconds", sectionStart }, { "duration_seconds", duration },
-                { "sample_rate", Rate }, { "frames", sectionFrames } });
+                { "sample_rate", Rate }, { "frames", sectionFrames } };
+            if (Aec != null) o.Add("aec", Aec.SectionMetric(sectionOffset, sectionOffset + sectionFrames));
+            Events.Emit(o);
             index++;
         }
 
@@ -168,8 +196,15 @@ namespace VoxaCapture
 
         static readonly byte[] zeros = new byte[48000 * 2];
 
-        // Appends frames (or silence when data is null), cutting at the section limit.
+        // Places frames (or silence when data is null) on the timeline.
         void Append(short[] data, long count)
+        {
+            if (reference != null) reference.Put(data, count);
+            if (Aec != null) Aec.Put(data, count); else Write(data, count);
+        }
+
+        // Writes frames (or silence when data is null), cutting at the section limit.
+        void Write(short[] data, long count)
         {
             int off = 0;
             while (count > 0)
@@ -277,6 +312,7 @@ namespace VoxaCapture
         WriterException Fail(Exception e)
         {
             Broken = true;
+            if (reference != null) reference.Close();
             if (f != null) { try { f.Dispose(); } catch (Exception) { } f = null; }
             return e as WriterException ?? new WriterException(e);
         }
@@ -284,7 +320,7 @@ namespace VoxaCapture
         void WritePacketCore(double ts, short[] mono, int count, double arrival, bool tight, bool discontinuity)
         {
             long target = (long)Math.Round((ts - t0 - sectionStart) * Rate);
-            long behind = target - sectionFrames;
+            long behind = target - sectionFrames - Held;
             bool resumed = double.IsNaN(nextTs) || ts - nextTs > ResumeGap || discontinuity;
             if (behind > (resumed ? 0 : tight ? preciseTolFrames : tolFrames)) Pad(behind);
             Append(mono, count);
@@ -315,7 +351,8 @@ namespace VoxaCapture
         void PadUntilCore(double t)
         {
             long target = (long)Math.Round((t - t0 - sectionStart) * Rate);
-            if (target > sectionFrames) Pad(target - sectionFrames);
+            long placed = sectionFrames + Held;
+            if (target > placed) Pad(target - placed);
             MaybeHeader();
         }
 
@@ -334,6 +371,7 @@ namespace VoxaCapture
                 FinishSection();
                 SetRate(rate);
                 rateStart = start;
+                if (reference != null) reference.Begin(rate, start);
                 OpenSection(0);
                 ResetSync();
             }
@@ -360,8 +398,13 @@ namespace VoxaCapture
 
         public void Close()
         {
+            if (reference != null) reference.Close();
             if (Broken || f == null) return;
-            try { FinishSection(); }
+            try
+            {
+                if (Aec != null) Aec.Drain();
+                FinishSection();
+            }
             catch (Exception e) { throw Fail(e); }
         }
     }
