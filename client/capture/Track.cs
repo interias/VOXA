@@ -33,6 +33,11 @@ namespace VoxaCapture
         public double StopAt = double.PositiveInfinity;
         public int Switches;
 
+        // --aec on (ADR 0006): the Eigene Spur goes to 16 kHz before the timeline,
+        // and a device switch of either track restarts the echo cancellation.
+        public Resampler MicResampler;
+        public EchoCanceller Aec;
+
         string pendingReason;            // set by the notification thread
         double switchBegin = double.NaN; // QPC time the current switch started
         bool failed;                     // non-recoverable error: silence until stop
@@ -204,10 +209,21 @@ namespace VoxaCapture
                 bool disc = (flags & 1) != 0 && !double.IsNaN(Writer.LastPacketWall);
                 short[] mono = (flags & 2) != 0 ? new short[frames] : ToMono(data, (int)frames);
                 Wasapi.Check(cap.ReleaseBuffer(frames), "ReleaseBuffer");
-                if (ts < StopAt) Writer.WritePacket(ts, mono, (int)frames, arrival, precise && IsApp, disc && precise);
+                if (ts < StopAt) Deliver(ts, mono, (int)frames, arrival, precise && IsApp, disc && precise);
                 Wasapi.Check(cap.GetNextPacketSize(out next), "GetNextPacketSize");
             }
             Watchdog();
+        }
+
+        // Hands a packet to the writer. With MicResampler the frames it returns
+        // start a few samples before the packet (the kernel holds them back); the
+        // timestamp is moved by exactly that, so the timeline stays exact.
+        public void Deliver(double ts, short[] mono, int frames, double arrival, bool tight, bool discontinuity)
+        {
+            if (MicResampler == null) { Writer.WritePacket(ts, mono, frames, arrival, tight, discontinuity); return; }
+            double lead = MicResampler.OutputCount / (double)Resampler.OutRate - MicResampler.InputCount / (double)MicResampler.InRate;
+            int n = MicResampler.Process(mono, 0, frames);
+            Writer.WritePacket(ts + lead, MicResampler.Output, n, arrival, tight, discontinuity);
         }
 
         double lastRetry;
@@ -282,9 +298,7 @@ namespace VoxaCapture
                 return;
             }
             double now = Clock.Now();
-            bool newSection = Rate != oldRate;
-            if (newSection) Writer.ChangeRate(Rate, Math.Min(now, StopAt));
-            Writer.ResetSync();
+            bool newSection = ApplyDeviceChange(oldRate, now);
             FollowsDefault = true;
             Switches++;
             Events.Emit(new JObj {
@@ -297,6 +311,20 @@ namespace VoxaCapture
         }
 
         string oldId, oldName;
+
+        // The new device runs (Rate set): a new rate closes the section, except
+        // with MicResampler (the Eigene Spur stays at 16 kHz, a new resampler
+        // takes the new rate); the next packet is placed at its timestamp; the
+        // echo cancellation starts afresh. Returns whether a new section began.
+        public bool ApplyDeviceChange(int oldRate, double now)
+        {
+            bool newSection = MicResampler == null && Rate != oldRate;
+            if (MicResampler != null) MicResampler = new Resampler(Rate);
+            if (newSection) Writer.ChangeRate(Rate, Math.Min(now, StopAt));
+            Writer.ResetSync();
+            if (Aec != null) Aec.RequestRestart(Math.Min(now, StopAt) - Program.T0);
+            return newSection;
+        }
 
         short[] ToMono(IntPtr data, int frames)
         {
