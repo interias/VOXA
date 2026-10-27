@@ -29,6 +29,9 @@ _Avoid_: Loopback, Lautsprecher
 **Besprechungs-App**:
 Eine Anwendung wie Teams oder Zoom, deren Ton allein die **Gegenüber-Spur** bilden kann, unabhängig vom **Wiedergabegerät** und ohne andere Systemtöne.
 
+**Echounterdrückung**:
+Das Entfernen des Tons des **Wiedergabegeräts** aus der **Eigenen Spur**, mit der **Gegenüber-Spur** als Referenz. Läuft im Aufnahme-Helfer, ist im Einwilligungsdialog abschaltbar (Standard an) und ersetzt nicht die Erkennung doppelter Ich-Segmente im **Transkript**.
+
 **Windows-Standard**:
 Die Geräteauswahl, die immer dem aktuell in Windows eingestellten Standardgerät folgt; zugleich das Ausweichgerät, wenn ein gewähltes Gerät fehlt.
 

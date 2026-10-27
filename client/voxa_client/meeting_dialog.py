@@ -2,6 +2,7 @@
 
 An optional title (empty: the engine's standard title), the Besprechungs-Mikrofon (default „wie Diktat-Mikrofon“), Gegenüber-Quelle
 (Besprechungs-App or Wiedergabegerät; Teams when it runs), the checkbox
+„Echo des Wiedergabegeräts entfernen“ (remembered, default on), the checkbox
 „Alle Teilnehmenden sind mit der Aufnahme einverstanden.“ and „Aufnahme starten“, which
 stays disabled until the box is ticked. Under each choice the dialog names the
 device that will really record, including the fallback to the Windows-Standard
@@ -28,6 +29,8 @@ DEVICE_PREFIX = "Wiedergabegerät: "
 CONSENT_TEXT = "Alle Teilnehmenden sind mit der Aufnahme einverstanden."
 TITLE_HINT = "Leer bleibt der Standardtitel „Besprechung vom …“."
 HEADSET_HINT = "Headset empfohlen – ohne Headset nimmt das Mikrofon auch den Ton des Wiedergabegeräts auf"
+ECHO_TEXT = "Echo des Wiedergabegeräts entfernen"
+ECHO_HINT = "aus, wenn du ein Headset nutzt"
 
 
 @dataclass(frozen=True)
@@ -218,13 +221,12 @@ class ConsentDialog:
         self._source_line = tk.StringVar()
         self._hint(body, self._source_line)
 
+        self._echo_var = tk.BooleanVar(value=self._settings.meeting_echo_cancellation)
+        self._checkbox(body, ECHO_TEXT, self._echo_var, None).pack(anchor="w", pady=(18, 0))
+        self._hint(body, tk.StringVar(value=ECHO_HINT))
+
         self._consent_var = tk.BooleanVar(value=False)
-        tk.Checkbutton(
-            body, text=CONSENT_TEXT, variable=self._consent_var, command=self._update_button,
-            font=self._font, bg=c["card"], fg=c["fg"], activebackground=c["card"],
-            activeforeground=c["fg"], selectcolor=c["input"], anchor="w", bd=0,
-            highlightthickness=0, cursor="hand2",
-        ).pack(anchor="w", pady=(18, 0))
+        self._checkbox(body, CONSENT_TEXT, self._consent_var, self._update_button).pack(anchor="w", pady=(18, 0))
 
         self._error_var = tk.StringVar()
         tk.Label(body, textvariable=self._error_var, font=self._bold, bg=c["card"], fg=c["rec"],
@@ -251,6 +253,15 @@ class ConsentDialog:
         c = self._colours
         self._tk.Label(parent, text=text, font=self._label_font, bg=c["card"],
                        fg=c["label"]).pack(anchor="w", pady=(16, 6))
+
+    def _checkbox(self, parent, text: str, variable, command):
+        c = self._colours
+        return self._tk.Checkbutton(
+            parent, text=text, variable=variable, command=command,
+            font=self._font, bg=c["card"], fg=c["fg"], activebackground=c["card"],
+            activeforeground=c["fg"], selectcolor=c["input"], anchor="w", bd=0,
+            highlightthickness=0, cursor="hand2",
+        )
 
     def _hint(self, parent, variable) -> None:
         c = self._colours
@@ -343,7 +354,8 @@ class ConsentDialog:
         )
         helper_source, _ = counterpart_line(source, self._sources.outputs)
         request = MeetingRequest(
-            resolved.choice, helper_source, consent=True, titel=meeting_title(self._title_var.get())
+            resolved.choice, helper_source, consent=True, titel=meeting_title(self._title_var.get()),
+            echo_cancellation=self._echo_var.get(),
         )
         playback = source.device if source.kind == "device" else self._settings.meeting_playback
         self._busy = True
