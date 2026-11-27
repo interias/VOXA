@@ -128,6 +128,7 @@ Fünf Klangsäulen links neben der Wortmarke: Höhen 10, 18, 26, 18 und 12 px, j
   - Unter der Überschrift der Hinweis „Headset empfohlen – ohne Headset nimmt das Mikrofon auch den Ton des Wiedergabegeräts auf“ (Meta-Schrift, `muted`).
   - Optionales Feld „Titel“ mit dem Hinweis „Leer bleibt der Standardtitel „Besprechung vom …“.“
   - Geräteauswahl für das Besprechungs-Mikrofon (Hinweis „wie Diktat-Mikrofon“) und die Gegenüber-Quelle (Besprechungs-App oder Wiedergabegerät).
+  - Checkbox „Echo des Wiedergabegeräts entfernen“ mit dem Hinweis „aus, wenn du ein Headset nutzt“ (Meta-Schrift, `muted`) darunter. Standard an; die Wahl wird für die nächste Besprechung gespeichert (`meeting_echo_cancellation` in `client.json`; eine ältere Datei ohne das Feld gilt als „an“). Sie steht über der Einwilligungs-Checkbox und beeinflusst „Aufnahme starten“ nicht. Aus bekommt der Aufnahme-Helfer `--aec off`.
   - Checkbox „Alle Teilnehmenden sind mit der Aufnahme einverstanden.“
   - Knöpfe: Abbrechen (sekundär) und „Aufnahme starten“ (`rec`, weißer Punkt).
 - **Einstellungen:** Karte.

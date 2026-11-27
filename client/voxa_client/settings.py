@@ -41,6 +41,8 @@ class ClientSettings:
     meeting_microphone: DeviceChoice | None = None
     # Last Wiedergabegerät chosen as Gegenüber-Quelle (both empty = Windows-Standard).
     meeting_playback: DeviceChoice = field(default_factory=DeviceChoice)
+    # Last choice of „Echo des Wiedergabegeräts entfernen“ in the Einwilligungsdialog.
+    meeting_echo_cancellation: bool = True
 
     def with_changes(self, **changes) -> ClientSettings:
         return replace(self, **changes)
@@ -113,6 +115,12 @@ def _read_optional_device(value) -> DeviceChoice | None:
     return None if value is None else _read_device(value)
 
 
+def _read_bool(value) -> bool:
+    if not isinstance(value, bool):
+        raise ValueError
+    return value
+
+
 _FIELD_READERS: dict[str, Callable] = {
     "hotkey": _read_hotkey,
     "exclusions": _read_exclusions,
@@ -120,6 +128,7 @@ _FIELD_READERS: dict[str, Callable] = {
     "engine_url": normalize_engine_url,
     "meeting_microphone": _read_optional_device,
     "meeting_playback": _read_device,
+    "meeting_echo_cancellation": _read_bool,
 }
 _FIELD_LABELS = {
     "hotkey": "Diktat-Hotkey",
@@ -128,6 +137,7 @@ _FIELD_LABELS = {
     "engine_url": "Engine-URL",
     "meeting_microphone": "Besprechungs-Mikrofon",
     "meeting_playback": "Wiedergabegerät",
+    "meeting_echo_cancellation": "Echounterdrückung",
 }
 
 

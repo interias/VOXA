@@ -35,6 +35,7 @@ from voxa_client.meeting import (
     MeetingApp,
     MeetingController,
     MeetingRequest,
+    aec_summary,
     collect_leftovers,
     device_change_text,
     error_text,
@@ -51,6 +52,8 @@ from voxa_client.meeting import (
 from voxa_client.meeting_dialog import (
     CONSENT_TEXT,
     ConsentDialog,
+    ECHO_HINT,
+    ECHO_TEXT,
     HEADSET_HINT,
     SAME_AS_DICTATION,
     TITLE_MAX_LENGTH,
@@ -301,16 +304,24 @@ def test_no_start_without_consent(engine, tmp_path):
 
 def test_helper_arguments_follow_the_interface(tmp_path):
     assert helper_arguments(tmp_path, REQUEST) == [
-        "record", "--out", str(tmp_path), "--mic", "{mic}", "--gegenueber", "app", "--pid", "4711"]
+        "record", "--out", str(tmp_path), "--mic", "{mic}", "--gegenueber", "app", "--pid", "4711",
+        "--aec", "on"]
     device = MeetingRequest(DeviceChoice(), CounterpartSource("device"), True)
     assert helper_arguments(tmp_path, device, 30) == [
         "record", "--out", str(tmp_path), "--mic", "default", "--gegenueber", "device",
-        "--device", "default", "--section-seconds", "30"]
+        "--device", "default", "--section-seconds", "30", "--aec", "on"]
     named = CounterpartSource("device", device=DeviceChoice("{out}", "Realtek"))
     assert helper_arguments(tmp_path, MeetingRequest(DeviceChoice(None, "Nur Name"), named, True))[3:] == [
-        "--mic", "default", "--gegenueber", "device", "--device", "{out}"]
+        "--mic", "default", "--gegenueber", "device", "--device", "{out}", "--aec", "on"]
     with pytest.raises(ValueError):
         helper_arguments(tmp_path, MeetingRequest(DeviceChoice(), CounterpartSource("app"), True))
+
+
+def test_helper_arguments_pass_the_echo_choice(tmp_path):
+    off = MeetingRequest(REQUEST.microphone, TEAMS, consent=True, echo_cancellation=False)
+    assert helper_arguments(tmp_path, off)[-2:] == ["--aec", "off"]
+    assert helper_arguments(tmp_path, off, 30)[-2:] == ["--aec", "off"]
+    assert MeetingRequest(REQUEST.microphone, TEAMS, consent=True).echo_cancellation is True
 
 
 def test_record_upload_delete_then_beenden_and_empty_work_dir_removed(engine, tmp_path):
@@ -714,6 +725,15 @@ def test_headset_hint_is_shown_in_the_dialog():
     assert "text=HEADSET_HINT" in inspect.getsource(ConsentDialog._build)
 
 
+def test_echo_checkbox_is_in_the_dialog_with_its_hint():
+    assert ECHO_TEXT == "Echo des Wiedergabegeräts entfernen"
+    assert ECHO_HINT == "aus, wenn du ein Headset nutzt"
+    source = inspect.getsource(ConsentDialog._build)
+    assert "ECHO_TEXT" in source and "ECHO_HINT" in source
+    assert "meeting_echo_cancellation" in source
+    assert "echo_cancellation=self._echo_var.get()" in inspect.getsource(ConsentDialog._start)
+
+
 def test_real_pipes_stdin_stays_open_until_stop(engine, tmp_path):
     """A Python stand-in for VoxaCapture.exe: records until `stop` arrives on stdin."""
     script = tmp_path / "fake_capture.py"
@@ -1059,6 +1079,39 @@ def test_meeting_settings_round_trip(tmp_path):
     path.write_text(json.dumps({"meeting_microphone": 5}), encoding="utf-8")
     loaded, hint = load_settings(path)
     assert loaded == ClientSettings() and "Besprechungs-Mikrofon" in hint
+
+
+def test_echo_cancellation_choice_is_remembered_and_defaults_to_on(tmp_path):
+    path = tmp_path / "client.json"
+    assert load_settings(path)[0].meeting_echo_cancellation is True
+    path.write_text(json.dumps({"meeting_microphone": None}), encoding="utf-8")
+    assert load_settings(path) == (ClientSettings(), None)  # an old file without the field: on
+    off = ClientSettings().with_changes(meeting_echo_cancellation=False)
+    save_settings(off, path)
+    assert load_settings(path) == (off, None)
+    path.write_text(json.dumps({"meeting_echo_cancellation": "nein"}), encoding="utf-8")
+    loaded, hint = load_settings(path)
+    assert loaded.meeting_echo_cancellation is True and "Echounterdrückung" in hint
+
+
+def test_starting_a_besprechung_saves_the_echo_choice():
+    from types import SimpleNamespace
+
+    from voxa_client.app import ClientApp
+
+    saved = []
+    app = ClientApp.__new__(ClientApp)
+    app.settings = ClientSettings()
+    app.apply_settings = lambda settings: (saved.append(settings), setattr(app, "settings", settings))
+    app.meeting = SimpleNamespace(start=lambda request: True)
+    app._meeting_dialog = None
+    off = MeetingRequest(REQUEST.microphone, TEAMS, consent=True, echo_cancellation=False)
+    app._start_meeting(off, None, DeviceChoice())
+    assert [s.meeting_echo_cancellation for s in saved] == [False]
+    app._start_meeting(off, None, DeviceChoice())  # unchanged: nothing is written again
+    assert len(saved) == 1
+    app._start_meeting(REQUEST, None, DeviceChoice())
+    assert [s.meeting_echo_cancellation for s in saved] == [False, True]
 
 
 def test_helper_devices_parses_outputs_and_apps(tmp_path):
@@ -1687,3 +1740,64 @@ def test_besprechung_log_and_warning_follow_the_levels(engine, tmp_path, caplog)
     assert any("Stumm-Warnung Beginn" in line and "Gegenüber-Spur" in line for line in log)
     assert any("Gegenüber-Spur wieder mit Ton" in line and "Ende" in line for line in log)
     assert any(line.endswith("Eigene Spur 710 s, Gegenüber-Spur 70 s") for line in log)
+
+
+def test_besprechung_log_names_the_echo_cancellation(engine, tmp_path, caplog):
+    caplog.set_level(logging.INFO, logger="voxa_client.meeting")
+    for aec, expected in ((True, "Echounterdrückung an"), (False, "Echounterdrückung aus"), (None, "Echounterdrückung aus")):
+        caplog.clear()
+        starter, view = Starter(), View()
+        controller = controller_for(engine, tmp_path, starter, view)
+        assert controller.start(REQUEST)
+        assert starter.ready.wait(5)
+        process = starter.process
+        event = gestartet(process.out_dir)
+        if aec is not None:
+            event["tracks"]["eigene"]["aec"] = aec
+        process.emit(event)
+        wait_until(lambda: view.named("started"))
+        process.end()
+        assert view.done.wait(5)
+        log = [record.getMessage() for record in caplog.records]
+        assert any("Besprechung gestartet" in line and line.endswith(expected) for line in log), log
+
+
+def test_aec_error_is_only_a_warning_in_the_log_not_a_problem(engine, tmp_path, caplog):
+    caplog.set_level(logging.INFO, logger="voxa_client.meeting")
+    starter, view = Starter(), View()
+    controller = controller_for(engine, tmp_path, starter, view)
+    process = start_recording(controller, starter, view)
+    process.emit({"event": "fehler", "code": "aec", "fatal": False, "track": "eigene", "hresult": "0x80040204",
+                  "message": "eigene: echo cancellation failed; the track continues without it"})
+    process.emit(pegel(1.0, LOUD, LOUD))
+    wait_until(lambda: view.named("levels"))
+    assert view.named("problem") == []
+    assert error_text({"event": "fehler", "code": "aec", "fatal": False}) is None
+    assert error_text({"event": "fehler", "code": "aec", "fatal": True}) == "Fehler im Aufnahme-Helfer"
+    process.end()
+    assert view.done.wait(5)
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert any('"aec"' in line or "'aec'" in line for line in warnings)
+    assert view.named("problem") == []
+
+
+def test_aec_block_of_beendet_is_written_to_the_log(engine, tmp_path, caplog):
+    caplog.set_level(logging.INFO, logger="voxa_client.meeting")
+    starter, view = Starter(), View()
+    controller = controller_for(engine, tmp_path, starter, view)
+    process = start_recording(controller, starter, view)
+    process.emit({"event": "beendet", "wall_seconds": 3605.2, "exit_code": 0, "tracks": {"eigene": {
+        "seconds": 3605.2, "aec": {"erle_db": 30.4, "windows": 3120, "delay_ms": 112.3,
+                                   "drift_ms_per_min": 0.98, "delay_jumps": 1, "restarts": 2,
+                                   "failed_at_seconds": None}}}})
+    process.end()
+    assert view.done.wait(5)
+    log = [record.getMessage() for record in caplog.records]
+    assert ("Besprechung: Echounterdrückung: Dämpfung 30.4 dB über 3120 Fenster, Versatz 112.3 ms, "
+            "Drift 0.98 ms/min, Sprünge 1, Neustarts 2, Ausfall keiner") in log
+
+
+def test_aec_summary_copes_with_missing_values():
+    text = aec_summary({"erle_db": None, "windows": 0, "delay_ms": None, "drift_ms_per_min": None,
+                        "delay_jumps": 0, "restarts": 0, "failed_at_seconds": 125.4})
+    assert "Dämpfung ? über 0 Fenster" in text and "Versatz ?" in text and "Ausfall nach 125 s" in text

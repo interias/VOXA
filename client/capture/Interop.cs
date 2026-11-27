@@ -61,6 +61,8 @@ namespace VoxaCapture
         [PreserveSig] int GetCount(out int count);
         [PreserveSig] int GetAt(int index, out PropertyKey key);
         [PreserveSig] int GetValue(ref PropertyKey key, IntPtr pv); // pv: PROPVARIANT* (24 bytes)
+        [PreserveSig] int SetValue(ref PropertyKey key, IntPtr pv); // used for the Voice Capture DSP
+        [PreserveSig] int Commit();
     }
 
     [ComImport, Guid("1CB9AD4C-DBFA-4c32-B178-C2F568A703B2"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
