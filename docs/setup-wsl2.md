@@ -1,5 +1,7 @@
 # Engine einrichten: Docker Engine und NVIDIA Container Toolkit in WSL2
 
+Der Normalweg ist der Installer (`VOXA-Installer.cmd`, siehe [README](../README.md#installation)). Diese Anleitung gilt für die manuelle Einrichtung und die Fehlersuche. Der Installer führt die Abschnitte 2 und 3 selbst aus, in seiner eigenen Distribution `VOXA` als `root` (ohne `sudo`, ohne Linux-Benutzer).
+
 Die VOXA-Engine läuft unter der Docker Engine in einer WSL2-Distribution (Ubuntu), nicht unter Docker Desktop. Docker Desktop ist für Firmen ab 250 Mitarbeitern oder 10 Mio. $ Umsatz lizenzpflichtig (ADR 0002). Die GPU wird über das NVIDIA Container Toolkit durchgereicht.
 
 Die Engine besteht aus drei Diensten:
@@ -143,4 +145,38 @@ Die Dienste `speaches` und `engine` startet die Docker Engine dann selbst wieder
 
 Die Distribution selbst startet erst, wenn sie aufgerufen wird. Damit die Engine nach der Anmeldung an Windows bereitsteht, in der Aufgabenplanung eine Aufgabe anlegen: Trigger „Bei Anmeldung“, Aktion „Programm starten“ mit `wsl.exe` und den Argumenten `-d Ubuntu --exec sleep infinity`. Der Aufruf läuft weiter und hält die Distribution in Betrieb. Er öffnet dabei ein Konsolenfenster; wer es schließt, beendet ihn, und die Distribution kann sich im Leerlauf beenden. Nach der nächsten Anmeldung zeigt der Tooltip des VOXA-Tray-Symbols „VOXA – Engine erreichbar“.
 
-Aktualisieren, Backup und Deinstallation stehen im [README](../README.md#betrieb).
+Der Installer legt dieselbe Aufgabe an, nennt sie „VOXA Engine“ und versteckt sie: Aktion `conhost.exe` mit den Argumenten `--headless wsl.exe -d VOXA --exec sleep infinity`, also ohne Konsolenfenster. Wer sie von Hand anlegt und den Namen „VOXA Engine“ beibehält, löst beim Installer den Halt für eine manuelle Einrichtung aus (siehe unten).
+
+Aktualisieren, Backup und Deinstallation der manuellen Einrichtung stehen im [README](../README.md#betrieb-der-manuellen-einrichtung).
+
+## 7. Fehlersuche
+
+Mit dem Installer eingerichtet:
+
+- **`install.log`** (`%LOCALAPPDATA%\VOXA\install.log`): Protokoll jedes Installer-Laufs, Schritt für Schritt mit Ergebnis. Es bleibt auch nach dem Deinstallieren.
+- **„VOXA Status“** im Startmenü (oder `VOXA-Installer.cmd -Check`): je eine Zeile `[OK]`, `[WARN]` oder `[FEHLER]` zu WSL, Distribution, GPU, Engine, Aufgabe und Client. Es ändert nichts.
+- **`model-init`** (Modell wird nicht geladen, siehe Abschnitt 4): das Log in der Distribution `VOXA` lesen, in PowerShell (`<name>` anpassen):
+
+  ```powershell
+  wsl -d VOXA -u root --exec bash -lc 'cd /mnt/c/Users/<name>/AppData/Local/Programs/VOXA && docker compose -p voxa logs model-init'
+  ```
+
+  Mit `engine` oder `speaches` statt `model-init` zeigt derselbe Befehl die Logs der anderen Dienste, mit `ps -a` statt `logs model-init` den Zustand der Container.
+
+Bei manueller Einrichtung gelten die Befehle aus den Abschnitten 4 und 5 im Repository; der Zustand der Engine steht in `/api/health`.
+
+## Umzug einer manuellen Einrichtung
+
+Der Installer erkennt eine manuelle Einrichtung (Pilot), hält an und ändert nichts, wenn er eines davon findet:
+
+- eine WSL-Distribution außer `VOXA` und `docker-desktop*` mit dem Compose-Projekt `voxa`, auch gestoppt, oder nach `docker compose down` mit den Docker-Volumes dieses Projekts (z. B. `voxa_voxa-data`);
+- eine Aufgabe „VOXA Engine“, deren Aktion nicht `-d VOXA` startet;
+- eine `VOXA.lnk` im Autostart-Ordner, deren Ziel nicht unter `%LOCALAPPDATA%\Programs\VOXA` liegt.
+
+`VOXA-Installer.cmd -Check` meldet dieselben Funde als Hinweis, ohne anzuhalten. Der Umzug ist ein Handschritt:
+
+1. **Transkripte sichern**, wie im [README unter „Backup“](../README.md#backup): Volume `voxa_voxa-data` als `voxa-data.tar.gz`. Liegt die Datei im Dateisystem der alten Distribution, nach `C:\Users\<name>\Documents` kopieren (in der Distribution z. B. `cp voxa-data.tar.gz /mnt/c/Users/<name>/Documents/`). **Die Sicherung prüfen, bevor etwas gelöscht wird:** `tar tzf voxa-data.tar.gz` muss `voxa-engine.sqlite3` auflisten, und die kopierte Datei in `Documents` darf nicht leer sein. Ohne geprüfte Sicherung nicht weitermachen: Schritt 2 löscht die Volumes mit allen Transkripten.
+2. **Alte Einrichtung stoppen und entfernen:** den Client über **Beenden** im Tray-Menü schließen. In der alten Distribution `docker compose down` (ohne `-v`) ausführen und danach die Volumes entfernen, denn der Installer hält auch an ihnen an: `docker volume rm voxa_voxa-data voxa_hf-hub-cache` (oder gleich `docker compose down -v`, aber erst nach der geprüften Sicherung aus Schritt 1). Die Aufgabe „VOXA Engine“ in der Aufgabenplanung löschen und `VOXA.lnk` aus dem Autostart-Ordner (`shell:startup`) entfernen. Die alte Distribution selbst darf bleiben.
+3. **Installer starten** (`VOXA-Installer.cmd`, siehe [README](../README.md#installation)).
+4. **Backup in die Distribution VOXA zurückspielen**, mit dem Befehl aus dem [README](../README.md#transkripte-sichern-und-wiederherstellen). Statt `VOXA-Sicherung-<Datum>.tar.gz` den Namen der Sicherung einsetzen (hier `voxa-data.tar.gz`).
+5. **Prüfen** mit „VOXA Status“ im Startmenü: keine Zeile `[FEHLER]`, und die Web-UI unter <http://127.0.0.1:8080> zeigt die Besprechungen.

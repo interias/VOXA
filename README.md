@@ -16,47 +16,31 @@ VOXA besteht aus zwei Teilen, die über HTTP sprechen ([ADR 0001](docs/adr/0001-
 
 Das Audio einer Besprechung bleibt nach dem fertigen Transkript 7 Tage erhalten (`VOXA_AUDIO_AUFBEWAHRUNG_TAGE`, `0` = sofort löschen); danach löscht die Engine es selbst.
 
-## Repository holen
-
-```bash
-git clone http://mb-vsv-cast:3003/Breuckmann/VOXA.git
-cd VOXA
-```
-
-Engine und Client werden aus diesem Ordner eingerichtet. Unter Windows liegt er z. B. in `C:\Users\<name>\VOXA`, in WSL ist das `/mnt/c/Users/<name>/VOXA`.
-
-## Engine einrichten
-
-Die vollständige Anleitung (WSL2, Docker Engine, NVIDIA Container Toolkit) steht in [docs/setup-wsl2.md](docs/setup-wsl2.md). Danach im Repository in WSL:
-
-```bash
-docker compose -f compose.yml -f compose.gpu.yml up -d
-```
-
-Ohne GPU genügt `docker compose up -d` (deutlich langsamer). Die Engine ist nur von diesem Rechner aus erreichbar, die Web-UI unter <http://127.0.0.1:8080>. Die Einstellungen der Engine (`VOXA_STT_MODEL`, `VOXA_VOCABULARY`, `VOXA_ENGINE_PORT`, `VOXA_SPEACHES_TIMEOUT`, `VOXA_AUDIO_AUFBEWAHRUNG_TAGE`, `VOXA_WORK_DIR`, `VOXA_ALLOWED_HOSTS`, `TZ`) stehen in [.env.example](.env.example) und in [docs/setup-wsl2.md](docs/setup-wsl2.md#4-engine-starten). Wer `VOXA_ENGINE_PORT` ändert, trägt im Client unter **Einstellungen** die passende Engine-URL ein (z. B. `http://127.0.0.1:8090`); **Web-UI öffnen** folgt dieser URL.
-
 Die Engine hat keine eigene Anmeldung und ist nur über `127.0.0.1` erreichbar. Auf einem Server gehört sie hinter einen Reverse-Proxy mit Anmeldung; dessen Hostname kommt in `VOXA_ALLOWED_HOSTS`. Andere Hostnamen weist die Engine mit 400 ab, schreibende Anfragen von Seiten fremder Herkunft (Origin) mit 403.
 
-## Client installieren
+## Installation
 
-Voraussetzungen: Windows 10/11, Python 3.12 oder neuer, .NET Framework 4.8 (in Windows enthalten). Die Gegenüber-Spur aus einer Besprechungs-App braucht Windows 10 2004 oder neuer.
+Voraussetzungen: Windows 10/11, Python 3.12 oder neuer (der Installer installiert Python nicht, [ADR 0005](docs/adr/0005-client-technik-und-verteilung.md)) und ein Konto mit Administratorrechten, denn WSL lässt sich nur mit ihnen einrichten. Eine NVIDIA-Grafikkarte beschleunigt die Spracherkennung; ohne sie läuft die Engine auf der CPU, Diktate dauern dann deutlich länger. Git ist nicht nötig.
 
-Im Repository-Root in PowerShell:
+1. **Herunterladen:** Auf der [Release-Seite](http://mb-vsv-cast:3003/Breuckmann/VOXA/releases) das Quellcode-ZIP der aktuellen Version laden.
+2. **Entpacken** in einen beliebigen Ordner. `VOXA-Installer.cmd` liegt im entpackten Ordner, gegebenenfalls einen Unterordner tiefer.
+3. **Installer starten:** `VOXA-Installer.cmd` doppelklicken, nicht mit „Als Administrator ausführen“. Ein Fenster zeigt jeden Schritt. Muss WSL noch eingerichtet werden, fragt der Installer selbst nach Administratorrechten (Windows blendet dafür die Benutzerkontensteuerung ein; bestätigen).
 
-```powershell
-powershell -ExecutionPolicy Bypass -File .\scripts\install-voxa.ps1 -DryRun     # nur prüfen, nichts ändern
-powershell -ExecutionPolicy Bypass -File .\scripts\install-voxa.ps1             # .venv, client\requirements.txt, VoxaCapture.exe bauen
-powershell -ExecutionPolicy Bypass -File .\scripts\install-voxa.ps1 -Autostart  # zusätzlich Verknüpfung VOXA.lnk im Autostart-Ordner
-```
+Der Installer richtet Client, WSL2, die Engine und den Autostart ein. Er legt dafür eine eigene WSL-Distribution `VOXA` an ([ADR 0007](docs/adr/0007-eigene-wsl-distribution-per-import.md)), installiert Docker (bei NVIDIA-Grafikkarte auch das NVIDIA Container Toolkit) und lädt beim ersten Start das Modell der Spracherkennung (ca. 1,6 GB). Das dauert mehrere Minuten, bei langsamer Leitung länger; das Fenster zeigt dabei, wie weit das Modell ist. Fehlt WSL, bittet der Installer um einen Neustart von Windows. Den Neustart löst man selbst aus; nach der Anmeldung läuft der Installer in einem neuen Fenster von selbst weiter, der entpackte Ordner bleibt bis dahin liegen. Am Ende steht im Fenster „Fertig.“ (eine Taste schließt es), und es laufen Engine und Client, das Tray-Symbol zeigt „VOXA – Engine erreichbar“. Nach jeder Anmeldung startet Windows beides wieder (versteckte Aufgabe „VOXA Engine“, Verknüpfung `VOXA.lnk` im Autostart-Ordner). Danach darf der entpackte Ordner gelöscht werden.
 
-Weitere Schalter: `-ForceRecreateVenv` legt `.venv` neu an, `-VerbosePip` zeigt die volle pip-Ausgabe.
+Bricht ein Lauf ab, startet man den Installer erneut; er holt nur nach, was fehlt. Was er getan hat, steht in `%LOCALAPPDATA%\VOXA\install.log`. Ist VOXA schon von Hand eingerichtet (Pilot), hält er an und ändert nichts; der Umzug steht in [docs/setup-wsl2.md](docs/setup-wsl2.md#umzug-einer-manuellen-einrichtung). `VOXA-Installer.cmd -DryRun` zeigt alle Schritte, ohne etwas zu ändern.
 
-Client starten (Arbeitsverzeichnis `client\`; den Helfer erwartet der Client unter `client\capture\bin\VoxaCapture.exe`):
+### Aktualisieren, prüfen, deinstallieren
 
-```powershell
-cd client
-..\.venv\Scripts\pythonw.exe -m voxa_client
-```
+**Aktualisieren:** Das ZIP der neuen Version von der Release-Seite laden, entpacken und `VOXA-Installer.cmd` doppelklicken. Der Installer erkennt die Installation in `%LOCALAPPDATA%\Programs\VOXA`, beendet den Client (läuft gerade eine Besprechung, bricht er ab: erst die Besprechung beenden), tauscht Client und Engine aus, wartet auf die Engine und startet den Client neu. Bis die Engine neu gebaut ist, geht kein Diktat. Transkripte, Modell und Einstellungen bleiben. Danach darf der entpackte Ordner gelöscht werden.
+
+**Startmenü:** „VOXA“ startet den Client, „VOXA Status“ und „VOXA deinstallieren“ führen den Installer aus der Kopie in `%LOCALAPPDATA%\Programs\VOXA` aus; ihr Fenster bleibt offen, bis Enter gedrückt wird.
+
+**Prüfen** („VOXA Status“ oder `VOXA-Installer.cmd -Check`): eine Zeile `[OK]`, `[WARN]` oder `[FEHLER]` je zu WSL, Distribution VOXA, GPU und Treiber, Engine, Aufgabe „VOXA Engine“, Client-Version und ob der Client läuft, dazu die Pfade von `install.log` und `client.log` und zuletzt das „Ergebnis“ (Exit-Code 1 bei einem Fehler, sonst 0). Es ändert nichts und schreibt kein Log; am Telefon genügt es, die Zeilen vorzulesen. Gibt es noch nicht übertragene Besprechungs-Abschnitte, nennt eine eigene Zeile sie.
+
+**Deinstallieren** („VOXA deinstallieren“ oder `VOXA-Installer.cmd -Uninstall`): Der Installer fragt zuerst, ob er die Transkripte nach `Dokumente\VOXA-Sicherung-<Datum>.tar.gz` sichern soll (Enter = ja). Liegen noch nicht übertragene Abschnitte vor, fragt er, ob sie gelöscht werden dürfen (Standard: behalten; zum Übertragen mit Strg+C abbrechen und VOXA laufen lassen). Dann beendet er den Client, sichert, entfernt die Aufgabe „VOXA Engine“, die Distribution VOXA (andere Distributionen bleiben), die Verknüpfungen, den Programmordner und den Inhalt von `%LOCALAPPDATA%\VOXA`. Es bleiben `install.log`, behaltene Abschnitte und die Einstellungen in `%APPDATA%\VOXA` (bei Bedarf von Hand löschen). Scheitert die Sicherung, wird nichts entfernt. Gibt es am selben Tag schon eine Sicherung, bekommt die neue zusätzlich die Uhrzeit im Namen.
+
+Schalter von `VOXA-Installer.cmd`: `-Backup` sichert beim Deinstallieren ohne Frage, `-NoBackup` sichert ohne Frage nicht (beide zusammen sind ein Fehler), `-DryRun` zeigt alle Schritte und ändert nichts, `-Pause` hält das Fenster offen.
 
 ## Bedienung
 
@@ -94,14 +78,112 @@ Der Tooltip des Tray-Symbols zeigt, ob die Engine erreichbar ist („VOXA – En
 | Einstellungen des Clients (Diktat-Hotkey, Ausnahmen, Diktat-Mikrofon, Engine-URL) | `%APPDATA%\VOXA\client.json`, bearbeitbar über **Einstellungen** im Tray-Menü |
 | Arbeitsverzeichnis laufender Besprechungen (Abschnitte bis zur Bestätigung durch die Engine) | `%LOCALAPPDATA%\VOXA\besprechungen\<id>` |
 | Logdatei des Clients (höchstens 1 MB, dazu drei ältere Dateien `client.log.1` bis `.3`; nie mit Text eines Diktats) | `%LOCALAPPDATA%\VOXA\client.log`, Ordner über **Log-Ordner öffnen** im Tray-Menü |
+| Programmordner des Installers (Client, Engine-Quellen, Kopie des Installers) | `%LOCALAPPDATA%\Programs\VOXA` |
+| Protokoll des Installers | `%LOCALAPPDATA%\VOXA\install.log` |
 | Datenbank und Audio der Engine | Docker-Volume `voxa_voxa-data` |
 | Modell der Spracherkennung | Docker-Volume `voxa_hf-hub-cache` |
 
 ## Betrieb
 
+### Transkripte sichern und wiederherstellen
+
+Zu sichern ist nur das Volume `voxa_voxa-data` (Datenbank mit allen Transkripten); das Modell lädt die Engine bei Bedarf neu. Beim Deinstallieren sichert der Installer selbst (siehe oben). Zwischendurch von Hand, in PowerShell (`<name>` und `<Datum>` anpassen); die Engine hält dafür kurz an, damit die Datenbank in sich stimmig ist:
+
+```powershell
+wsl -d VOXA -u root --exec bash -lc "cd /mnt/c/Users/<name>/AppData/Local/Programs/VOXA && docker compose -p voxa stop engine && tar czf /mnt/c/Users/<name>/Documents/VOXA-Sicherung-<Datum>.tar.gz -C /var/lib/docker/volumes/voxa_voxa-data/_data . && docker compose -p voxa start engine"
+```
+
+Wiederherstellen, etwa nach einer Neuinstallation (den Pfad der Sicherung nennt der Installer beim Deinstallieren als „Sicherung: …“; liegt `Dokumente` in OneDrive, ist er ein anderer als `Documents`):
+
+```powershell
+wsl -d VOXA -u root --exec bash -lc "cd /mnt/c/Users/<name>/AppData/Local/Programs/VOXA && docker compose -p voxa stop engine && tar xzf /mnt/c/Users/<name>/Documents/VOXA-Sicherung-<Datum>.tar.gz -C /var/lib/docker/volumes/voxa_voxa-data/_data && docker compose -p voxa start engine"
+```
+
+Das Archiv enthält den Inhalt des Volumes (`voxa-engine.sqlite3`, `audio/`), dasselbe Format wie das [Backup](#backup) der manuellen Einrichtung.
+
+### Fehlersuche
+
+`install.log` und „VOXA Status“ (siehe oben) sind die ersten Anlaufstellen; weitere Schritte stehen in [docs/setup-wsl2.md](docs/setup-wsl2.md#7-fehlersuche).
+
+## Entwicklung
+
+Testumgebung für Engine und Client (ohne GPU, gegen eine Fake-Engine):
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m pytest -q
+```
+
+Die Tests des Live-Transkripts und der selbst aktualisierten Liste lassen `static/voxa.js` mit Node.js laufen; ist `node` nicht installiert, werden sie übersprungen (`pytest -rs` zeigt das).
+
+Dieselbe Suite umfasst `scripts/tests`, die Tests des Installers. Sie laufen gegen Fakes; der Installer selbst wird nie scharf getestet, kein Test ändert WSL, Aufgaben oder Verknüpfungen.
+
+Den Aufnahme-Helfer einzeln bauen:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File client\capture\build.ps1
+```
+
+| Ordner | Inhalt |
+|---|---|
+| `client/voxa_client/` | Client: Hotkey, Diktat, Besprechung, Tray, Einstellungen |
+| `client/capture/` | Aufnahme-Helfer `VoxaCapture.exe` (C#) |
+| `engine/voxa_engine/` | Engine: API, Besprechungs-Pipeline, Hochladen, Web-UI |
+| `scripts/installer/` | Installer (`VOXA-Installer.cmd` ruft `voxa-installer.ps1` auf) |
+| `scripts/install-voxa.ps1` | Einrichtung des Clients im Repository für die Entwicklung |
+| `scripts/tests/` | Tests des Installers |
+| `docs/adr/` | Architekturentscheidungen |
+| `docs/spikes/` | Spike 0001 zur Besprechungs-Aufnahme mit Messwerten ([Bericht](docs/spikes/0001-besprechungs-aufnahme.md)); die Prototypen liegen in Commit `2189dbc` unter `spikes/` |
+
+### Manuelle Einrichtung
+
+Der Weg ohne Installer: für die Entwicklung im Repository und als Grundlage für die Fehlersuche. Er läuft unabhängig von der Distribution `VOXA` des Installers; beide gleichzeitig zu betreiben geht nicht, sie teilen sich Port 8080 und die Namen `voxa` und „VOXA Engine“. Wer eine manuelle Einrichtung auf den Installer umstellt, folgt [docs/setup-wsl2.md](docs/setup-wsl2.md#umzug-einer-manuellen-einrichtung).
+
+#### Repository holen
+
+```bash
+git clone http://mb-vsv-cast:3003/Breuckmann/VOXA.git
+cd VOXA
+```
+
+Engine und Client werden aus diesem Ordner eingerichtet. Unter Windows liegt er z. B. in `C:\Users\<name>\VOXA`, in WSL ist das `/mnt/c/Users/<name>/VOXA`.
+
+#### Engine einrichten
+
+Die vollständige Anleitung (WSL2, Docker Engine, NVIDIA Container Toolkit) steht in [docs/setup-wsl2.md](docs/setup-wsl2.md). Danach im Repository in WSL:
+
+```bash
+docker compose -f compose.yml -f compose.gpu.yml up -d
+```
+
+Ohne GPU genügt `docker compose up -d` (deutlich langsamer). Die Engine ist nur von diesem Rechner aus erreichbar, die Web-UI unter <http://127.0.0.1:8080>. Die Einstellungen der Engine (`VOXA_STT_MODEL`, `VOXA_VOCABULARY`, `VOXA_ENGINE_PORT`, `VOXA_SPEACHES_TIMEOUT`, `VOXA_WORK_DIR`, `VOXA_ALLOWED_HOSTS`, `TZ`) stehen in [.env.example](.env.example) und in [docs/setup-wsl2.md](docs/setup-wsl2.md#4-engine-starten). Wer `VOXA_ENGINE_PORT` ändert, trägt im Client unter **Einstellungen** die passende Engine-URL ein (z. B. `http://127.0.0.1:8090`); **Web-UI öffnen** folgt dieser URL.
+
+#### Client installieren
+
+Voraussetzungen: Windows 10/11, Python 3.12 oder neuer, .NET Framework 4.8 (in Windows enthalten). Die Gegenüber-Spur aus einer Besprechungs-App braucht Windows 10 2004 oder neuer.
+
+Im Repository-Root in PowerShell:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\install-voxa.ps1 -DryRun     # nur prüfen, nichts ändern
+powershell -ExecutionPolicy Bypass -File .\scripts\install-voxa.ps1             # .venv, client\requirements.txt, VoxaCapture.exe bauen
+powershell -ExecutionPolicy Bypass -File .\scripts\install-voxa.ps1 -Autostart  # zusätzlich Verknüpfung VOXA.lnk im Autostart-Ordner
+```
+
+Weitere Schalter: `-ForceRecreateVenv` legt `.venv` neu an, `-VerbosePip` zeigt die volle pip-Ausgabe.
+
+Client starten (Arbeitsverzeichnis `client\`; den Helfer erwartet der Client unter `client\capture\bin\VoxaCapture.exe`):
+
+```powershell
+cd client
+..\.venv\Scripts\pythonw.exe -m voxa_client
+```
+
+#### Betrieb der manuellen Einrichtung
+
 Die Docker-Befehle laufen in WSL im Repository. Ohne GPU entfällt jeweils `-f compose.yml -f compose.gpu.yml`.
 
-### Aktualisieren
+##### Aktualisieren
 
 ```bash
 git pull
@@ -110,7 +192,7 @@ docker compose -f compose.yml -f compose.gpu.yml up -d --build
 
 `--build` baut das Engine-Image neu; die Daten in den Volumes bleiben erhalten. speaches ist auf eine feste Version gepinnt (`0.8.3-cpu` in `compose.yml`, `0.8.3-cuda-12.6.3` in `compose.gpu.yml`); eine neue Version kommt erst, wenn der Tag dort angehoben wird. Danach den Client über **Beenden** im Tray-Menü schließen, `powershell -ExecutionPolicy Bypass -File .\scripts\install-voxa.ps1` erneut ausführen (neue Abhängigkeiten, Aufnahme-Helfer) und den Client wieder starten.
 
-### Backup
+##### Backup
 
 Zu sichern ist nur das Volume `voxa_voxa-data` (Datenbank mit allen Transkripten); das Modell in `voxa_hf-hub-cache` lädt der Dienst `model-init` beim nächsten Start neu herunter. Die Engine dafür kurz anhalten, damit die Datenbank in sich stimmig ist:
 
@@ -122,11 +204,11 @@ docker compose start engine
 
 Zurückspielen mit gestoppter Engine: `docker run --rm -v voxa_voxa-data:/data -v "$PWD":/backup ubuntu tar xzf /backup/voxa-data.tar.gz -C /data`.
 
-### Autostart
+##### Autostart
 
 Den Client startet die Verknüpfung aus `install-voxa.ps1 -Autostart`. Für die Engine siehe [docs/setup-wsl2.md](docs/setup-wsl2.md#6-autostart).
 
-### Deinstallation
+##### Deinstallation
 
 1. Client über **Beenden** im Tray-Menü schließen.
 2. Autostart-Verknüpfung, `.venv` und die Daten des Clients entfernen (PowerShell, im Repository-Root):
@@ -146,27 +228,11 @@ Den Client startet die Verknüpfung aus `install-voxa.ps1 -Autostart`. Für die 
 
 4. Das Repository-Verzeichnis löschen.
 
-## Entwicklung
+### Release
 
-Testumgebung für Engine und Client (ohne GPU, gegen eine Fake-Engine):
+Ein Release besteht aus einem Tag und einem Gitea-Release; das ZIP erzeugt Gitea selbst, es gibt kein eigenes Paket-Skript.
 
-```powershell
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv\Scripts\python.exe -m pytest -q
-```
-
-Die Tests des Live-Transkripts und der selbst aktualisierten Liste lassen `static/voxa.js` mit Node.js laufen; ist `node` nicht installiert, werden sie übersprungen (`pytest -rs` zeigt das).
-
-Den Aufnahme-Helfer einzeln bauen:
-
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File client\capture\build.ps1
-```
-
-| Ordner | Inhalt |
-|---|---|
-| `client/voxa_client/` | Client: Hotkey, Diktat, Besprechung, Tray, Einstellungen |
-| `client/capture/` | Aufnahme-Helfer `VoxaCapture.exe` (C#) |
-| `engine/voxa_engine/` | Engine: API, Besprechungs-Pipeline, Hochladen, Web-UI |
-| `docs/adr/` | Architekturentscheidungen |
-| `docs/spikes/` | Spike 0001 zur Besprechungs-Aufnahme mit Messwerten ([Bericht](docs/spikes/0001-besprechungs-aufnahme.md)); die Prototypen liegen in Commit `2189dbc` unter `spikes/` |
+1. **Version anheben:** `__version__` in `client/voxa_client/__init__.py` und in `engine/voxa_engine/__init__.py` auf dieselbe neue Version setzen. Der Installer liest sie aus dem Client (das Gitea-ZIP hat kein `.git`) und zeigt sie in „VOXA Status“ an. Er tauscht Client und Engine aus, wenn Version oder Dateien des Release von der Installation abweichen; der Tag spielt dafür keine Rolle, ohne Anheben der Version bleibt aber die angezeigte Version alt. Die Engine zeigt ihre Version in der Diagnose und in `/api/health`. `engine/tests/test_engine_web.py` prüft die angezeigte Version und gehört mit angepasst.
+2. **Nach `main` mergen:** über den Pull Request, nicht direkt.
+3. **Tag setzen:** `vX.Y.Z` mit der Version aus Schritt 1, auf dem Merge-Commit in `main` (`git switch main`, `git pull`, dann `git tag vX.Y.Z` und `git push origin vX.Y.Z`).
+4. **Release in Gitea anlegen:** auf der [Release-Seite](http://mb-vsv-cast:3003/Breuckmann/VOXA/releases) ein neues Release zum Tag mit einer Beschreibung der Änderungen veröffentlichen. Gitea hängt das Quellcode-ZIP selbst an; es ist das, was die Kolleginnen laden.
