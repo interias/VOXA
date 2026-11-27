@@ -56,7 +56,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Protocol
 
-from .audio import CREATE_NO_WINDOW, HELPER
+from .audio import CREATE_NO_WINDOW, HELPER, SILENCE_RMS
 from .engine import UNREACHABLE, EngineClient, EngineError, EngineRejected, EngineUnavailable
 from .settings import DeviceChoice
 
@@ -134,6 +134,55 @@ def default_backoff(attempt: int) -> float:
 def meter_level(rms: float) -> float:
     """Display level 0..1 for an RMS value (same curve as the Diktat-Overlay)."""
     return min(1.0, max(0.0, float(rms)) / 0.244) ** 0.5
+
+
+# -- Stumm-Warnung ------------------------------------------------------------
+
+# The helper reports `rms` normalised to 0..1; SILENCE_RMS (Diktat check) is in 16-bit sample units.
+SILENCE_LEVEL = SILENCE_RMS / 32768.0
+SILENT_FROM_START_SECONDS = 180.0  # a Spur that never had sound this long after the start
+SILENT_AFTER_SOUND_SECONDS = 600.0  # a Spur quiet this long in a row
+SILENCE_TRACK_NAMES = {"eigene": "Eigene Spur", "gegenueber": "Gegenüber-Spur"}
+SILENCE_HINTS = {"eigene": "Mikrofon prüfen", "gegenueber": "Quelle prüfen"}
+
+
+def silence_seconds(last_sound: float | None, now: float) -> float | None:
+    """How long a Spur has been silent in the sense of the Stumm-Warnung, None while it is not.
+
+    Silent: no sound 3 min after the start, or 10 min in a row without sound after sound.
+    The seconds count from the start resp. from the last sound.
+    """
+    if last_sound is None:
+        return now if now >= SILENT_FROM_START_SECONDS else None
+    quiet = now - last_sound
+    return quiet if quiet >= SILENT_AFTER_SOUND_SECONDS else None
+
+
+def silence_text(track: str, seconds: float) -> str:
+    return f"{SILENCE_TRACK_NAMES[track]} ohne Ton seit {int(seconds // 60)} min – {SILENCE_HINTS[track]}"
+
+
+class LevelWatch:
+    """Per Besprechung: the Stumm-Warnung state and the seconds with sound of each Spur."""
+
+    def __init__(self) -> None:
+        self.last_sound: dict[str, float | None] = {track: None for track in TRACKS}
+        self.sound_seconds = {track: 0.0 for track in TRACKS}
+        self.silent = {track: False for track in TRACKS}
+        self.texts: dict[str, str] = {}
+        self._previous = 0.0
+
+    def feed(self, at: float, levels: dict[str, float]) -> dict[str, float | None]:
+        """Take one Pegel event; returns the silence seconds per Spur (None: not silent)."""
+        span = max(0.0, at - self._previous)
+        self._previous = at
+        result = {}
+        for track in TRACKS:
+            if levels[track] > SILENCE_LEVEL:
+                self.last_sound[track] = at
+                self.sound_seconds[track] += span
+            result[track] = silence_seconds(self.last_sound[track], at)
+        return result
 
 
 # -- Gegenüber-Quelle --------------------------------------------------------
@@ -218,6 +267,7 @@ class MeetingRequest:
     counterpart: CounterpartSource
     consent: bool  # Einwilligungsbestätigung
     titel: str | None = None  # None: the engine's standard title
+    echo_cancellation: bool = True  # `--aec on|off` for the capture helper
 
 
 def helper_arguments(out_dir: Path, request: MeetingRequest, section_seconds: float | None = None) -> list[str]:
@@ -232,6 +282,7 @@ def helper_arguments(out_dir: Path, request: MeetingRequest, section_seconds: fl
         args += ["--gegenueber", "device", "--device", source.device.id or "default"]
     if section_seconds is not None:
         args += ["--section-seconds", f"{section_seconds:g}"]
+    args += ["--aec", "on" if request.echo_cancellation else "off"]
     return args
 
 
@@ -249,6 +300,13 @@ def started_devices(event: dict) -> dict[str, str]:
         else:
             result[track] = str(info.get("name") or "Windows-Standard")
     return result
+
+
+def source_log_text(info: dict, device: str) -> str:
+    """Source of a Spur for client.log: app with process name and PID, or the device (named `device`)."""
+    if info.get("source") == "app":
+        return f"App {info.get('process_name') or '?'} (PID {info.get('pid') or '?'})"
+    return f"{device} „{info.get('name') or 'Windows-Standard'}“"
 
 
 def device_change_text(event: dict) -> str:
@@ -280,11 +338,28 @@ def error_text(event: dict) -> str | None:
         if spur:
             return f"{spur}: kein Gerät, die Spur bleibt still"
         return "Gerätewechsel werden nicht erkannt"
+    if code == "aec" and not event.get("fatal"):
+        return None  # the recording goes on without it; only client.log
     if code == "spur" and spur:
         return f"{spur} ist still: Aufnahme dieser Spur abgebrochen"
     if code == "argumente":
         return "Aufnahme-Helfer: ungültige Argumente"
     return "Fehler im Aufnahme-Helfer"
+
+
+def aec_summary(aec: dict) -> str:
+    """The `aec` block of `beendet` for client.log."""
+    def number(key: str, unit: str, digits: int = 1) -> str:
+        value = aec.get(key)
+        return "?" if value is None else f"{value:.{digits}f} {unit}"
+
+    failed = aec.get("failed_at_seconds")
+    return (
+        f"Echounterdrückung: Dämpfung {number('erle_db', 'dB')} über {aec.get('windows', 0)} Fenster, "
+        f"Versatz {number('delay_ms', 'ms')}, Drift {number('drift_ms_per_min', 'ms/min', 2)}, "
+        f"Sprünge {aec.get('delay_jumps', 0)}, Neustarts {aec.get('restarts', 0)}, "
+        f"Ausfall {'keiner' if failed is None else f'nach {failed:.0f} s'}"
+    )
 
 
 # -- journal and leftovers -----------------------------------------------------
@@ -784,6 +859,7 @@ class MeetingView(Protocol):
     def started(self, devices: dict[str, str]) -> None: ...
     def levels(self, me: float, them: float) -> None: ...
     def device_changed(self, track: str, name: str, message: str) -> None: ...
+    def silence(self, track: str, text: str | None) -> None: ...
     def problem(self, message: str) -> None: ...
     def upload(self, pending: int, offline: bool) -> None: ...
     def stopping(self) -> None: ...
@@ -805,6 +881,8 @@ class _Session:
     killed: bool = False  # did not end after `stop`
     done: threading.Event = field(default_factory=threading.Event)  # stdout closed, process waited
     engine: object = None  # client for the journal's engine URL, kept when the settings change
+    levels: LevelWatch = field(default_factory=LevelWatch)
+    began: float = field(default_factory=time.monotonic)  # clock for Pegel events without `seconds`
 
 
 # The helper waits up to 10 s for its Spuren after `stop`; give it a bit more.
@@ -1047,6 +1125,11 @@ class MeetingController:
             session.started = True
             self._set_state(RECORDING)
             self._view.started(started_devices(event))
+            tracks = event.get("tracks") or {}
+            logger.info("Besprechung gestartet: Gegenüber-Quelle %s, Besprechungs-Mikrofon %s, Echounterdrückung %s",
+                        source_log_text(tracks.get("gegenueber") or {}, "Wiedergabegerät"),
+                        source_log_text(tracks.get("eigene") or {}, "Gerät"),
+                        "an" if (tracks.get("eigene") or {}).get("aec") else "aus")
             if session.journal.meeting_id is None:
                 self._view.problem(LOCAL_START_TEXT)
                 self._notify(LOCAL_START_TEXT)
@@ -1054,6 +1137,9 @@ class MeetingController:
             me = (event.get("eigene") or {}).get("rms", 0.0)
             them = (event.get("gegenueber") or {}).get("rms", 0.0)
             self._view.levels(meter_level(me), meter_level(them))
+            at = event.get("seconds")
+            at = float(at) if at is not None else time.monotonic() - session.began
+            self._watch_silence(session, at, {"eigene": me, "gegenueber": them})
         elif kind == "abschnitt":
             section = Section(
                 str(event["track"]), int(event["index"]), Path(event["file"]), float(event["start_seconds"])
@@ -1062,6 +1148,7 @@ class MeetingController:
             session.uploader.add(section)
             self._view.upload(session.uploader.pending, session.uploader.offline)
         elif kind == "geraet_gewechselt":
+            logger.info("Besprechung: %s", device_change_text(event))
             self._view.device_changed(
                 str(event.get("track")), str(event.get("new_name") or "?"), device_change_text(event)
             )
@@ -1079,8 +1166,35 @@ class MeetingController:
                 self._view.problem(text)
         elif kind == "beendet":
             session.exit_code = int(event.get("exit_code") or 0)
+            aec = ((event.get("tracks") or {}).get("eigene") or {}).get("aec")
+            if aec:
+                logger.info("Besprechung: %s", aec_summary(aec))
+
+    def _watch_silence(self, session: _Session, at: float, levels: dict[str, float]) -> None:
+        state = session.levels
+        for track, seconds in state.feed(at, levels).items():
+            if seconds is None:
+                if state.silent[track]:
+                    state.silent[track] = False
+                    state.texts.pop(track, None)
+                    logger.info("Besprechung: %s wieder mit Ton (Stumm-Warnung Ende)", SILENCE_TRACK_NAMES[track])
+                    self._view.silence(track, None)
+                continue
+            text = silence_text(track, seconds)
+            if not state.silent[track]:
+                state.silent[track] = True
+                logger.warning("Besprechung: Stumm-Warnung Beginn: %s", text)
+            if text != state.texts.get(track):
+                state.texts[track] = text
+                self._view.silence(track, text)
+
+    def _log_levels(self, session: _Session) -> None:
+        logger.info("Besprechung beendet, Sekunden mit Ton über der Stille-Schwelle: %s", ", ".join(
+            f"{SILENCE_TRACK_NAMES[track]} {session.levels.sound_seconds[track]:.0f} s" for track in TRACKS))
 
     def _ended(self, session: _Session) -> None:
+        if session.started:
+            self._log_levels(session)
         if self._shutting_down:
             return
         if not session.started:

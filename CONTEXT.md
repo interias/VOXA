@@ -29,11 +29,25 @@ _Avoid_: Loopback, Lautsprecher
 **Besprechungs-App**:
 Eine Anwendung wie Teams oder Zoom, deren Ton allein die **Gegenüber-Spur** bilden kann, unabhängig vom **Wiedergabegerät** und ohne andere Systemtöne.
 
+**Echounterdrückung**:
+Das Entfernen des Tons des **Wiedergabegeräts** aus der **Eigenen Spur**, mit der **Gegenüber-Spur** als Referenz. Läuft im Aufnahme-Helfer, ist im Einwilligungsdialog abschaltbar (Standard an) und ersetzt nicht die Erkennung doppelter Ich-Segmente im **Transkript**.
+
 **Windows-Standard**:
 Die Geräteauswahl, die immer dem aktuell in Windows eingestellten Standardgerät folgt; zugleich das Ausweichgerät, wenn ein gewähltes Gerät fehlt.
 
 **Transkript**:
 Der vollständige, wörtliche Text einer Besprechung mit Zeitstempeln und Zuordnung zu einer Spur.
+
+**Unsicheres Segment**:
+Ein Segment des **Transkripts**, das die Erkennung vermutlich erfunden hat: eine Schleife gleicher Texte, ein Text, der sich selbst wiederholt, ein Text ohne erkannte Sprache oder ein Segment, das erst nach dem Ende seines Abschnitts beginnt. Wird beim Lesen erkannt, gespeichert bleibt es; die Web-UI blendet es standardmäßig aus.
+_Avoid_: Halluzination, Fehlsegment
+
+**Äußerung**:
+Aufeinanderfolgende sichtbare Segmente einer **Spur**, die ohne nennenswerte Pause und ohne Wortwechsel der anderen Spur zusammengehören; sie sind die Einheit der Anzeige, des Kopierens und des Downloads. Das Transkript in der API besteht weiter aus Segmenten.
+_Avoid_: Absatz, Redebeitrag
+
+**Stumm-Warnung**:
+Der Hinweis im Besprechungs-Overlay, dass eine **Spur** während der Aufnahme keinen Ton liefert (3 Minuten nach dem Start ohne Ton, später 10 Minuten am Stück).
 
 **Protokoll**:
 Die strukturierte Zusammenfassung einer Besprechung, abgeleitet aus dem Transkript.
@@ -52,7 +66,9 @@ Die frei konfigurierbare Tastenkombination, die ein Diktat startet und beendet (
 - Eine **Besprechung** erzeugt genau ein **Transkript**; aus dem **Transkript** kann ein **Protokoll** entstehen
 - Die **Gegenüber-Spur** stammt entweder von einer **Besprechungs-App** oder von einem **Wiedergabegerät**; gewählt wird beim Start der **Besprechung**
 - Eine aufgenommene **Besprechung** beginnt erst nach der **Einwilligungsbestätigung**
-- Das Audio einer **Besprechung** wird gelöscht, sobald ihr **Transkript** fertig ist
+- Das Audio einer **Besprechung** bleibt nach dem fertigen **Transkript** bis zum Ende der Aufbewahrungsfrist erhalten (Standard 7 Tage, `0` = sofort); danach löscht die Engine es. Löschen und Verwerfen der **Besprechung** entfernen es sofort
+- Solange das Audio aufbewahrt ist, lässt sich eine **Besprechung** neu transkribieren; das bisherige **Transkript** gilt, bis das neue fertig ist
+- Ein **unsicheres Segment** gehört zu einer **Spur** der **Besprechung**; eine **Äußerung** besteht aus Segmenten derselben **Spur**
 
 ## Example dialogue
 

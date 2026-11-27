@@ -2,8 +2,8 @@
 // Gegenueber-Spur = app or playback device) into sectioned mono WAV files.
 // Plain WASAPI via COM interop, C# 5, built with the csc.exe of .NET Framework 4.x.
 //
-//   VoxaCapture.exe record --out DIR --gegenueber app --pid PID [--mic ID|default] [--section-seconds N]
-//   VoxaCapture.exe record --out DIR --gegenueber device [--device ID|default] [--mic ID|default] [--section-seconds N]
+//   VoxaCapture.exe record --out DIR --gegenueber app --pid PID [--mic ID|default] [--section-seconds N] [--aec on|off]
+//   VoxaCapture.exe record --out DIR --gegenueber device [--device ID|default] [--mic ID|default] [--section-seconds N] [--aec on|off]
 //   VoxaCapture.exe devices
 //   VoxaCapture.exe repair FILE [FILE ...]
 //
@@ -133,6 +133,7 @@ namespace VoxaCapture
         {
             string outDir = null, mic = "default", source = null, device = null, pidText = null;
             double sectionSeconds = 60;
+            bool aecOn = true;
             for (int i = 1; i < args.Length; i++)
             {
                 string a = args[i];
@@ -151,6 +152,10 @@ namespace VoxaCapture
                             || double.IsNaN(sectionSeconds) || double.IsInfinity(sectionSeconds) || sectionSeconds < 0
                             || (sectionSeconds > 0 && sectionSeconds < 1))
                             throw new UsageException("--section-seconds needs 0 or a number >= 1, got: " + v);
+                        break;
+                    case "--aec":
+                        if (v != "on" && v != "off") throw new UsageException("--aec must be on or off, got: " + v);
+                        aecOn = v == "on";
                         break;
                     default: throw new UsageException("unknown option: " + a);
                 }
@@ -203,10 +208,12 @@ namespace VoxaCapture
             catch (Exception e) { return DeviceError("gegenueber", e); }
 
             var tracks = new[] { eigene, gegenueber };
+            Exception aecError = null;
+            EchoCanceller aec = aecOn ? StartAec(out aecError) : null;
             T0 = Clock.Now();
             try
             {
-                foreach (var t in tracks) t.Writer = new TrackWriter(t.Name, outDir, firstIndex, t.Rate, T0, sectionSeconds);
+                CreateWriters(tracks, outDir, firstIndex, sectionSeconds, aec);
             }
             catch (Exception e) { Events.Error("ausgabe", "cannot create section file: " + e.Message, true, null, 0); return ExitIo; }
 
@@ -218,8 +225,9 @@ namespace VoxaCapture
             Events.Emit(new JObj {
                 { "event", "gestartet" }, { "t0_qpc", T0 }, { "out_dir", outDir }, { "section_seconds", sectionSeconds },
                 { "first_index", firstIndex }, { "leftover_parts", leftovers },
-                { "tracks", new JObj { { "eigene", eigene.Describe() }, { "gegenueber", gegenueber.Describe() } } } });
+                { "tracks", DescribeTracks(tracks) } });
             foreach (var fb in fallbacks) Events.Emit(fb);
+            if (aecError != null) ReportAecError(aecError);
 
             int exit = RunRecording(tracks);
             if (hrReg >= 0) enumerator.UnregisterEndpointNotificationCallback(watcher);
@@ -266,13 +274,62 @@ namespace VoxaCapture
                 }
             if (abortExit != 0) exit = abortExit; // set by a track thread before it ended
 
+            Events.Emit(new JObj { { "event", "beendet" }, { "wall_seconds", tStop - T0 }, { "exit_code", exit }, { "tracks", Summary(tracks) } });
+            return exit;
+        }
+
+        // "tracks" of "beendet".
+        public static JObj Summary(Track[] tracks)
+        {
             var summary = new JObj();
             foreach (var t in tracks)
-                summary.Add(t.Name, new JObj {
+            {
+                var o = new JObj {
                     { "seconds", t.Writer.Seconds }, { "padded_seconds", t.Writer.PaddedSeconds },
-                    { "sections", t.Writer.Sections }, { "device_switches", t.Switches } });
-            Events.Emit(new JObj { { "event", "beendet" }, { "wall_seconds", tStop - T0 }, { "exit_code", exit }, { "tracks", summary } });
-            return exit;
+                    { "sections", t.Writer.Sections }, { "device_switches", t.Switches } };
+                if (t.Writer.Aec != null) o.Add("aec", t.Writer.Aec.Summary());
+                summary.Add(t.Name, o);
+            }
+            return summary;
+        }
+
+        // --aec on: the echo cancellation of the Eigene Spur (ADR 0006). Without a
+        // usable DSP the recording runs as with --aec off (error reported after "gestartet").
+        public static EchoCanceller StartAec(out Exception error)
+        {
+            error = null;
+            try { return EchoCanceller.Start(); }
+            catch (Exception e) { error = e; return null; }
+        }
+
+        public static void ReportAecError(Exception e)
+        {
+            var ce = e as COMException;
+            Events.Error("aec", "eigene: echo cancellation unavailable, recording without it: " + e.Message, false, "eigene",
+                ce != null ? ce.ErrorCode : 0);
+        }
+
+        // Writers of tracks[0] (Eigene Spur) and tracks[1] (Gegenueber-Spur), T0 set.
+        // With aec the Eigene Spur is resampled to 16 kHz and written behind the
+        // echo cancellation, whose reference is the Gegenueber-Spur's timeline.
+        public static void CreateWriters(Track[] tracks, string outDir, int firstIndex, double sectionSeconds, EchoCanceller aec)
+        {
+            Track eigene = tracks[0], gegenueber = tracks[1];
+            eigene.Writer = new TrackWriter(eigene.Name, outDir, firstIndex, aec != null ? EchoCanceller.Rate : eigene.Rate, T0, sectionSeconds);
+            gegenueber.Writer = new TrackWriter(gegenueber.Name, outDir, firstIndex, gegenueber.Rate, T0, sectionSeconds);
+            if (aec == null) return;
+            eigene.Writer.AttachEchoCanceller(aec);
+            gegenueber.Writer.AttachReference(new ReferenceTap(aec.Reference));
+            eigene.MicResampler = new Resampler(eigene.Rate);
+            eigene.Aec = aec; gegenueber.Aec = aec;
+        }
+
+        // "tracks" of "gestartet"; eigene.aec tells whether the echo cancellation runs.
+        public static JObj DescribeTracks(Track[] tracks)
+        {
+            var eigene = tracks[0].Describe();
+            eigene.Add("aec", tracks[0].Writer.Aec != null);
+            return new JObj { { tracks[0].Name, eigene }, { tracks[1].Name, tracks[1].Describe() } };
         }
 
         static Track OpenEndpointTrack(string name, int flow, string id, List<JObj> fallbacks)

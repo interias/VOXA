@@ -136,6 +136,7 @@ def create_app(
         config.audio_dir,
         language=config.language,
         user_id=user_id,
+        audio_aufbewahrung_tage=config.audio_aufbewahrung_tage,
     )
     hochladen = Hochladen(
         pipeline, config.audio_dir, ffmpeg=config.ffmpeg, ffprobe=config.ffprobe
@@ -328,6 +329,15 @@ def create_app(
     ) -> dict:
         try:
             return pipeline.beenden(besprechung_id)
+        except BesprechungError as exc:
+            raise _http_error(exc) from exc
+
+    @app.post("/api/besprechungen/{besprechung_id}/neu-transkribieren", status_code=202)
+    def besprechung_neu_transkribieren(
+        besprechung_id: str, pipeline: BesprechungPipeline = Depends(get_pipeline)
+    ) -> dict:
+        try:
+            return pipeline.neu_transkribieren(besprechung_id)
         except BesprechungError as exc:
             raise _http_error(exc) from exc
 

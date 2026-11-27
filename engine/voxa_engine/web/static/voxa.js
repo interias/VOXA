@@ -224,14 +224,13 @@
       if (needle) url.searchParams.set("q", suchfeld.value.trim());
       else url.searchParams.delete("q");
       window.history.replaceState(null, "", url);
-      const doppelteLink = document.querySelector(".hinweis-doppelt a");
-      if (doppelteLink) {
-        // Showing or hiding the doppelte Ich segments keeps the current search.
-        const ziel = new URL(doppelteLink.href);
+      document.querySelectorAll(".hinweis-doppelt a, .hinweis-unsicher a").forEach(function (link) {
+        // Showing or hiding the doppelte Ich or unsichere segments keeps the current search.
+        const ziel = new URL(link.href);
         if (needle) ziel.searchParams.set("q", suchfeld.value.trim());
         else ziel.searchParams.delete("q");
-        doppelteLink.href = ziel.pathname + ziel.search;
-      }
+        link.href = ziel.pathname + ziel.search;
+      });
     }
 
     nachAustausch = function () { sammeln(); anwenden(); };
@@ -359,10 +358,13 @@
     if (!bereich) return;
     if (liveHolt) { liveNochmal = true; return; }
     liveHolt = true;
-    const doppelte = new URLSearchParams(window.location.search).get("doppelte") === "zeigen";
+    const parameter = new URLSearchParams(window.location.search);
+    const zeigen = ["doppelte", "unsichere"].filter(function (name) {
+      return parameter.get(name) === "zeigen";
+    }).map(function (name) { return name + "=zeigen"; });
     fetch(
       "/besprechungen/" + encodeURIComponent(bereich.dataset.liveBereich) + "/live" +
-        (doppelte ? "?doppelte=zeigen" : ""),
+        (zeigen.length ? "?" + zeigen.join("&") : ""),
       { cache: "no-store" }
     )
       .then(function (response) {
@@ -521,19 +523,21 @@
     });
   }
 
-  // Beenden / Verwerfen of a running Besprechung after asking (e.g. its client is gone).
+  // Beenden / Verwerfen of a running Besprechung (e.g. its client is gone) and Neu transkribieren
+  // of a finished one, after asking. A symbol button has no feedback line: it alerts.
   document.querySelectorAll("[data-aktion]").forEach(function (knopf) {
     const meldung = knopf.parentElement.querySelector("[data-rueckmeldung]");
     knopf.addEventListener("click", function () {
       if (!window.confirm(knopf.dataset.frage)) return;
       knopf.disabled = true;
-      meldung.textContent = "";
+      if (meldung) meldung.textContent = "";
       fetch(knopf.dataset.aktion, { method: "POST" })
         .then(antwortLesen)
         .then(function () { window.location.reload(); })
         .catch(function (error) {
           knopf.disabled = false;
-          meldung.textContent = error.message;
+          if (meldung) meldung.textContent = error.message;
+          else window.alert(error.message);
         });
     });
   });
@@ -663,7 +667,7 @@
           meldung.textContent = "Wird transkribiert …";
         } else if (snapshot.status === "fertig") {
           schritt("transkribieren", 100, "fertig");
-          ende("Das Transkript ist fertig. Das Audio ist gelöscht.", true);
+          ende("Das Transkript ist fertig.", true);
         } else if (snapshot.status === "fehler") {
           ende(snapshot.fehlergrund || "Das Transkript konnte nicht erstellt werden.", false);
         } else if (snapshot.status === "abgebrochen") {

@@ -50,13 +50,59 @@ def _praefix(segment: dict) -> str:
     return f"{prefix} {segment['sprecher']}:" if segment["sprecher"] else prefix
 
 
-def sichtbare_segmente(transkript: dict, doppelte_zeigen: bool = False) -> list[dict]:
-    """The segments as the page shows them: the doppelte Ich segments only when shown."""
-    return [s for s in transkript["segmente"] if doppelte_zeigen or not s["doppelt"]]
+def sichtbare_segmente(
+    transkript: dict, doppelte_zeigen: bool = False, unsichere_zeigen: bool = False
+) -> list[dict]:
+    """The segments as the page shows them: the unsichere ones and the doppelte Ich segments only when shown."""
+    return [
+        s
+        for s in transkript["segmente"]
+        if (unsichere_zeigen or not s["unsicher"]) and (doppelte_zeigen or not s["doppelt"])
+    ]
+
+
+AEUSSERUNG_LUECKE = 1.0  # seconds: segments of one Spur this close (or overlapping) are one Äußerung
+AEUSSERUNG_MAX = 45.0  # seconds: an Äußerung does not run longer than this, from first start to last end
+
+
+def aeusserungen(segmente: list[dict]) -> list[dict]:
+    """Joins following segments of one Spur into Äußerungen, as the page shows them.
+
+    `segmente` is the visible sequence, interleaved over the Spuren by start. A segment
+    joins the one before it when that is of the same Spur (so no visible segment of the
+    other Spur begins in between), the gap is under 1 s and the Äußerung stays within
+    45 s. Unsichere and doppelte segments shown are never joined. Segments stay as stored.
+    """
+    result: list[dict] = []
+    for segment in segmente:
+        last = result[-1] if result else None
+        if (
+            last is not None
+            and last["spur"] == segment["spur"]
+            and not (last["unsicher"] or last["doppelt"] or segment["unsicher"] or segment["doppelt"])
+            and segment["start"] - last["end"] < AEUSSERUNG_LUECKE
+            and segment["end"] - last["start"] <= AEUSSERUNG_MAX
+        ):
+            last["end"] = segment["end"]
+            last["text"] = f"{last['text']} {segment['text']}"
+        else:
+            result.append(dict(segment))
+    return result
+
+
+def sichtbare_aeusserungen(
+    transkript: dict, doppelte_zeigen: bool = False, unsichere_zeigen: bool = False
+) -> list[dict]:
+    """The Äußerungen as the page, the copy and the downloads show them."""
+    return aeusserungen(sichtbare_segmente(transkript, doppelte_zeigen, unsichere_zeigen))
 
 
 def transkript_text(
-    besprechung: dict, transkript: dict, doppelte_zeigen: bool = False, stand: str | None = None
+    besprechung: dict,
+    transkript: dict,
+    doppelte_zeigen: bool = False,
+    unsichere_zeigen: bool = False,
+    stand: str | None = None,
 ) -> str:
     """`stand` (`HH:MM`) marks the text of a running Besprechung: it holds what is transcribed so far."""
     lines = [titel_text(besprechung), datum_text(besprechung["erstellt_am"])]
@@ -65,14 +111,16 @@ def transkript_text(
     lines.append("")
     lines += [
         f"{_praefix(segment)} {segment['text']}"
-        for segment in sichtbare_segmente(transkript, doppelte_zeigen)
+        for segment in sichtbare_aeusserungen(transkript, doppelte_zeigen, unsichere_zeigen)
     ]
     return "\n".join(lines) + "\n"
 
 
-def transkript_markdown(besprechung: dict, transkript: dict, doppelte_zeigen: bool = False) -> str:
+def transkript_markdown(
+    besprechung: dict, transkript: dict, doppelte_zeigen: bool = False, unsichere_zeigen: bool = False
+) -> str:
     lines = [f"# {titel_text(besprechung)}", "", datum_text(besprechung["erstellt_am"]), ""]
-    for segment in sichtbare_segmente(transkript, doppelte_zeigen):
+    for segment in sichtbare_aeusserungen(transkript, doppelte_zeigen, unsichere_zeigen):
         lines += [f"**{_praefix(segment)}** {segment['text']}", ""]
     return "\n".join(lines)
 

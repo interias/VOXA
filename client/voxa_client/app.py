@@ -345,9 +345,12 @@ class ClientApp:
 
     def _start_meeting(self, request: MeetingRequest, microphone: DeviceChoice | None,
                        playback: DeviceChoice) -> None:
-        if (microphone, playback) != (self.settings.meeting_microphone, self.settings.meeting_playback):
+        chosen = (microphone, playback, request.echo_cancellation)
+        if chosen != (self.settings.meeting_microphone, self.settings.meeting_playback,
+                      self.settings.meeting_echo_cancellation):
             self.apply_settings(self.settings.with_changes(
-                meeting_microphone=microphone, meeting_playback=playback
+                meeting_microphone=microphone, meeting_playback=playback,
+                meeting_echo_cancellation=request.echo_cancellation,
             ))
         if not self.meeting.start(request) and self._meeting_dialog is not None:
             self._meeting_dialog.failed("Es läuft schon eine Besprechung.")
