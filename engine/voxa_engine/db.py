@@ -60,13 +60,17 @@ CREATE TABLE IF NOT EXISTS abschnitte (
 );
 
 -- Recognised segments of one Abschnitt, times relative to the Abschnitt start.
+-- The confidence values of the recognition are NULL for older rows (see `_NEUE_SPALTEN`).
 CREATE TABLE IF NOT EXISTS abschnitt_segmente (
     id INTEGER PRIMARY KEY,
     abschnitt_id INTEGER NOT NULL REFERENCES abschnitte(id) ON DELETE CASCADE,
     position INTEGER NOT NULL,
     start REAL NOT NULL,
     end REAL NOT NULL,
-    text TEXT NOT NULL
+    text TEXT NOT NULL,
+    avg_logprob REAL,
+    compression_ratio REAL,
+    no_speech_prob REAL
 );
 
 -- Coarse level envelope of one Abschnitt (WAV only), kept after the audio is
@@ -93,9 +97,17 @@ CREATE TABLE IF NOT EXISTS transkript_segmente (
     sprecher TEXT,
     start REAL NOT NULL,
     end REAL NOT NULL,
-    text TEXT NOT NULL
+    text TEXT NOT NULL,
+    avg_logprob REAL,
+    compression_ratio REAL,
+    no_speech_prob REAL
 );
 """
+
+# Columns added after the first release: a database created before gets them
+# on start, its rows keep NULL.
+_KONFIDENZ = ("avg_logprob", "compression_ratio", "no_speech_prob")
+_NEUE_SPALTEN = {"abschnitt_segmente": _KONFIDENZ, "transkript_segmente": _KONFIDENZ}
 
 
 def open_database(path: Path) -> sqlite3.Connection:
@@ -121,6 +133,11 @@ def initialize_database(
     """
     with connection:
         connection.executescript(_SCHEMA)
+        for table, columns in _NEUE_SPALTEN.items():
+            vorhanden = {row["name"] for row in connection.execute(f"PRAGMA table_info({table})")}
+            for column in columns:
+                if column not in vorhanden:
+                    connection.execute(f"ALTER TABLE {table} ADD COLUMN {column} REAL")
         connection.execute(
             "INSERT OR IGNORE INTO users (id, name) VALUES (?, ?)",
             (DEFAULT_USER_ID, "Standardbenutzer"),

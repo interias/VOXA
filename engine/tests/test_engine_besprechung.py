@@ -8,15 +8,17 @@ import sqlite3
 import struct
 import threading
 import time
+import uuid
 import wave
+from datetime import datetime, timedelta, timezone
 
 from fastapi.testclient import TestClient
 
 import voxa_engine.besprechung as besprechung_modul
 from voxa_engine.app import create_app
-from voxa_engine.besprechung import doppelte_ich_segmente, verzahnen
+from voxa_engine.besprechung import doppelte_ich_segmente, markieren, unsichere_segmente, verzahnen
 from voxa_engine.config import EngineConfig
-from voxa_engine.db import DEFAULT_USER_ID
+from voxa_engine.db import _SCHEMA, DEFAULT_USER_ID, initialize_database, open_database
 from voxa_engine.transcriber import FakeTranscriber, Segment, TranscriberError
 
 
@@ -38,6 +40,9 @@ def sine_wav(seconds: float, rate: int, frequency: float = 440.0) -> bytes:
 # Eigene Spur at 48 kHz, Gegenüber-Spur at 16 kHz, two Abschnitte each.
 EIGENE = [sine_wav(0.2, 48000, 440.0), sine_wav(0.2, 48000, 550.0)]
 GEGENUEBER = [sine_wav(0.2, 16000, 330.0), sine_wav(0.2, 16000, 660.0)]
+# An Abschnitt long enough for all of its segments: one that starts after the
+# end of its Abschnitt is unsicher.
+LANG = sine_wav(10.0, 1000)
 
 # Segments relative to each Abschnitt, keyed by the stored file name.
 SEGMENTS = {
@@ -52,6 +57,7 @@ def make_config(tmp_path, **overrides) -> EngineConfig:
     values = {
         "database_path": tmp_path / "data" / "engine.sqlite3",
         "vocabulary": ("Kubernetes", "VOXA"),
+        "audio_aufbewahrung_tage": 0,  # tests of the retention set it
     }
     values.update(overrides)
     return EngineConfig(**values)
@@ -179,11 +185,11 @@ def test_live_transkript_marks_doppelte_ich_segmente_like_the_final_one(tmp_path
     client, app = make_client(tmp_path, FakeTranscriber(segments_for=echo.__getitem__))
     pipeline = app.state.besprechungen
     besprechung_id = client.post("/api/besprechungen").json()["id"]
-    assert upload(client, besprechung_id, "eigene", 0, 0.0, EIGENE[0]).status_code == 202
+    assert upload(client, besprechung_id, "eigene", 0, 0.0, LANG).status_code == 202
     pipeline.wait_idle()
     # Without the Gegenüber the Ich segment stands alone: not doppelt yet.
     assert [s["doppelt"] for s in pipeline.live_transkript(besprechung_id)["segmente"]] == [False, False]
-    assert upload(client, besprechung_id, "gegenueber", 0, 0.0, GEGENUEBER[0]).status_code == 202
+    assert upload(client, besprechung_id, "gegenueber", 0, 0.0, LANG).status_code == 202
     pipeline.wait_idle()
     live = pipeline.live_transkript(besprechung_id)
     assert [(s["sprecher"], s["doppelt"]) for s in live["segmente"]] == [
@@ -208,7 +214,7 @@ def test_live_transkript_is_computed_again_only_for_a_new_abschnitt(tmp_path, mo
         lambda segmente: aufrufe.append(len(segmente)) or original(segmente),
     )
     besprechung_id = client.post("/api/besprechungen").json()["id"]
-    upload(client, besprechung_id, "eigene", 0, 0.0, EIGENE[0])
+    upload(client, besprechung_id, "eigene", 0, 0.0, LANG)
     pipeline.wait_idle()
 
     erste = pipeline.live_transkript(besprechung_id)
@@ -220,7 +226,7 @@ def test_live_transkript_is_computed_again_only_for_a_new_abschnitt(tmp_path, mo
     assert pipeline.live_transkript(besprechung_id)["segmente"][0]["text"] == "Hallo zusammen."
     assert aufrufe == [2]
 
-    upload(client, besprechung_id, "gegenueber", 0, 0.0, GEGENUEBER[0])
+    upload(client, besprechung_id, "gegenueber", 0, 0.0, LANG)
     pipeline.wait_idle()
     assert len(pipeline.live_transkript(besprechung_id)["segmente"]) == 3
     assert aufrufe == [2, 3]
@@ -990,24 +996,24 @@ def test_answers_after_the_gegenueber_stay_and_the_same_sentences_as_echo_go():
         assert doppelte_ich_segmente(echo) == {1}, antwort
 
 
-LANG = "Wir sollten das Angebot für den Kunden in Hamburg morgen früh per Post schicken."
+LANGER_SATZ = "Wir sollten das Angebot für den Kunden in Hamburg morgen früh per Post schicken."
 
 
 def test_ich_segment_that_changes_the_meaning_stays_although_said_at_the_same_time():
     def zeitgleich(gesagt, ich_text):
         return doppelte_ich_segmente([gegenueber(10.0, 15.0, gesagt), ich(10.05, 15.1, ich_text)])
 
-    assert zeitgleich(LANG, LANG) == {1}
+    assert zeitgleich(LANGER_SATZ, LANGER_SATZ) == {1}
     # Most words match, but a Verneinung the Gegenüber did not say turns it around.
     nein = "Nein, wir sollten das Angebot für den Kunden in Hamburg nicht morgen früh per Post schicken."
-    assert zeitgleich(LANG, nein) == set()
+    assert zeitgleich(LANGER_SATZ, nein) == set()
     assert zeitgleich(nein, nein) == {1}
-    assert zeitgleich(LANG, LANG.replace("für den", "für keinen")) == set()
-    assert zeitgleich(LANG, LANG.replace("morgen", "nie morgen")) == set()  # no part of a word
+    assert zeitgleich(LANGER_SATZ, LANGER_SATZ.replace("für den", "für keinen")) == set()
+    assert zeitgleich(LANGER_SATZ, LANGER_SATZ.replace("morgen", "nie morgen")) == set()  # no part of a word
     # A word that differs by a Vorsilbe: übermorgen is not morgen, nor the other way round.
-    uebermorgen = LANG.replace("morgen", "übermorgen")
-    assert zeitgleich(LANG, uebermorgen) == set()
-    assert zeitgleich(uebermorgen, LANG) == set()
+    uebermorgen = LANGER_SATZ.replace("morgen", "übermorgen")
+    assert zeitgleich(LANGER_SATZ, uebermorgen) == set()
+    assert zeitgleich(uebermorgen, LANGER_SATZ) == set()
     wichtig = "Das Angebot für den Kunden in Hamburg ist wichtig und muss morgen früh raus."
     assert zeitgleich(wichtig, wichtig.replace("wichtig", "unwichtig")) == set()
     assert zeitgleich(wichtig.replace("wichtig", "unwichtig"), wichtig) == set()
@@ -1025,7 +1031,7 @@ def test_slips_of_the_recognition_in_an_echo_do_not_change_the_meaning():
         ("Post", "Posten"),
         ("schicken", "verschicken"),  # "ver" is no Vorsilbe of DOPPELT_VORSILBEN
     ):
-        assert zeitgleich(LANG, LANG.replace(gesagt, gehoert)) == {1}, gehoert
+        assert zeitgleich(LANGER_SATZ, LANGER_SATZ.replace(gesagt, gehoert)) == {1}, gehoert
     # A Vorsilbe in front of a short word is a slip, too: "nachdem" for "nach dem".
     termin = "Wir schicken das Angebot nach dem Termin mit dem Kunden."
     assert zeitgleich(termin, termin.replace("nach dem", "nachdem")) == {1}
@@ -1053,7 +1059,7 @@ def test_doppelte_ich_segmente_stay_stored_and_are_marked_in_the_api(tmp_path):
     }
     client, app = make_client(tmp_path, FakeTranscriber(segments_for=segments.__getitem__))
     besprechung_id = client.post("/api/besprechungen").json()["id"]
-    assert upload(client, besprechung_id, "eigene", 0, 0.0, EIGENE[0]).status_code == 202
+    assert upload(client, besprechung_id, "eigene", 0, 0.0, LANG).status_code == 202
     assert upload(client, besprechung_id, "gegenueber", 0, 5.0, GEGENUEBER[0]).status_code == 202
     client.post(f"/api/besprechungen/{besprechung_id}/beenden")
     app.state.besprechungen.wait_idle()
@@ -1118,3 +1124,585 @@ def test_doppelte_ich_segmente_of_a_two_hour_besprechung_are_quick():
     begonnen = time.perf_counter()
     assert doppelte_ich_segmente(segmente) == set()
     assert time.perf_counter() - begonnen < 3.0  # about 0.2 s; generous for slow machines
+
+
+# -- Unsichere segments ------------------------------------------------------------
+
+
+def test_a_loop_of_the_same_text_in_one_spur_is_unsicher_from_its_second_segment():
+    # Without any confidence values, as in a Transkript stored before they were.
+    schleife = [
+        ich(1.0, 2.0, "Danke."),
+        gegenueber(1.5, 3.0, "Gern geschehen."),
+        ich(2.0, 3.0, "danke"),  # case and punctuation do not count
+        ich(3.0, 4.0, "Danke …"),  # nor ellipses
+        gegenueber(3.5, 4.0, "Danke."),  # another Spur: neither part of the loop nor breaking it
+        ich(4.0, 5.0, "Danke..."),
+    ]
+    assert unsichere_segmente(schleife) == {2, 3, 5}
+    untertitel = "Untertitel im Auftrag des ZDF."
+    gemischt = [{"spur": "gemischt", "start": float(i), "end": i + 1.0, "text": untertitel} for i in range(3)]
+    assert unsichere_segmente(gemischt) == {1, 2}
+
+
+def test_a_repetition_shorter_than_a_loop_or_broken_by_another_text_stays():
+    assert unsichere_segmente([ich(1.0, 2.0, "Danke."), ich(2.0, 3.0, "Danke.")]) == set()
+    unterbrochen = [
+        ich(1.0, 2.0, "Danke."),
+        ich(2.0, 3.0, "Danke."),
+        ich(3.0, 4.0, "Bitte."),
+        ich(4.0, 5.0, "Danke."),
+    ]
+    assert unsichere_segmente(unterbrochen) == set()
+    # The same text in both Spuren is a matter of the doppelte Ich segments, not a loop.
+    beide = [ich(1.0, 2.0, "Danke."), gegenueber(1.1, 2.0, "Danke."), gegenueber(2.0, 3.0, "Danke.")]
+    assert unsichere_segmente(beide) == set()
+
+
+def mit(segment, **werte):
+    return {**segment, **werte}
+
+
+def test_a_segment_whose_text_repeats_itself_is_unsicher():
+    satz = ich(1.0, 4.0, SATZ)
+    assert unsichere_segmente([mit(satz, compression_ratio=2.41)]) == {0}
+    assert unsichere_segmente([mit(satz, compression_ratio=2.4)]) == set()  # the threshold itself stays
+    assert unsichere_segmente([mit(satz, compression_ratio=None), satz]) == set()
+
+
+def test_a_segment_without_speech_is_unsicher_only_when_the_recognition_is_unsure_too():
+    satz = ich(1.0, 4.0, SATZ)
+    assert unsichere_segmente([mit(satz, no_speech_prob=0.7, avg_logprob=-1.2)]) == {0}
+    # One of both is not enough: faster-whisper keeps such a segment, too.
+    assert unsichere_segmente([mit(satz, no_speech_prob=0.7, avg_logprob=-0.4)]) == set()
+    assert unsichere_segmente([mit(satz, no_speech_prob=0.3, avg_logprob=-1.2)]) == set()
+    assert unsichere_segmente([mit(satz, no_speech_prob=0.6, avg_logprob=-1.2)]) == set()
+    assert unsichere_segmente([mit(satz, no_speech_prob=0.7, avg_logprob=None)]) == set()
+
+
+def test_a_segment_that_starts_after_the_end_of_its_abschnitt_is_unsicher():
+    assert unsichere_segmente([mit(ich(60.5, 62.0, SATZ), abschnitt_ende=60.0)]) == {0}
+    # Reaching beyond the end, or starting right at it, is no reason.
+    assert unsichere_segmente([mit(ich(58.0, 62.0, SATZ), abschnitt_ende=60.0)]) == set()
+    assert unsichere_segmente([mit(ich(60.0, 62.0, SATZ), abschnitt_ende=60.0)]) == set()
+    # Without an envelope (not WAV) the end is unknown.
+    assert unsichere_segmente([mit(ich(60.5, 62.0, SATZ), abschnitt_ende=None)]) == set()
+
+
+def test_an_unsicheres_segment_is_never_doppelt_nor_makes_an_ich_segment_doppelt():
+    # The Gegenüber segment is made up: the Ich segment it would duplicate stays.
+    segmente = [mit(gegenueber(10.0, 14.0, SATZ), compression_ratio=3.0), ich(10.3, 14.2, SATZ)]
+    assert markieren(segmente) == ({0}, set())
+    # An Ich segment that is unsicher and an echo counts only as unsicher.
+    segmente = [gegenueber(10.0, 14.0, SATZ), mit(ich(10.3, 14.2, SATZ), compression_ratio=3.0)]
+    assert markieren(segmente) == ({1}, set())
+    # Counter-check: without the reason both rules see the echo.
+    assert markieren([gegenueber(10.0, 14.0, SATZ), ich(10.3, 14.2, SATZ)]) == (set(), {1})
+
+
+# 0.2 s of audio per Abschnitt (EIGENE, GEGENUEBER); confidence values as speaches reports them.
+UNSICHER_SEGMENTS = {
+    "eigene-00000.wav": (
+        Segment(0.0, 0.5, "Reicht über das Ende.", avg_logprob=-0.2, compression_ratio=1.2, no_speech_prob=0.01),
+        Segment(0.3, 1.0, "Beginnt nach dem Ende."),
+    ),
+    "gegenueber-00000.wav": (
+        Segment(0.0, 0.1, "Ja ja ja ja ja ja ja ja ja ja.", compression_ratio=3.1),
+        Segment(0.1, 0.2, "Hm.", avg_logprob=-1.4, no_speech_prob=0.9),
+    ),
+}
+
+
+def test_unsichere_segmente_stay_stored_and_are_marked_in_the_api_and_live(tmp_path):
+    client, app = make_client(tmp_path, FakeTranscriber(segments_for=UNSICHER_SEGMENTS.__getitem__))
+    pipeline = app.state.besprechungen
+    besprechung_id = client.post("/api/besprechungen").json()["id"]
+    assert upload(client, besprechung_id, "eigene", 0, 0.0, EIGENE[0]).status_code == 202
+    assert upload(client, besprechung_id, "gegenueber", 0, 0.0, GEGENUEBER[0]).status_code == 202
+    pipeline.wait_idle()
+    live = pipeline.live_transkript(besprechung_id)["segmente"]
+    assert [(s["text"], s["unsicher"]) for s in live] == [
+        ("Reicht über das Ende.", False),
+        ("Ja ja ja ja ja ja ja ja ja ja.", True),
+        ("Hm.", True),
+        ("Beginnt nach dem Ende.", True),
+    ]
+    client.post(f"/api/besprechungen/{besprechung_id}/beenden")
+    pipeline.wait_idle()
+
+    transkript = client.get(f"/api/besprechungen/{besprechung_id}/transkript").json()
+    assert transkript["segmente"] == live
+    assert set(transkript["segmente"][0]) == {"spur", "sprecher", "start", "end", "text", "doppelt", "unsicher"}
+    db = app.state.database
+    gespeichert = db.execute(
+        """SELECT t.text, t.avg_logprob, t.compression_ratio, t.no_speech_prob
+           FROM transkript_segmente t JOIN transkripte k ON k.id = t.transkript_id
+           WHERE k.besprechung_id = ? ORDER BY t.position""",
+        (besprechung_id,),
+    ).fetchall()
+    assert [tuple(row) for row in gespeichert] == [
+        ("Reicht über das Ende.", -0.2, 1.2, 0.01),
+        ("Ja ja ja ja ja ja ja ja ja ja.", None, 3.1, None),
+        ("Hm.", -1.4, None, 0.9),
+        ("Beginnt nach dem Ende.", None, None, None),
+    ]
+    assert db.execute(
+        "SELECT COUNT(*) FROM abschnitt_segmente WHERE compression_ratio = 3.1"
+    ).fetchone()[0] == 1
+
+
+def test_unsichere_are_found_once_per_transkript_and_the_doppelte_among_the_others(tmp_path, monkeypatch):
+    aufrufe = []
+    finden = besprechung_modul.unsichere_segmente
+    monkeypatch.setattr(
+        besprechung_modul,
+        "unsichere_segmente",
+        lambda segmente: aufrufe.append(len(segmente)) or finden(segmente),
+    )
+    # The Gegenüber says the sentence once, the recognition loops on the echo.
+    segments = {
+        "eigene-00000.wav": (Segment(0.1, 3.0, SATZ), Segment(3.0, 4.0, SATZ), Segment(4.0, 5.0, SATZ)),
+        "gegenueber-00000.wav": (Segment(0.0, 3.0, SATZ),),
+    }
+    client, app = make_client(tmp_path, FakeTranscriber(segments_for=segments.__getitem__))
+    besprechung_id = client.post("/api/besprechungen").json()["id"]
+    assert upload(client, besprechung_id, "eigene", 0, 0.0, LANG).status_code == 202
+    assert upload(client, besprechung_id, "gegenueber", 0, 0.0, LANG).status_code == 202
+    client.post(f"/api/besprechungen/{besprechung_id}/beenden")
+    app.state.besprechungen.wait_idle()
+
+    for _ in range(3):
+        transkript = client.get(f"/api/besprechungen/{besprechung_id}/transkript").json()
+        assert [(s["spur"], s["doppelt"], s["unsicher"]) for s in transkript["segmente"]] == [
+            ("gegenueber", False, False),
+            ("eigene", True, False),
+            ("eigene", False, True),
+            ("eigene", False, True),
+        ]
+    assert aufrufe == [4]  # a stored Transkript never changes
+    assert client.delete(f"/api/besprechungen/{besprechung_id}").status_code == 204
+    assert app.state.besprechungen._unsichere == {}
+
+
+# The tables as they were before the confidence values were stored.
+ALTES_SCHEMA = _SCHEMA.replace(",\n    avg_logprob REAL,\n    compression_ratio REAL,\n    no_speech_prob REAL", "")
+
+
+def test_an_existing_database_gets_the_confidence_columns_and_its_transkripte_lose_their_loops(tmp_path):
+    pfad = tmp_path / "data" / "engine.sqlite3"
+    alt = open_database(pfad)
+    alt.executescript(ALTES_SCHEMA)
+    assert "avg_logprob" not in {row["name"] for row in alt.execute("PRAGMA table_info(transkript_segmente)")}
+    besprechung_id = "0" * 32
+    with alt:
+        alt.execute("INSERT INTO users (id, name) VALUES (?, 'Standardbenutzer')", (DEFAULT_USER_ID,))
+        alt.execute(
+            "INSERT INTO besprechungen (id, user_id, status) VALUES (?, ?, 'fertig')",
+            (besprechung_id, DEFAULT_USER_ID),
+        )
+        eigene = alt.execute(
+            "INSERT INTO spuren (besprechung_id, art) VALUES (?, 'eigene')", (besprechung_id,)
+        ).lastrowid
+        gegenueber_spur = alt.execute(
+            "INSERT INTO spuren (besprechung_id, art) VALUES (?, 'gegenueber')", (besprechung_id,)
+        ).lastrowid
+        transkript_id = alt.execute(
+            "INSERT INTO transkripte (besprechung_id) VALUES (?)", (besprechung_id,)
+        ).lastrowid
+        alt.executemany(
+            """INSERT INTO transkript_segmente (transkript_id, position, spur_id, sprecher, start, end, text)
+               VALUES (?, ?, ?, ?, ?, ?, ?)""",
+            [
+                (transkript_id, 0, eigene, "Ich", 1.0, 2.0, "Vielen Dank."),
+                (transkript_id, 1, gegenueber_spur, "Gegenüber", 1.5, 3.0, "Gern."),
+                (transkript_id, 2, eigene, "Ich", 2.0, 3.0, "Vielen Dank."),
+                (transkript_id, 3, eigene, "Ich", 3.0, 4.0, "Vielen Dank!"),
+            ],
+        )
+    alt.close()
+
+    client, app = make_client(tmp_path, database_path=pfad)
+    db = app.state.database
+    for table in ("abschnitt_segmente", "transkript_segmente"):
+        spalten = {row["name"] for row in db.execute(f"PRAGMA table_info({table})")}
+        assert {"avg_logprob", "compression_ratio", "no_speech_prob"} <= spalten, table
+    assert db.execute(
+        """SELECT COUNT(*) FROM transkript_segmente
+           WHERE avg_logprob IS NULL AND compression_ratio IS NULL AND no_speech_prob IS NULL"""
+    ).fetchone()[0] == 4
+    initialize_database(db)  # a second start changes nothing
+
+    transkript = client.get(f"/api/besprechungen/{besprechung_id}/transkript").json()
+    assert [(s["text"], s["unsicher"]) for s in transkript["segmente"]] == [
+        ("Vielen Dank.", False),
+        ("Gern.", False),
+        ("Vielen Dank.", True),
+        ("Vielen Dank!", True),
+    ]
+    assert db.execute("SELECT COUNT(*) FROM transkript_segmente").fetchone()[0] == 4  # nothing deleted
+
+
+# -- Audio-Aufbewahrung --------------------------------------------------------
+
+
+def fertig_mit_audio(tmp_path, tage=7):
+    client, app = make_client(tmp_path, audio_aufbewahrung_tage=tage)
+    besprechung_id = client.post("/api/besprechungen").json()["id"]
+    upload_fixture(client, besprechung_id)
+    client.post(f"/api/besprechungen/{besprechung_id}/beenden")
+    app.state.besprechungen.wait_idle()
+    return client, app, besprechung_id, tmp_path / "data" / "audio" / besprechung_id
+
+
+def fertig_am(app, besprechung_id) -> datetime:
+    row = app.state.database.execute(
+        "SELECT transkript_fertig_am FROM besprechungen WHERE id = ?", (besprechung_id,)
+    ).fetchone()
+    return datetime.strptime(row[0], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+
+
+def test_audio_is_kept_until_the_retention_is_over(tmp_path):
+    client, app, besprechung_id, audio_dir = fertig_mit_audio(tmp_path)
+    pipeline = app.state.besprechungen
+    fertig = fertig_am(app, besprechung_id)
+
+    assert client.get(f"/api/besprechungen/{besprechung_id}").json()["status"] == "fertig"
+    assert sorted(path.name for path in audio_dir.iterdir()) == sorted(SEGMENTS)
+    assert pipeline.audio_bis(besprechung_id) == (fertig + timedelta(days=7)).strftime(
+        "%Y-%m-%dT%H:%M:%SZ"
+    )
+
+    with app.state.database_lock:
+        pipeline.audio_aufraeumen(fertig + timedelta(days=7) - timedelta(seconds=1))
+    assert audio_dir.exists()
+
+    with app.state.database_lock:
+        pipeline.audio_aufraeumen(fertig + timedelta(days=7))
+    assert not audio_dir.exists()
+    assert pipeline.audio_bis(besprechung_id) is None
+    files = app.state.database.execute("SELECT datei FROM abschnitte").fetchall()
+    assert [row["datei"] for row in files] == [None] * 4
+    assert client.get(f"/api/besprechungen/{besprechung_id}/transkript").status_code == 200
+
+
+def test_retention_of_zero_deletes_the_audio_at_once(tmp_path):
+    client, app, besprechung_id, audio_dir = fertig_mit_audio(tmp_path, tage=0)
+
+    assert not audio_dir.exists()
+    assert app.state.besprechungen.audio_bis(besprechung_id) is None
+
+
+def test_loeschen_and_abbrechen_delete_kept_audio_at_once(tmp_path):
+    client, app, besprechung_id, audio_dir = fertig_mit_audio(tmp_path)
+    assert audio_dir.exists()
+    assert client.delete(f"/api/besprechungen/{besprechung_id}").status_code == 204
+    assert not audio_dir.exists()
+
+    other = client.post("/api/besprechungen").json()["id"]
+    upload(client, other, "eigene", 0, 0.0, EIGENE[0])
+    app.state.besprechungen.wait_idle()
+    assert client.post(f"/api/besprechungen/{other}/abbrechen").status_code == 200
+    assert not (tmp_path / "data" / "audio" / other).exists()
+
+
+def test_cleanup_on_start_removes_audio_past_retention_and_of_deleted_besprechungen(tmp_path):
+    client, app, besprechung_id, audio_dir = fertig_mit_audio(tmp_path)
+    fertig = fertig_am(app, besprechung_id)
+    orphan = audio_dir.parent / uuid.uuid4().hex
+    orphan.mkdir()
+    (orphan / "eigene-00000.wav").write_bytes(b"x")
+    pipeline = app.state.besprechungen
+
+    def started(jetzt):
+        neu = besprechung_modul.BesprechungPipeline(
+            app.state.database, app.state.database_lock, FakeTranscriber(), audio_dir.parent,
+            language="de", user_id=app.state.user_id, audio_aufbewahrung_tage=7,
+            aufraeum_intervall=3600, clock=lambda: jetzt,
+        )
+        neu.start()
+        neu.close()
+
+    started(fertig + timedelta(days=6))
+    assert audio_dir.exists() and not orphan.exists()
+    started(fertig + timedelta(days=8))
+    assert not audio_dir.exists()
+    assert pipeline.audio_bis(besprechung_id) is None
+
+
+def test_periodic_cleanup_runs_without_waiting_an_hour(tmp_path):
+    client, app, besprechung_id, audio_dir = fertig_mit_audio(tmp_path)
+    fertig = fertig_am(app, besprechung_id)
+    jetzt = [fertig + timedelta(days=1)]
+    neu = besprechung_modul.BesprechungPipeline(
+        app.state.database, app.state.database_lock, FakeTranscriber(), audio_dir.parent,
+        language="de", user_id=app.state.user_id, audio_aufbewahrung_tage=7,
+        aufraeum_intervall=0.01, clock=lambda: jetzt[0],
+    )
+    neu.start()
+    try:
+        time.sleep(0.1)
+        assert audio_dir.exists()
+        jetzt[0] = fertig + timedelta(days=8)
+        for _ in range(500):
+            if not audio_dir.exists():
+                break
+            time.sleep(0.01)
+        assert not audio_dir.exists()
+    finally:
+        neu.close()
+
+
+def test_config_reads_audio_aufbewahrung_tage():
+    assert EngineConfig.from_env({}).audio_aufbewahrung_tage == 7
+    assert EngineConfig.from_env({"VOXA_AUDIO_AUFBEWAHRUNG_TAGE": "0"}).audio_aufbewahrung_tage == 0
+    assert EngineConfig.from_env({"VOXA_AUDIO_AUFBEWAHRUNG_TAGE": "30"}).audio_aufbewahrung_tage == 30
+
+
+# -- Neu transkribieren --------------------------------------------------------
+
+
+class AnhaltenderTranscriber(FakeTranscriber):
+    """Waits in each call until `weiter` is set, so a test can look at the state in between."""
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.weiter = threading.Event()
+        self.weiter.set()
+        self.wartet = threading.Event()
+
+    def transcribe(self, audio, filename, *, language, prompt):
+        self.wartet.set()
+        assert self.weiter.wait(10)
+        return super().transcribe(audio, filename, language=language, prompt=prompt)
+
+
+def neu_fixture(tmp_path, texte, tage=7):
+    """A `fertig` Besprechung of two 10 s Abschnitte whose segments come from `texte` (changeable)."""
+    fake = AnhaltenderTranscriber(segments_for=lambda name: texte[name])
+    client, app = make_client(tmp_path, fake, audio_aufbewahrung_tage=tage)
+    besprechung_id = client.post("/api/besprechungen", json={"titel": "Abstimmung"}).json()["id"]
+    assert upload(client, besprechung_id, "eigene", 0, 0.0, LANG).status_code == 202
+    assert upload(client, besprechung_id, "gegenueber", 0, 0.0, LANG).status_code == 202
+    client.post(f"/api/besprechungen/{besprechung_id}/beenden")
+    app.state.besprechungen.wait_idle()
+    assert client.get(f"/api/besprechungen/{besprechung_id}").json()["status"] == "fertig"
+    return client, app, fake, besprechung_id
+
+
+def markiert(client, besprechung_id) -> list[tuple]:
+    transkript = client.get(f"/api/besprechungen/{besprechung_id}/transkript").json()
+    return [(s["sprecher"], s["text"], s["doppelt"], s["unsicher"]) for s in transkript["segmente"]]
+
+
+def angehalten(fake):
+    """The next transcription waits until `fake.weiter` is set again."""
+    fake.weiter.clear()
+    fake.wartet.clear()
+
+
+ALT = {
+    "eigene-00000.wav": (Segment(1.0, 3.0, "Wir treffen uns morgen früh."),),
+    "gegenueber-00000.wav": (Segment(1.0, 3.0, "Wir treffen uns morgen früh."),),
+}
+NEU = {
+    "eigene-00000.wav": (Segment(1.0, 3.0, "Ich nehme Kubernetes dafür."),),
+    "gegenueber-00000.wav": (
+        Segment(1.0, 3.0, "Wir treffen uns morgen früh."),
+        Segment(12.0, 13.0, "Untertitel im Auftrag des ZDF."),  # after the 10 s of audio
+    ),
+}
+
+
+def test_neu_transkribieren_replaces_the_transkript_with_current_fachbegriffe_and_marks(tmp_path):
+    texte = dict(ALT)
+    client, app, fake, besprechung_id = neu_fixture(tmp_path, texte)
+    basis = f"/api/besprechungen/{besprechung_id}"
+    # Reading the old Transkript caches its marks.
+    assert markiert(client, besprechung_id) == [
+        ("Ich", "Wir treffen uns morgen früh.", True, False),
+        ("Gegenüber", "Wir treffen uns morgen früh.", False, False),
+    ]
+    client.put("/api/fachbegriffe", json={"fachbegriffe": ["Kubernetes", "Speaches"]})
+    texte.update(NEU)
+    with app.state.database_lock, app.state.database:
+        app.state.database.execute(
+            "UPDATE besprechungen SET transkript_fertig_am = '2026-01-01T00:00:00Z' WHERE id = ?",
+            (besprechung_id,),
+        )
+    fake.calls.clear()
+
+    response = client.post(f"{basis}/neu-transkribieren")
+    assert response.status_code == 202
+    assert response.json()["status"] == "wird_transkribiert"
+    app.state.besprechungen.wait_idle()
+
+    state = client.get(basis).json()
+    assert state["status"] == "fertig" and state["fehlergrund"] is None
+    assert state["titel"] == "Abstimmung"
+    assert state["abschnitte_transkribiert"] == 2
+    assert [call.prompt for call in fake.calls] == ["Kubernetes, Speaches"] * 2
+    # The new Transkript with its own marks: the cached ones of the old Transkript are gone.
+    assert markiert(client, besprechung_id) == [
+        ("Ich", "Ich nehme Kubernetes dafür.", False, False),
+        ("Gegenüber", "Wir treffen uns morgen früh.", False, False),
+        ("Gegenüber", "Untertitel im Auftrag des ZDF.", False, True),
+    ]
+    with app.state.database_lock:
+        assert app.state.database.execute("SELECT COUNT(*) FROM transkripte").fetchone()[0] == 1
+    treffer = client.get("/api/besprechungen", params={"q": "Kubernetes"}).json()["besprechungen"]
+    assert [b["id"] for b in treffer] == [besprechung_id]
+    # The retention starts again with the new Transkript.
+    assert state["transkript_fertig_am"] > "2026-01-01T00:00:00Z"
+    assert app.state.besprechungen.audio_bis(besprechung_id) is not None
+
+
+def test_neu_transkribieren_keeps_the_old_transkript_readable_and_the_audio_until_done(tmp_path):
+    texte = dict(ALT)
+    client, app, fake, besprechung_id = neu_fixture(tmp_path, texte)
+    basis = f"/api/besprechungen/{besprechung_id}"
+    pipeline = app.state.besprechungen
+    alt = markiert(client, besprechung_id)
+    audio_dir = tmp_path / "data" / "audio" / besprechung_id
+    texte.update(NEU)
+    angehalten(fake)
+
+    assert client.post(f"{basis}/neu-transkribieren").status_code == 202
+    try:
+        assert fake.wartet.wait(10)  # the worker hangs in the first Abschnitt
+        state = client.get(basis).json()
+        assert state["status"] == "wird_transkribiert"
+        assert state["abschnitte_transkribiert"] == 0 and state["abschnitte_eingegangen"] == 2
+        assert markiert(client, besprechung_id) == alt
+        assert pipeline.live_transkript(besprechung_id)["segmente"] == []
+        # A second request and Verwerfen are refused; the cleanup, far past the retention, keeps the audio.
+        assert client.post(f"{basis}/neu-transkribieren").status_code == 409
+        assert client.post(f"{basis}/abbrechen").status_code == 409
+        with app.state.database_lock:
+            pipeline.audio_aufraeumen(datetime.now(timezone.utc) + timedelta(days=365))
+        assert sorted(path.name for path in audio_dir.iterdir()) == sorted(ALT)
+    finally:
+        fake.weiter.set()
+    pipeline.wait_idle()
+
+    assert client.get(basis).json()["status"] == "fertig"
+    assert markiert(client, besprechung_id)[0][1] == "Ich nehme Kubernetes dafür."
+
+
+def test_live_transkript_of_neu_transkribieren_is_not_the_one_of_the_first_run(tmp_path):
+    texte = dict(ALT)
+    client, app, fake, besprechung_id = neu_fixture(tmp_path, texte)
+    pipeline = app.state.besprechungen
+    # The live Transkript of the first run, cached under 2 transcribed Abschnitte.
+    with app.state.database_lock, app.state.database:
+        app.state.database.execute(
+            "UPDATE besprechungen SET status = 'wird_transkribiert' WHERE id = ?", (besprechung_id,)
+        )
+    assert pipeline.live_transkript(besprechung_id)["abschnitte_transkribiert"] == 2
+    with app.state.database_lock, app.state.database:
+        app.state.database.execute(
+            "UPDATE besprechungen SET status = 'fertig' WHERE id = ?", (besprechung_id,)
+        )
+    texte.update(NEU)
+
+    assert client.post(f"/api/besprechungen/{besprechung_id}/neu-transkribieren").status_code == 202
+    pipeline.wait_idle()
+    with app.state.database_lock, app.state.database:
+        app.state.database.execute(
+            "UPDATE besprechungen SET status = 'wird_transkribiert' WHERE id = ?", (besprechung_id,)
+        )
+    # Again at 2 transcribed Abschnitte: the segments of the new run.
+    live = pipeline.live_transkript(besprechung_id)
+    assert live["abschnitte_transkribiert"] == 2
+    assert live["segmente"][0]["text"] == "Ich nehme Kubernetes dafür."
+
+
+def test_neu_transkribieren_is_refused_without_audio_or_unless_fertig(tmp_path):
+    client, app, fake, besprechung_id = neu_fixture(tmp_path, dict(ALT), tage=0)
+    response = client.post(f"/api/besprechungen/{besprechung_id}/neu-transkribieren")
+    assert response.status_code == 409 and "Audio" in response.json()["detail"]
+
+    laeuft = client.post("/api/besprechungen").json()["id"]
+    upload(client, laeuft, "eigene", 0, 0.0, LANG)
+    app.state.besprechungen.wait_idle()
+    assert client.post(f"/api/besprechungen/{laeuft}/neu-transkribieren").status_code == 409
+    client.post(f"/api/besprechungen/{laeuft}/abbrechen")
+    assert client.post(f"/api/besprechungen/{laeuft}/neu-transkribieren").status_code == 409
+    assert client.post(f"/api/besprechungen/{uuid.uuid4().hex}/neu-transkribieren").status_code == 404
+
+
+def test_neu_transkribieren_after_the_retention_is_refused(tmp_path):
+    client, app, fake, besprechung_id = neu_fixture(tmp_path, dict(ALT))
+    with app.state.database_lock:
+        app.state.besprechungen.audio_aufraeumen(datetime.now(timezone.utc) + timedelta(days=8))
+    response = client.post(f"/api/besprechungen/{besprechung_id}/neu-transkribieren")
+    assert response.status_code == 409
+
+
+def test_failed_neu_transkribieren_keeps_the_old_transkript_and_says_why(tmp_path):
+    texte = dict(ALT)
+    client, app, fake, besprechung_id = neu_fixture(tmp_path, texte)
+    basis = f"/api/besprechungen/{besprechung_id}"
+    alt = markiert(client, besprechung_id)
+    vorher = client.get(basis).json()
+    texte.update(NEU)
+    fake.reachable = False
+
+    assert client.post(f"{basis}/neu-transkribieren").status_code == 202
+    app.state.besprechungen.wait_idle()
+
+    # Back to `fertig` with the old Transkript and its retention, the reason as a hint.
+    state = client.get(basis).json()
+    assert state["status"] == "fertig"
+    assert "offline" in state["fehlergrund"]
+    assert state["abschnitte_fehler"] == 2
+    assert state["transkript_fertig_am"] == vorher["transkript_fertig_am"]
+    assert markiert(client, besprechung_id) == alt
+    assert app.state.besprechungen.audio_bis(besprechung_id) is not None
+
+    # The audio is still there: it can be tried again.
+    fake.reachable = True
+    assert client.post(f"{basis}/neu-transkribieren").status_code == 202
+    app.state.besprechungen.wait_idle()
+    state = client.get(basis).json()
+    assert state["status"] == "fertig" and state["fehlergrund"] is None
+    assert markiert(client, besprechung_id)[0][1] == "Ich nehme Kubernetes dafür."
+
+
+def test_loeschen_during_neu_transkribieren_deletes_everything(tmp_path):
+    client, app, fake, besprechung_id = neu_fixture(tmp_path, dict(ALT))
+    angehalten(fake)
+    assert client.post(f"/api/besprechungen/{besprechung_id}/neu-transkribieren").status_code == 202
+    try:
+        assert fake.wartet.wait(10)
+        assert client.delete(f"/api/besprechungen/{besprechung_id}").status_code == 204
+    finally:
+        fake.weiter.set()
+    app.state.besprechungen.wait_idle()
+
+    assert client.get(f"/api/besprechungen/{besprechung_id}").status_code == 404
+    assert not (tmp_path / "data" / "audio" / besprechung_id).exists()
+    with app.state.database_lock:
+        for table in ("transkripte", "transkript_segmente", "abschnitte", "abschnitt_segmente"):
+            assert app.state.database.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 0
+
+
+def test_neu_transkribieren_resumes_after_a_restart(tmp_path):
+    texte = dict(ALT)
+    client, app, fake, besprechung_id = neu_fixture(tmp_path, texte)
+    pipeline = app.state.besprechungen
+    texte.update(NEU)
+    pipeline.close()  # the engine stops before the worker takes the jobs
+    pipeline.neu_transkribieren(besprechung_id)
+
+    neu = besprechung_modul.BesprechungPipeline(
+        app.state.database, app.state.database_lock, FakeTranscriber(segments_for=texte.__getitem__),
+        tmp_path / "data" / "audio", language="de", user_id=app.state.user_id,
+        audio_aufbewahrung_tage=7,
+    )
+    neu.start()
+    try:
+        neu.wait_idle()
+        assert neu.abrufen(besprechung_id)["status"] == "fertig"
+        assert neu.transkript(besprechung_id)["segmente"][0]["text"] == "Ich nehme Kubernetes dafür."
+    finally:
+        neu.close()

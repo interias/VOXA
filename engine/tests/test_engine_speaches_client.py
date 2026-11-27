@@ -79,6 +79,36 @@ def test_transcribe_sends_openai_multipart_request_and_parses_segments():
     assert result.duration == 3.2
 
 
+def test_transcribe_reads_the_confidence_values_of_each_segment():
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "text": "Hallo. Danke.",
+                "segments": [
+                    {
+                        "start": 0.0,
+                        "end": 1.0,
+                        "text": " Hallo.",
+                        "avg_logprob": -0.25,
+                        "compression_ratio": 1.1,
+                        "no_speech_prob": 0.02,
+                    },
+                    # A server that does not report them: no values, not zero.
+                    {"start": 1.0, "end": 2.0, "text": " Danke."},
+                ],
+            },
+        )
+
+    result = make_transcriber(handler).transcribe(b"RIFFfake", "a.wav", language="de", prompt="")
+
+    assert result.segments == (
+        Segment(0.0, 1.0, "Hallo.", avg_logprob=-0.25, compression_ratio=1.1, no_speech_prob=0.02),
+        Segment(1.0, 2.0, "Danke."),
+    )
+    assert result.segments[1].compression_ratio is None
+
+
 def test_transcribe_omits_empty_prompt():
     captured: list[httpx.Request] = []
 

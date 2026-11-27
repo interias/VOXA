@@ -1,7 +1,7 @@
 // Runs static/voxa.js against a small fake DOM and reports what it did as JSON.
 // Used by test_engine_web.py (live Transkript): node live_harness.js <voxa.js> <scenario.json>
 // scenario.json: {"start": html, "fragmente": [html, ...], "scroll": 400, "gemerkt": null | "123", "phasen": [...],
-//                 "suche": "?doppelte=zeigen" (optional)}
+//                 "suche": "?doppelte=zeigen&unsichere=zeigen" (optional)}
 // The rows of the live area are laid out 50 px apart from 300 px on, so the script can follow them.
 "use strict";
 const fs = require("fs");
@@ -22,7 +22,7 @@ function entschluesseln(text) {
     .replace(/&gt;/g, ">").replace(/&amp;/g, "&");
 }
 
-const ZEILE = /<div class="zeile(?: zeile--doppelt)?"( hidden)?><span class="zeit mono">(.*?)<\/span>(.*?)(?=<div class="zeile|<\/section>)/gs;
+const ZEILE = /<div class="zeile(?: zeile--doppelt)?(?: zeile--unsicher)?"( hidden)?><span class="zeit mono">(.*?)<\/span>(.*?)(?=<div class="zeile|<\/section>)/gs;
 
 function zeilenAus(html) {
   return Array.from(html.matchAll(ZEILE)).map(function (treffer, index) {
@@ -208,6 +208,7 @@ async function lauf() {
     protokoll.nachZeilen = {
       fetches: protokoll.fetches.slice(), bereich: stand.bereich.dataset.transkribiert,
       scrollTo: protokoll.scrollTo.slice(), neuGeladen: protokoll.neuGeladen,
+      zeilen: stand.bereich.zeilen.map(function (z) { return z.textContent; }),
     };
   }
   if (phasen.includes("fertig")) {

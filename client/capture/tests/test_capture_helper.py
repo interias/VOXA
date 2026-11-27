@@ -2,7 +2,10 @@
 
 Covers what runs without real audio: the csc build, the read-only device
 list, the WAV header repair on synthetic files, argument errors and the
-recording loop with device-less silent tracks (SilentTracksDriver.cs). No device is recorded and nothing is played.
+recording loop with device-less silent tracks (SilentTracksDriver.cs), the
+pause cut with a synthetic signal (SyntheticTrackDriver.cs) and the echo
+cancellation of the Eigene Spur with synthetic scenes through the real DSP
+(EchoTracksDriver.cs, ADR 0006). No device is recorded and nothing is played.
 """
 
 from __future__ import annotations
@@ -164,6 +167,7 @@ def test_argument_errors(exe: Path, tmp_path: Path) -> None:
         ["record", "--out", out, "--gegenueber", "device", "--section-seconds", "abc"],
         ["record", "--out", out, "--gegenueber", "device", "--section-seconds", "0.000001"],
         ["record", "--out", out, "--gegenueber", "device", "--volume", "3"],
+        ["record", "--out", out, "--gegenueber", "device", "--aec", "maybe"],
         ["record", "stray", "--out", out, "--gegenueber", "device"],
         ["repair"],
     ]
@@ -196,14 +200,18 @@ def test_unusable_output_directory(exe: Path, tmp_path: Path) -> None:
 CSC = Path(r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe")
 
 
-@pytest.fixture(scope="module")
-def silent_driver(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    out = tmp_path_factory.mktemp("driver") / "SilentTracksDriver.exe"
-    sources = sorted(str(p) for p in CAPTURE.glob("*.cs")) + [str(CAPTURE / "tests" / "SilentTracksDriver.cs")]
-    result = subprocess.run([str(CSC), "-nologo", "-platform:x64", "-main:VoxaCapture.Tests.SilentTracksDriver",
+def build_driver(name: str, tmp_path_factory: pytest.TempPathFactory) -> Path:
+    out = tmp_path_factory.mktemp("driver") / f"{name}.exe"
+    sources = sorted(str(p) for p in CAPTURE.glob("*.cs")) + [str(CAPTURE / "tests" / f"{name}.cs")]
+    result = subprocess.run([str(CSC), "-nologo", "-platform:x64", f"-main:VoxaCapture.Tests.{name}",
                              f"-out:{out}", *sources], capture_output=True, text=True, timeout=300)
     assert result.returncode == 0, result.stdout + result.stderr
     return out
+
+
+@pytest.fixture(scope="module")
+def silent_driver(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    return build_driver("SilentTracksDriver", tmp_path_factory)
 
 
 def start_driver(driver: Path, out: Path) -> subprocess.Popen:
@@ -215,10 +223,12 @@ def events_of(stdout: bytes) -> list[dict]:
     return [json.loads(line) for line in stdout.decode("utf-8").splitlines() if line.strip()]
 
 
-def test_recording_loop_writes_sections_on_the_grid(silent_driver: Path, tmp_path: Path) -> None:
+def test_recording_loop_writes_gapless_sections(silent_driver: Path, tmp_path: Path) -> None:
+    # N = 1: the pause search runs from 0.5 to 1.5 s (M = N / 2); silence has
+    # no quieter spot, so every section is cut at the latest point, 1.5 s
     proc = start_driver(silent_driver, tmp_path)
     try:
-        time.sleep(2.5)
+        time.sleep(3.6)
         out, err = proc.communicate(b"stop\n", timeout=30)
     finally:
         proc.kill()
@@ -232,8 +242,8 @@ def test_recording_loop_writes_sections_on_the_grid(silent_driver: Path, tmp_pat
         assert [s["index"] for s in sections] == list(range(len(sections)))
         assert len(sections) == 3
         for s in sections[:-1]:
-            assert s["duration_seconds"] == 1.0 and s["frames"] == rate
-        assert [s["start_seconds"] for s in sections] == [0.0, 1.0, 2.0]
+            assert s["duration_seconds"] == 1.5 and s["frames"] == rate * 3 // 2
+        assert [s["start_seconds"] for s in sections] == [0.0, 1.5, 3.0]
         total = sum(s["frames"] for s in sections)
         assert abs(total - wall * rate) <= 1  # length = wall clock
         for s in sections:
@@ -245,7 +255,7 @@ def test_recording_loop_writes_sections_on_the_grid(silent_driver: Path, tmp_pat
 @pytest.mark.parametrize("when", ["during_recording", "at_stop"])
 def test_output_failure_stops_the_recording_with_exit_4(silent_driver: Path, tmp_path: Path, when: str) -> None:
     # a directory with the name of the first finished section makes the rename fail:
-    # at the 1 s section boundary, or when the open section is closed by an immediate EOF
+    # at the first cut (1.5 s), or when the open section is closed by an immediate EOF
     (tmp_path / "eigene-00000.wav").mkdir()
     proc = start_driver(silent_driver, tmp_path)
     try:
@@ -266,10 +276,302 @@ def test_output_failure_stops_the_recording_with_exit_4(silent_driver: Path, tmp
     assert "\r" not in errors[0]["message"] and "\n" not in errors[0]["message"]
     assert events[-1]["event"] == "beendet" and events[-1]["exit_code"] == 4
     if when == "during_recording":
-        assert events[-1]["wall_seconds"] >= 1.0  # ended by the failure at the boundary
+        assert events[-1]["wall_seconds"] >= 1.5  # ended by the failure at the first cut
     assert b"Unhandled" not in err
     assert (tmp_path / "eigene-00000.wav.part").is_file()  # left for repair
     finished = [e for e in events if e["event"] == "abschnitt"]
     assert all(e["track"] == "gegenueber" for e in finished) and finished
     for e in finished:
         assert Path(e["file"]).is_file()
+
+
+# ------------------------------------------- pause cut with synthetic audio
+
+@pytest.fixture(scope="module")
+def synthetic_driver(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    return build_driver("SyntheticTrackDriver", tmp_path_factory)
+
+
+def synthetic_signal(rate: int, seconds: float, pause_start: float | None, pause_seconds: float) -> bytes:
+    """The signal of SyntheticTrackDriver.cs: 400 Hz triangle tone, silent in the pause."""
+    period = rate // 400
+    tone = [(abs(2 * p - period) - period // 2) * (16000 // period) for p in range(period)]
+    total = round(seconds * rate)
+    samples = [tone[i % period] for i in range(total)]
+    if pause_start is not None:
+        start = round(pause_start * rate)
+        samples[start:start + round(pause_seconds * rate)] = [0] * round(pause_seconds * rate)
+    return struct.pack(f"<{total}h", *samples)
+
+
+def run_synthetic(driver: Path, out: Path, rate: int, seconds: float,
+                  pause_start: float | None = None, pause_seconds: float = 0.0) -> list[dict]:
+    args = [str(driver), str(out), str(rate), "60", str(seconds)]
+    if pause_start is not None:
+        args += [str(pause_start), str(pause_seconds)]
+    result = subprocess.run(args, capture_output=True, timeout=60)
+    assert result.returncode == 0, result.stderr.decode(errors="replace")
+    sections = [e for e in events_of(result.stdout) if e["event"] == "abschnitt"]
+    # gapless: each section starts after the frames before it, to the frame, and
+    # the files joined are exactly the recorded signal
+    assert [s["index"] for s in sections] == list(range(len(sections)))
+    before = 0
+    joined = b""
+    for s in sections:
+        assert s["start_seconds"] == pytest.approx(before / rate, abs=1e-6)
+        assert s["duration_seconds"] == pytest.approx(s["frames"] / rate, abs=1e-6)
+        got_rate, data = read_wav(Path(s["file"]))
+        assert got_rate == rate and len(data) == 2 * s["frames"]
+        joined += data
+        before += s["frames"]
+    assert before == round(seconds * rate)
+    assert sum(s["duration_seconds"] for s in sections) == pytest.approx(seconds, abs=1e-5)
+    assert joined == synthetic_signal(rate, seconds, pause_start, pause_seconds)
+    assert not list(out.glob("*.part"))
+    return sections
+
+
+def test_pause_cut_lands_in_the_pause(synthetic_driver: Path, tmp_path: Path) -> None:
+    # 0.6 s of silence at 55 s: the quietest 300 ms window lies inside it, and
+    # of the equally silent ones the latest, centred at 55.45 s, is taken
+    rate = 16000
+    sections = run_synthetic(synthetic_driver, tmp_path, rate, 130.0, 55.0, 0.6)
+    assert 55.15 <= sections[1]["start_seconds"] <= 55.45  # the whole window is silent
+    # the second section has no pause: cut at its latest point, 70 s after its start
+    assert [s["frames"] for s in sections] == [round(55.45 * rate), 70 * rate, round(4.55 * rate)]
+
+
+def test_pause_cut_ignores_a_pause_before_50_seconds(synthetic_driver: Path, tmp_path: Path) -> None:
+    # the pause at 45 s lies before the search range: the steady tone after it is cut at 70 s
+    rate = 16000
+    sections = run_synthetic(synthetic_driver, tmp_path, rate, 80.0, 45.0, 2.0)
+    assert [s["frames"] for s in sections] == [70 * rate, 10 * rate]
+
+
+@pytest.mark.parametrize("blocked, parts", [
+    ("eigene-00001.wav.part", [70.15]),     # next .part not creatable: the old one keeps the tail
+    ("eigene-00000.wav", [70.0, 0.15]),     # old one not renamable: the tail is already in the next
+])
+def test_pause_cut_failure_loses_nothing(synthetic_driver: Path, tmp_path: Path, blocked: str,
+                                         parts: list[float]) -> None:
+    # a directory in the way makes the cut at 70 s fail; the .part files left
+    # behind hold every frame up to the cut search end (70.15 s)
+    rate = 16000
+    (tmp_path / blocked).mkdir()
+    result = subprocess.run([str(synthetic_driver), str(tmp_path), str(rate), "60", "80"],
+                            capture_output=True, timeout=60)
+    assert result.returncode == 4, result.stderr.decode(errors="replace")
+    assert not [e for e in events_of(result.stdout) if e["event"] == "abschnitt"]
+    files = [tmp_path / f"eigene-{i:05d}.wav.part" for i in range(len(parts))]
+    data = [f.read_bytes()[44:] for f in files]
+    assert [len(d) for d in data] == [2 * round(p * rate) for p in parts]
+    assert b"".join(data) == synthetic_signal(rate, 70.15, None, 0.0)
+
+
+def test_pause_cut_of_a_steady_tone_is_at_70_seconds(synthetic_driver: Path, tmp_path: Path) -> None:
+    rate = 48000
+    sections = run_synthetic(synthetic_driver, tmp_path, rate, 150.0)
+    assert [s["start_seconds"] for s in sections] == [0.0, 70.0, 140.0]
+    assert [s["frames"] for s in sections] == [70 * rate, 70 * rate, 10 * rate]
+
+
+# ------------------------------------------- echo cancellation (ADR 0006)
+
+AEC_SECTION = {"erle_db", "windows", "bypassed_seconds"}
+AEC_SUMMARY = {"erle_db", "windows", "delay_ms", "drift_ms_per_min", "delay_jumps", "restarts", "failed_at_seconds"}
+
+
+@pytest.fixture(scope="module")
+def echo_driver(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    return build_driver("EchoTracksDriver", tmp_path_factory)
+
+
+def run_echo(driver: Path, out: Path, scenario: str, *args: object) -> tuple[list[dict], dict]:
+    """Runs a scene of EchoTracksDriver.cs (sections of N = 10 s, so the pause cut
+    runs between 5 and 15 s) and checks what holds for every scene: both tracks
+    gapless, start_seconds to the frame, files as reported, length = scene."""
+    result = subprocess.run([str(driver), str(out), scenario, *map(str, args)], capture_output=True, timeout=120)
+    assert result.returncode == 0, result.stderr.decode(errors="replace")
+    events = events_of(result.stdout)
+    started = next(e for e in events if e["event"] == "gestartet")
+    ended = next(e for e in events if e["event"] == "beendet")
+    for track in ("eigene", "gegenueber"):
+        sections = [e for e in events if e["event"] == "abschnitt" and e["track"] == track]
+        assert [s["index"] for s in sections] == list(range(len(sections)))
+        position = 0.0
+        for s in sections:
+            assert s["start_seconds"] == pytest.approx(position, abs=1e-6)
+            assert s["duration_seconds"] == pytest.approx(s["frames"] / s["sample_rate"], abs=1e-6)
+            got_rate, data = read_wav(Path(s["file"]))
+            assert got_rate == s["sample_rate"] and len(data) == 2 * s["frames"]
+            assert s["duration_seconds"] <= 15.15 + 1e-6  # cut at the latest at N + M plus half a window
+            position += s["duration_seconds"]
+        assert position == pytest.approx(ended["wall_seconds"], abs=1e-5)
+        assert ended["tracks"][track]["seconds"] == pytest.approx(ended["wall_seconds"], abs=1e-5)
+    assert not list(out.glob("*.part"))
+    aec_on = started["tracks"]["eigene"]["aec"]
+    for s in (e for e in events if e["event"] == "abschnitt"):
+        if s["track"] == "eigene" and aec_on:
+            assert s["sample_rate"] == 16000
+            assert set(s["aec"]) == AEC_SECTION
+        else:
+            assert "aec" not in s
+    assert "aec" not in started["tracks"]["gegenueber"] and "aec" not in ended["tracks"]["gegenueber"]
+    if aec_on:
+        assert set(ended["tracks"]["eigene"]["aec"]) == AEC_SUMMARY
+    else:
+        assert "aec" not in ended["tracks"]["eigene"]
+    measured = next(e for e in events if e["event"] == "messung")
+    return events, measured
+
+
+def aec_errors(events: list[dict]) -> list[dict]:
+    return [e for e in events if e["event"] == "fehler"]
+
+
+def eigene_sections(events: list[dict]) -> list[dict]:
+    return [e for e in events if e["event"] == "abschnitt" and e["track"] == "eigene"]
+
+
+def aec_summary(events: list[dict]) -> dict:
+    return next(e for e in events if e["event"] == "beendet")["tracks"]["eigene"]["aec"]
+
+
+# The scenes are shorter than in spike 0002 (12-60 s instead of 40 s-10 min):
+# the DSP reaches 20 dB within 4-6 s, so 25 s leave 10 s of evaluation; 30 s
+# of double talk give ~200 windows of 100 ms (1 % = 2 windows); the drift scene
+# keeps 30 s after the jump. Each run takes 1-3 s.
+
+@pytest.mark.parametrize("delay_ms", [20, 100, 200])
+def test_aec_attenuates_the_echo(echo_driver: Path, tmp_path: Path, delay_ms: int) -> None:
+    # far end alone, its echo delayed by 20-200 ms in the 48 kHz microphone
+    events, m = run_echo(echo_driver, tmp_path, "daempfung", delay_ms, 48000)
+    assert not aec_errors(events)
+    assert next(e for e in events if e["event"] == "gestartet")["tracks"]["eigene"]["aec"] is True
+    assert m["erle_db"] >= 20  # 15-24.5 s, measured from the files
+    summary = aec_summary(events)
+    assert summary["delay_ms"] == pytest.approx(delay_ms, abs=1)
+    assert summary["erle_db"] >= 20 and summary["windows"] > 30
+    assert summary["restarts"] == 0 and summary["delay_jumps"] == 0 and summary["failed_at_seconds"] is None
+    assert sum(s["aec"]["windows"] for s in eigene_sections(events)) <= summary["windows"]
+
+
+def test_aec_keeps_the_own_voice_in_double_talk(echo_driver: Path, tmp_path: Path) -> None:
+    # own voice 6 dB under the echo, f0 130 Hz near the far end's 120 Hz, from 15 s on
+    events, m = run_echo(echo_driver, tmp_path, "doppelsprechen")
+    assert not aec_errors(events)
+    assert m["correlation"] >= 0.9 > m["correlation_raw"]
+    assert m["dt_windows"] >= 150
+    assert m["loss_over_6db_pct"] <= 5
+    assert m["loss_over_10db_pct"] <= 1
+
+
+def test_aec_follows_drift_and_a_jump(echo_driver: Path, tmp_path: Path) -> None:
+    # drift 1 ms/min (as measured in spike 0002), +43 ms at 30 s
+    events, m = run_echo(echo_driver, tmp_path, "drift", 1)
+    assert not aec_errors(events)
+    summary = aec_summary(events)
+    assert summary["delay_jumps"] == 1 and summary["restarts"] == 1
+    assert summary["drift_ms_per_min"] == pytest.approx(1.0, abs=0.3)
+    assert summary["delay_ms"] == pytest.approx(100 + 1.0 + 43, abs=1)
+    assert m["erle_20_30_db"] >= 20
+    assert m["t20_after_jump_s"] <= 10  # 20 dB again
+    assert m["erle_last_10_db"] >= 20
+
+
+def test_aec_survives_device_switches(echo_driver: Path, tmp_path: Path) -> None:
+    # 15 s: other microphone (44.1 kHz, other room, 150 ms, +3 dB); 25 s: the
+    # Gegenueber-Spur moves to a 44.1 kHz device
+    events, m = run_echo(echo_driver, tmp_path, "geraetewechsel")
+    assert not aec_errors(events)
+    summary = aec_summary(events)
+    assert summary["restarts"] == 2 and summary["failed_at_seconds"] is None
+    assert summary["delay_ms"] == pytest.approx(150, abs=1)
+    assert all(s["sample_rate"] == 16000 for s in eigene_sections(events))  # no new section for the microphone
+    gegenueber = [e for e in events if e["event"] == "abschnitt" and e["track"] == "gegenueber"]
+    assert any(s["start_seconds"] == 25.0 and s["sample_rate"] == 44100 for s in gegenueber)
+    assert m["t20_after_switch_s"] <= 15
+    assert m["erle_last_10_db"] >= 20
+
+
+def test_aec_takes_silence_as_reference_in_pauses(echo_driver: Path, tmp_path: Path) -> None:
+    # the far end pauses for 10 s twice without any packets (the DSP refuses
+    # input after ~6 s without reference); the own voice talks in the pauses
+    events, m = run_echo(echo_driver, tmp_path, "referenzpausen", 100, 48000)
+    assert not aec_errors(events)
+    assert aec_summary(events)["failed_at_seconds"] is None
+    assert next(e for e in events if e["event"] == "beendet")["tracks"]["gegenueber"]["padded_seconds"] >= 15
+    assert m["correlation_pauses"] >= 0.9
+    assert m["erle_after_pause_db"] >= 20
+
+
+def test_aec_unavailable_at_start_records_without_it(echo_driver: Path, tmp_path: Path) -> None:
+    # DSP not creatable (e.g. an N edition without Media Feature Pack): as with --aec off
+    events, m = run_echo(echo_driver, tmp_path, "ausfall_start")
+    started = next(e for e in events if e["event"] == "gestartet")
+    assert started["tracks"]["eigene"]["aec"] is False
+    errors = aec_errors(events)
+    assert len(errors) == 1
+    error = errors[0]
+    assert (error["code"], error["fatal"], error["track"], error["hresult"]) == ("aec", False, "eigene", "0x80040154")
+    assert events.index(error) == events.index(started) + 1
+    assert all(s["sample_rate"] == 48000 for s in eigene_sections(events))
+    assert m["eigene_identical"] and m["gegenueber_identical"]
+
+
+def test_aec_failure_during_recording_bypasses_it(echo_driver: Path, tmp_path: Path) -> None:
+    # the DSP refuses input at 5 s (DMO_E_NOTACCEPTING): microphone unchanged, same rate, same sections
+    events, m = run_echo(echo_driver, tmp_path, "ausfall_laufend")
+    errors = aec_errors(events)
+    assert len(errors) == 1
+    error = errors[0]
+    assert (error["code"], error["fatal"], error["track"], error["hresult"]) == ("aec", False, "eigene", "0x80040204")
+    assert aec_summary(events)["failed_at_seconds"] == 5.0
+    sections = eigene_sections(events)
+    assert all(s["sample_rate"] == 16000 for s in sections)
+    assert sum(s["aec"]["bypassed_seconds"] for s in sections) == pytest.approx(12 - 5, abs=1e-6)
+    assert m["raw_after_failure"]
+
+
+def test_aec_off_is_unchanged(echo_driver: Path, tmp_path: Path) -> None:
+    # --aec off: both tracks byte for byte as delivered, at their device rates, no aec blocks
+    events, m = run_echo(echo_driver, tmp_path, "off")
+    assert not aec_errors(events)
+    assert next(e for e in events if e["event"] == "gestartet")["tracks"]["eigene"]["aec"] is False
+    assert all(s["sample_rate"] == 48000 for s in eigene_sections(events))
+    assert m["eigene_identical"] and m["gegenueber_identical"]
+
+
+def test_aec_output_failure_is_not_an_aec_failure(echo_driver: Path, tmp_path: Path) -> None:
+    # a directory with the name of the first section makes its rename fail while the
+    # DSP processes a large packet: an output failure, not a failure of the echo cancellation
+    (tmp_path / "eigene-00000.wav").mkdir()
+    result = subprocess.run([str(echo_driver), str(tmp_path), "ausgabe"], capture_output=True, timeout=120)
+    assert result.returncode == 4, result.stderr.decode(errors="replace")
+    errors = aec_errors(events_of(result.stdout))
+    assert [e["code"] for e in errors] == ["ausgabe"]
+    assert errors[0]["message"].startswith("eigene: IOException: ")  # the cause, not a follow-up error
+    assert (tmp_path / "eigene-00000.wav.part").is_file()  # left for repair
+
+
+def test_recording_loop_with_aec(silent_driver: Path, tmp_path: Path) -> None:
+    # the real threads: the Eigene Spur waits for the Gegenueber-Spur's reference and drains at the stop
+    proc = subprocess.Popen([str(silent_driver), str(tmp_path), "1", "aec"], stdin=subprocess.PIPE,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    try:
+        time.sleep(3.6)
+        out, err = proc.communicate(b"stop\n", timeout=30)
+    finally:
+        proc.kill()
+    assert proc.returncode == 0, err.decode(errors="replace")
+    events = events_of(out)
+    assert not aec_errors(events)
+    assert events[0]["event"] == "gestartet" and events[0]["tracks"]["eigene"]["aec"] is True
+    ended = events[-1]
+    assert ended["event"] == "beendet" and ended["exit_code"] == 0
+    assert set(ended["tracks"]["eigene"]["aec"]) == AEC_SUMMARY
+    sections = eigene_sections(events)
+    assert [s["start_seconds"] for s in sections] == [0.0, 1.5, 3.0]
+    assert all(s["sample_rate"] == 16000 and set(s["aec"]) == AEC_SECTION for s in sections)
+    assert abs(sum(s["frames"] for s in sections) - ended["wall_seconds"] * 16000) <= 1
+    assert not list(tmp_path.glob("*.part"))

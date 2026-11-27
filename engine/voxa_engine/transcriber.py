@@ -18,6 +18,10 @@ class Segment:
     start: float
     end: float
     text: str
+    # Confidence of the recognition as speaches reports it; None when not reported.
+    avg_logprob: float | None = None
+    compression_ratio: float | None = None
+    no_speech_prob: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -154,6 +158,9 @@ def _parse_verbose_json(payload: dict) -> TranscriptionResult:
             start=float(item.get("start", 0.0)),
             end=float(item.get("end", 0.0)),
             text=str(item.get("text", "")).strip(),
+            avg_logprob=_optional_float(item.get("avg_logprob")),
+            compression_ratio=_optional_float(item.get("compression_ratio")),
+            no_speech_prob=_optional_float(item.get("no_speech_prob")),
         )
         for item in payload.get("segments") or []
     )
@@ -164,6 +171,10 @@ def _parse_verbose_json(payload: dict) -> TranscriptionResult:
         language=payload.get("language"),
         duration=float(duration) if duration is not None else None,
     )
+
+
+def _optional_float(value: object) -> float | None:
+    return float(value) if value is not None else None
 
 
 @dataclass(frozen=True, slots=True)

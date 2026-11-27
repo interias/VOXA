@@ -358,7 +358,8 @@ a.knopf { text-decoration: none; }
 
 .hinweis-ok { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
 .hinweis-ok .icon { color: var(--ok); }
-.hinweis-doppelt, .hinweis-live { font-size: 12px; color: var(--muted); }
+.hinweis-doppelt, .hinweis-unsicher, .hinweis-spur, .hinweis-live { font-size: 12px; color: var(--muted); }
+.hinweis-fehler { font-size: 12px; }
 .live { display: flex; flex-direction: column; gap: 16px; }
 
 .download { position: relative; }
@@ -419,7 +420,7 @@ a.knopf { text-decoration: none; }
 .zelle--eigene::before { background: var(--me); }
 .zelle--gegenueber::before { background: var(--them); }
 .sprecher-chip { display: none; }
-.zeile--doppelt .zelle__text { color: var(--muted); }
+.zeile--doppelt .zelle__text, .zeile--unsicher .zelle__text { color: var(--muted); }
 
 mark { background: var(--selected); color: inherit; border-radius: 3px; box-shadow: 0 0 0 1px var(--selected-border); }
 
