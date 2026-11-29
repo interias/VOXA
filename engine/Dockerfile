@@ -2,7 +2,7 @@ FROM python:3.12-slim-bookworm
 
 WORKDIR /app
 
-# Converts uploaded recordings (MP4, WAV, M4A) into Abschnitte; path: VOXA_FFMPEG / VOXA_FFPROBE.
+# Converts uploaded recordings (MP4, WAV, M4A, OGG) into Abschnitte; path: VOXA_FFMPEG / VOXA_FFPROBE.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ffmpeg \
     && rm -rf /var/lib/apt/lists/*

@@ -24,12 +24,13 @@ def segments_for(filename: str) -> tuple[Segment, ...]:
 
 @pytest.fixture(scope="module")
 def aufnahmen(tmp_path_factory) -> dict[str, bytes]:
-    """Synthetic recordings made by ffmpeg from a sine: WAV, M4A (AAC) and MP4 with video."""
+    """Synthetic recordings made by ffmpeg from a sine: WAV, M4A (AAC), OGG (Opus, as WhatsApp) and MP4 with video."""
     directory = tmp_path_factory.mktemp("aufnahmen")
     sine = ["-f", "lavfi", "-i", f"sine=frequency=440:duration={DAUER}"]
     commands = {
         ".wav": sine + ["-ar", "44100", "-ac", "2"],
         ".m4a": sine + ["-c:a", "aac"],
+        ".ogg": sine + ["-c:a", "libopus"],
         ".mp4": ["-f", "lavfi", "-i", f"color=c=black:s=64x64:d={DAUER}"]
         + sine
         + ["-c:v", "mpeg4", "-c:a", "aac", "-shortest"],
@@ -87,7 +88,7 @@ class HaengendesFfmpeg:
         return self.prozess
 
 
-@pytest.mark.parametrize("endung", [".mp4", ".wav", ".m4a"])
+@pytest.mark.parametrize("endung", [".mp4", ".wav", ".m4a", ".ogg"])
 def test_upload_becomes_gemischte_spur_with_one_column(tmp_path, aufnahmen, endung):
     client, app = make_client(tmp_path)
     besprechung_id = anlegen(client)
@@ -129,7 +130,7 @@ def test_rejected_format_and_wrong_besprechung(tmp_path, aufnahmen):
 
     response = hochladen(client, besprechung_id, b"ID3 not allowed", "lied.mp3")
     assert response.status_code == 400
-    assert response.json()["detail"] == "Nur MP4-, WAV- und M4A-Dateien können hochgeladen werden."
+    assert response.json()["detail"] == "Nur MP4-, WAV-, M4A- und OGG-Dateien können hochgeladen werden."
     assert client.get(f"/api/besprechungen/{besprechung_id}").json()["status"] == "laeuft"
     assert not (app.state.config.audio_dir / besprechung_id).exists()
 
@@ -325,7 +326,7 @@ def test_hochladen_page_and_status_text(tmp_path):
     nav = re.search(r'<nav class="hauptnavigation".*?</nav>', page, re.S).group()
     assert re.findall(r">([^<]+)</a>", nav) == ["Besprechungen", "Hochladen", "Fachbegriffe", "Diagnose"]
     assert '<a href="/hochladen" aria-current="page">' in nav
-    assert 'accept=".mp4,.wav,.m4a' in page
+    assert 'accept=".mp4,.wav,.m4a,.ogg' in page
     assert "data-abbrechen" in page and "Zum Transkript" in page
 
     besprechung_id = anlegen(client, "Upload läuft")

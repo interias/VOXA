@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import html
 import io
 import json
@@ -239,6 +240,15 @@ def test_navigation_and_status_pill(tmp_path):
     assert client.get("/static/voxa.css").status_code == 200
     assert client.get("/static/voxa.js").status_code == 200
     assert client.get("/static/logo.svg").status_code == 200
+
+
+def test_static_links_change_with_the_file_content(tmp_path):
+    # The browser caches /static; the query must change whenever the file does, not only with the version.
+    client, _ = make_client(tmp_path)
+    page = client.get("/fachbegriffe").text
+    for name in ("voxa.js", "voxa.css", "logo.svg"):
+        inhalt = client.get(f"/static/{name}").content
+        assert f"/static/{name}?v={hashlib.sha256(inhalt).hexdigest()[:12]}" in page
 
 
 def test_transkript_page_has_two_spuren_columns(tmp_path):

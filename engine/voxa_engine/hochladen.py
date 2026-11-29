@@ -23,7 +23,7 @@ from .besprechung import BesprechungError, BesprechungPipeline
 
 logger = logging.getLogger(__name__)
 
-ERLAUBTE_ENDUNGEN = (".mp4", ".wav", ".m4a")
+ERLAUBTE_ENDUNGEN = (".mp4", ".wav", ".m4a", ".ogg")
 ABSCHNITT_SEKUNDEN = 60
 ORIGINAL = "original"
 UMWANDLUNG_DIR = "umwandlung"
@@ -93,7 +93,7 @@ class Umwandlung:
 def endung_pruefen(dateiname: str | None) -> str:
     endung = Path(dateiname or "").suffix.lower()
     if endung not in ERLAUBTE_ENDUNGEN:
-        raise BesprechungError(400, "Nur MP4-, WAV- und M4A-Dateien können hochgeladen werden.")
+        raise BesprechungError(400, "Nur MP4-, WAV-, M4A- und OGG-Dateien können hochgeladen werden.")
     return endung
 
 

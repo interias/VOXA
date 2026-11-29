@@ -10,9 +10,9 @@ import hashlib
 import math
 import re
 from html import escape
+from pathlib import Path
 from urllib.parse import urlencode
 
-from .. import __version__
 from ..besprechung import TITEL_MAX
 from .export import (
     dauer_text,
@@ -43,7 +43,13 @@ STATUS_TEXT = {
 }
 LIVE_STATUS = ("laeuft", "wird_transkribiert")
 
-ERLAUBTE_DATEIEN = ".mp4,.wav,.m4a,video/mp4,audio/mp4,audio/wav"
+# Query of the /static links: changes with the file, so the browser never keeps an old copy.
+STAND = {
+    pfad.name: hashlib.sha256(pfad.read_bytes()).hexdigest()[:12]
+    for pfad in (Path(__file__).parent / "static").iterdir()
+    if pfad.is_file()
+}
+ERLAUBTE_DATEIEN = ".mp4,.wav,.m4a,.ogg,video/mp4,audio/mp4,audio/wav,audio/ogg"
 
 SPUR_LEGENDE = {
     "eigene": "Ich · Mikrofon",
@@ -151,9 +157,9 @@ def seite(
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <title>{e(titel)} · VOXA</title>
-<link rel="icon" href="/static/logo.svg?v={__version__}" type="image/svg+xml">
-<link rel="stylesheet" href="/static/voxa.css?v={__version__}">
-<script src="/static/voxa.js?v={__version__}" defer></script>
+<link rel="icon" href="/static/logo.svg?v={STAND["logo.svg"]}" type="image/svg+xml">
+<link rel="stylesheet" href="/static/voxa.css?v={STAND["voxa.css"]}">
+<script src="/static/voxa.js?v={STAND["voxa.js"]}" defer></script>
 </head>
 <body>
 <header class="navleiste">
@@ -742,12 +748,12 @@ def hochladen(aufbewahrung_tage: int = 0) -> str:
     )
     return f"""<section class="karte schmal hochladen" data-hochladen>
 <h1>Aufnahme hochladen</h1>
-<p class="meta">Eine MP4-, WAV- oder M4A-Datei, zum Beispiel aus Teams, wird zu einer Besprechung mit Gemischter Spur: ein Transkript in einer Spalte, ohne Zuordnung zu Sprechern. {e(_aufbewahrung_text(aufbewahrung_tage))}</p>
+<p class="meta">Eine MP4-, WAV-, M4A- oder OGG-Datei, zum Beispiel aus Teams oder eine WhatsApp-Sprachnachricht, wird zu einer Besprechung mit Gemischter Spur: ein Transkript in einer Spalte, ohne Zuordnung zu Sprechern. {e(_aufbewahrung_text(aufbewahrung_tage))}</p>
 <form class="formular" data-hochladen-formular>
 <input id="datei" class="datei sr-only" type="file" name="datei" accept="{ERLAUBTE_DATEIEN}">
 <label class="ablage" for="datei" data-ablage>
 {icon("hochladen")}<span><strong>Datei wählen</strong> oder hierher ziehen</span>
-<span class="meta" data-dateiname>MP4, WAV oder M4A</span>
+<span class="meta" data-dateiname>MP4, WAV, M4A oder OGG</span>
 </label>
 <label class="feldname" for="titel">Titel (optional, sonst der Dateiname)</label>
 <input id="titel" class="feld" type="text" name="titel" maxlength="{TITEL_MAX}" autocomplete="off">
