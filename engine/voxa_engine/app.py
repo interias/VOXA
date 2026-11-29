@@ -297,7 +297,7 @@ def create_app(
         dateiname: str,
         hochladen: Hochladen = Depends(get_hochladen),
     ) -> dict:
-        """Recording (MP4, WAV, M4A) of a Besprechung with a Gemischte Spur as the raw body.
+        """Recording (MP4, WAV, M4A, OGG) of a Besprechung with a Gemischte Spur as the raw body.
 
         Streamed to disk in blocks; answers once the file is checked, the Umwandlung
         into Abschnitte runs in the background (progress in the status snapshot).

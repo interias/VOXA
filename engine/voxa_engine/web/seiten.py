@@ -43,7 +43,7 @@ STATUS_TEXT = {
 }
 LIVE_STATUS = ("laeuft", "wird_transkribiert")
 
-ERLAUBTE_DATEIEN = ".mp4,.wav,.m4a,video/mp4,audio/mp4,audio/wav"
+ERLAUBTE_DATEIEN = ".mp4,.wav,.m4a,.ogg,video/mp4,audio/mp4,audio/wav,audio/ogg"
 
 SPUR_LEGENDE = {
     "eigene": "Ich · Mikrofon",
@@ -742,12 +742,12 @@ def hochladen(aufbewahrung_tage: int = 0) -> str:
     )
     return f"""<section class="karte schmal hochladen" data-hochladen>
 <h1>Aufnahme hochladen</h1>
-<p class="meta">Eine MP4-, WAV- oder M4A-Datei, zum Beispiel aus Teams, wird zu einer Besprechung mit Gemischter Spur: ein Transkript in einer Spalte, ohne Zuordnung zu Sprechern. {e(_aufbewahrung_text(aufbewahrung_tage))}</p>
+<p class="meta">Eine MP4-, WAV-, M4A- oder OGG-Datei, zum Beispiel aus Teams oder eine WhatsApp-Sprachnachricht, wird zu einer Besprechung mit Gemischter Spur: ein Transkript in einer Spalte, ohne Zuordnung zu Sprechern. {e(_aufbewahrung_text(aufbewahrung_tage))}</p>
 <form class="formular" data-hochladen-formular>
 <input id="datei" class="datei sr-only" type="file" name="datei" accept="{ERLAUBTE_DATEIEN}">
 <label class="ablage" for="datei" data-ablage>
 {icon("hochladen")}<span><strong>Datei wählen</strong> oder hierher ziehen</span>
-<span class="meta" data-dateiname>MP4, WAV oder M4A</span>
+<span class="meta" data-dateiname>MP4, WAV, M4A oder OGG</span>
 </label>
 <label class="feldname" for="titel">Titel (optional, sonst der Dateiname)</label>
 <input id="titel" class="feld" type="text" name="titel" maxlength="{TITEL_MAX}" autocomplete="off">

@@ -562,8 +562,8 @@
   // Hochladen: create the Besprechung, upload the file, follow Umwandlung and Transkript (SSE).
   const hochladen = document.querySelector("[data-hochladen]");
   if (hochladen) {
-    const ERLAUBT = [".mp4", ".wav", ".m4a"];
-    const KEINE_DATEI = "MP4, WAV oder M4A";
+    const ERLAUBT = [".mp4", ".wav", ".m4a", ".ogg"];
+    const KEINE_DATEI = "MP4, WAV, M4A oder OGG";
     const formular = hochladen.querySelector("[data-hochladen-formular]");
     const dateiFeld = document.getElementById("datei");
     const titelFeld = document.getElementById("titel");
@@ -593,7 +593,7 @@
       rueckmeldung.textContent = "";
       if (neu && ERLAUBT.indexOf(endung(neu.name)) === -1) {
         neu = null;
-        rueckmeldung.textContent = "Nur MP4-, WAV- und M4A-Dateien können hochgeladen werden.";
+        rueckmeldung.textContent = "Nur MP4-, WAV-, M4A- und OGG-Dateien können hochgeladen werden.";
       }
       datei = neu || null;
       dateiname.textContent = datei ? datei.name + " · " + groesse(datei.size) : KEINE_DATEI;
